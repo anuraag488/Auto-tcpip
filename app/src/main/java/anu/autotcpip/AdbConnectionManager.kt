@@ -126,6 +126,10 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_TRUSTED_WIFI_LIST = "trusted_wifi_list"
         private const val KEY_LAST_A11Y_ACTION = "last_a11y_action"
         private const val KEY_AUTO_PAIRING_DEADLINE_MS = "auto_pairing_deadline_ms"
+        private const val KEY_INSTALLER_ALLOW_DOWNGRADE = "installer_allow_downgrade"
+        private const val KEY_INSTALLER_ALLOW_TEST = "installer_allow_test"
+        private const val KEY_INSTALLER_GRANT_PERMS = "installer_grant_perms"
+        private const val KEY_INSTALLER_BYPASS_LOW_SDK = "installer_bypass_low_sdk"
 
         private const val STATUS_CHANNEL_ID = "adb_tcpip_status_channel"
         private const val PROGRESS_CHANNEL_ID = "adb_background_work_channel"
@@ -239,6 +243,129 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         fun setLastAccessibilityAction(context: Context, message: String) {
             prefs(context).edit().putString(KEY_LAST_A11Y_ACTION, message).apply()
+        }
+
+        fun isPackageInstallerEnabled(context: Context): Boolean {
+            val component = ComponentName(context.applicationContext, PackageInstallerActivity::class.java)
+            val state = context.applicationContext.packageManager.getComponentEnabledSetting(component)
+            return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        }
+
+        fun setPackageInstallerEnabled(context: Context, enabled: Boolean): Boolean {
+            return runCatching {
+                val component = ComponentName(context.applicationContext, PackageInstallerActivity::class.java)
+                val newState = if (enabled) {
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                } else {
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                }
+                context.applicationContext.packageManager.setComponentEnabledSetting(
+                    component,
+                    newState,
+                    PackageManager.DONT_KILL_APP
+                )
+                true
+            }.onFailure { err ->
+                Log.w(TAG, "Failed toggling PackageInstallerActivity: ${err.message}")
+            }.getOrDefault(false)
+        }
+
+        fun isInstallerAllowDowngrade(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_ALLOW_DOWNGRADE, false)
+
+        fun setInstallerAllowDowngrade(context: Context, value: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_ALLOW_DOWNGRADE, value).apply()
+        }
+
+        fun isInstallerAllowTest(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_ALLOW_TEST, true)
+
+        fun setInstallerAllowTest(context: Context, value: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_ALLOW_TEST, value).apply()
+        }
+
+        fun isInstallerGrantPerms(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_GRANT_PERMS, false)
+
+        fun setInstallerGrantPerms(context: Context, value: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_GRANT_PERMS, value).apply()
+        }
+
+        fun isInstallerBypassLowSdk(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_BYPASS_LOW_SDK, false)
+
+        fun setInstallerBypassLowSdk(context: Context, value: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_BYPASS_LOW_SDK, value).apply()
+        }
+
+        fun isAdbEnabled(context: Context): Boolean {
+            return runCatching {
+                Settings.Global.getInt(context.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1
+            }.getOrDefault(false)
+        }
+
+        suspend fun ensureAdbEnabled(
+            context: Context,
+            connectedManager: AbsAdbConnectionManager? = null
+        ): Boolean = withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext
+            if (isAdbEnabled(appContext)) {
+                return@withContext true
+            }
+
+            // 1. Prefer direct Settings.Global write when WRITE_SECURE_SETTINGS is granted
+            if (hasWriteSecureSettings(appContext)) {
+                runCatching {
+                    Settings.Global.putInt(
+                        appContext.contentResolver,
+                        Settings.Global.ADB_ENABLED,
+                        1
+                    )
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed writing Settings.Global.ADB_ENABLED=1: ${err.message}")
+                }
+                if (isAdbEnabled(appContext)) {
+                    Log.i(TAG, "Enabled adb_enabled=1 via WRITE_SECURE_SETTINGS.")
+                    return@withContext true
+                }
+            }
+
+            // 2. Fallback via an existing ADB connection
+            if (connectedManager != null && connectedManager.isConnected()) {
+                runCatching {
+                    connectedManager.openStream("exec:settings put global adb_enabled 1").use { stream ->
+                        stream.openInputStream().bufferedReader().readText()
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed setting adb_enabled=1 over connected ADB: ${err.message}")
+                }
+                if (isAdbEnabled(appContext)) {
+                    Log.i(TAG, "Enabled adb_enabled=1 over connected ADB.")
+                    return@withContext true
+                }
+            }
+
+            // 3. Fallback via local TCP 5555 if open
+            if (isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
+                val manager = getInstance(appContext)
+                try {
+                    runCatching { manager.disconnect() }
+                    val connected = runCatching {
+                        manager.connect("127.0.0.1", DEFAULT_TCPIP_PORT)
+                    }.getOrDefault(false) || manager.isConnected()
+                    if (connected) {
+                        runCatching {
+                            manager.openStream("exec:settings put global adb_enabled 1").use { stream ->
+                                stream.openInputStream().bufferedReader().readText()
+                            }
+                        }
+                    }
+                } finally {
+                    runCatching { manager.disconnect() }
+                }
+            }
+
+            isAdbEnabled(appContext)
         }
 
         fun startAutoPairingSession(context: Context, durationMs: Long = 90_000L) {
@@ -651,9 +778,10 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 if (!isTcpipPortOpen(context, DEFAULT_TCPIP_PORT)) return@withContext null
                 val manager = getInstance(context.applicationContext)
                 try {
+                    runCatching { manager.disconnect() }
                     val connected = runCatching {
                         manager.connect("127.0.0.1", DEFAULT_TCPIP_PORT)
-                    }.getOrDefault(false)
+                    }.getOrDefault(false) || manager.isConnected()
                     if (!connected) return@withContext null
 
                     val output = manager.openStream("shell:cmd wifi status").use { stream ->

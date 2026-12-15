@@ -1,0 +1,304 @@
+package anu.autotcpip
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.FrameLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.IntentCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class PackageInstallerActivity : AppCompatActivity() {
+
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var tvInstallerSummary: TextView
+    private lateinit var cbPkgAllowDowngrade: CheckBox
+    private lateinit var cbPkgAllowTest: CheckBox
+    private lateinit var cbPkgGrantPerms: CheckBox
+    private lateinit var cbPkgBypassLowSdk: CheckBox
+    private lateinit var cbPkgInstallAllSplits: CheckBox
+    private lateinit var pbInstallProgress: ProgressBar
+    private lateinit var btnStartInstall: Button
+    private lateinit var btnOpenInstalledApp: Button
+    private lateinit var btnCloseInstaller: Button
+    private lateinit var tvInstallLog: TextView
+
+    private val logLines = ArrayList<String>()
+    private var preparedBundle: PreparedPackageBundle? = null
+    private var installedPackageName: String? = null
+    private var isInstalling: Boolean = false
+
+    private val requestLocalNetworkPerm = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startInstall()
+        } else {
+            appendLog("Local network permission (ACCESS_LOCAL_NETWORK) denied; cannot connect to local ADB.")
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_package_installer)
+
+        rootContainer = findViewById(R.id.installerRootContainer)
+        tvInstallerSummary = findViewById(R.id.tvInstallerSummary)
+        cbPkgAllowDowngrade = findViewById(R.id.cbPkgAllowDowngrade)
+        cbPkgAllowTest = findViewById(R.id.cbPkgAllowTest)
+        cbPkgGrantPerms = findViewById(R.id.cbPkgGrantPerms)
+        cbPkgBypassLowSdk = findViewById(R.id.cbPkgBypassLowSdk)
+        cbPkgInstallAllSplits = findViewById(R.id.cbPkgInstallAllSplits)
+        pbInstallProgress = findViewById(R.id.pbInstallProgress)
+        btnStartInstall = findViewById(R.id.btnStartInstall)
+        btnOpenInstalledApp = findViewById(R.id.btnOpenInstalledApp)
+        btnCloseInstaller = findViewById(R.id.btnCloseInstaller)
+        tvInstallLog = findViewById(R.id.tvInstallLog)
+
+        applySystemBarInsets()
+        loadInstallOptionDefaults()
+
+        cbPkgBypassLowSdk.visibility =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) View.VISIBLE else View.GONE
+
+        cbPkgInstallAllSplits.setOnCheckedChangeListener { _, _ ->
+            preparedBundle?.let { renderBundleSummary(it) }
+        }
+
+        btnStartInstall.setOnClickListener { startInstall() }
+        btnOpenInstalledApp.setOnClickListener { openInstalledApp() }
+        btnCloseInstaller.setOnClickListener { finish() }
+
+        AdbPackageInstaller.cleanupStaleTempDirs(this)
+
+        val uris = extractUrisFromIntent(intent)
+        if (uris.isEmpty()) {
+            tvInstallerSummary.text = "No package file received."
+            appendLog("Error: Intent did not include a readable package URI.")
+            return
+        }
+
+        inspectUris(uris)
+    }
+
+    private fun applySystemBarInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val systemBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                maxOf(systemBars.bottom, ime.bottom)
+            )
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
+    }
+
+    private fun loadInstallOptionDefaults() {
+        cbPkgAllowDowngrade.isChecked = AdbConnectionManager.isInstallerAllowDowngrade(this)
+        cbPkgAllowTest.isChecked = AdbConnectionManager.isInstallerAllowTest(this)
+        cbPkgGrantPerms.isChecked = AdbConnectionManager.isInstallerGrantPerms(this)
+        cbPkgBypassLowSdk.isChecked = AdbConnectionManager.isInstallerBypassLowSdk(this)
+    }
+
+    private fun extractUrisFromIntent(intent: Intent?): List<Uri> {
+        if (intent == null) return emptyList()
+        val result = ArrayList<Uri>()
+
+        intent.data?.let { result.add(it) }
+
+        if (intent.action == Intent.ACTION_SEND) {
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?.let { result.add(it) }
+        } else if (intent.action == Intent.ACTION_SEND_MULTIPLE || intent.hasExtra(EXTRA_PACKAGE_URIS)) {
+            val extraKey = if (intent.hasExtra(EXTRA_PACKAGE_URIS)) EXTRA_PACKAGE_URIS else Intent.EXTRA_STREAM
+            IntentCompat.getParcelableArrayListExtra(intent, extraKey, Uri::class.java)
+                ?.let { result.addAll(it) }
+        }
+
+        val clip = intent.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { result.add(it) }
+            }
+        }
+
+        return result.distinct()
+    }
+
+    private fun inspectUris(uris: List<Uri>) {
+        btnStartInstall.isEnabled = false
+        pbInstallProgress.visibility = View.VISIBLE
+        pbInstallProgress.isIndeterminate = true
+        appendLog("Inspecting ${uris.size} file(s)...")
+
+        uiScope.launch {
+            try {
+                val bundle = AdbPackageInstaller.prepareFromUris(
+                    context = this@PackageInstallerActivity,
+                    uris = uris,
+                    onLog = { line -> runOnUiThread { appendLog(line) } }
+                )
+                preparedBundle = bundle
+                pbInstallProgress.visibility = View.GONE
+                cbPkgInstallAllSplits.visibility =
+                    if (bundle.skippedSplitsCount > 0) View.VISIBLE else View.GONE
+                renderBundleSummary(bundle)
+                btnStartInstall.isEnabled = true
+                appendLog("Ready to install.")
+            } catch (e: Exception) {
+                pbInstallProgress.visibility = View.GONE
+                tvInstallerSummary.text = "Unable to inspect package: ${e.message ?: "Unknown error"}"
+                appendLog("Error: ${e.message ?: "Unknown error"}")
+            }
+        }
+    }
+
+    private fun renderBundleSummary(bundle: PreparedPackageBundle) {
+        val useAll = cbPkgInstallAllSplits.isChecked
+        val activeApks = if (useAll) bundle.allApks else bundle.filteredApks
+        val totalSize = activeApks.sumOf { it.sizeBytes } + bundle.obbFiles.sumOf { it.sizeBytes }
+
+        tvInstallerSummary.text = buildString {
+            appendLine("File: ${bundle.displayTitle}")
+            appendLine("Format: ${bundle.formatLabel}")
+            bundle.appLabel?.let { appendLine("App: $it") }
+            bundle.packageName?.let { appendLine("Package: $it") }
+            if (bundle.versionName != null || bundle.versionCode != null) {
+                val verText = buildString {
+                    bundle.versionName?.let { append(it) }
+                    bundle.versionCode?.let {
+                        if (isNotEmpty()) append(" ")
+                        append("($it)")
+                    }
+                }
+                appendLine("Version: $verText")
+            }
+            appendLine("APKs to install: ${activeApks.size} (${AdbPackageInstaller.formatBytes(totalSize)})")
+            if (bundle.skippedSplitsCount > 0 && !useAll) {
+                appendLine("Auto-filtered: skipped ${bundle.skippedSplitsCount} incompatible ABI/DPI split(s)")
+            }
+            if (bundle.obbFiles.isNotEmpty()) {
+                append("OBB expansion files: ${bundle.obbFiles.size}")
+            }
+        }.trimEnd()
+    }
+
+    private fun startInstall() {
+        val bundle = preparedBundle ?: return
+        if (isInstalling) return
+
+        if (!AdbConnectionManager.hasLocalNetworkPermission(this)) {
+            requestLocalNetworkPerm.launch(AdbConnectionManager.PERMISSION_ACCESS_LOCAL_NETWORK)
+            return
+        }
+
+        isInstalling = true
+        btnStartInstall.isEnabled = false
+        btnOpenInstalledApp.visibility = View.GONE
+        pbInstallProgress.visibility = View.VISIBLE
+        pbInstallProgress.isIndeterminate = false
+        pbInstallProgress.progress = 2
+
+        val options = InstallOptions(
+            allowDowngrade = cbPkgAllowDowngrade.isChecked,
+            allowTestOnly = cbPkgAllowTest.isChecked,
+            grantRuntimePermissions = cbPkgGrantPerms.isChecked,
+            bypassLowTargetSdk = cbPkgBypassLowSdk.isChecked,
+            installAllSplits = cbPkgInstallAllSplits.isChecked
+        )
+
+        uiScope.launch {
+            val result = AdbPackageInstaller.installBundle(
+                context = this@PackageInstallerActivity,
+                bundle = bundle,
+                options = options,
+                onProgress = { pct, step ->
+                    runOnUiThread {
+                        pbInstallProgress.progress = pct
+                        btnStartInstall.text = step
+                    }
+                },
+                onLog = { line ->
+                    runOnUiThread { appendLog(line) }
+                }
+            )
+
+            isInstalling = false
+            pbInstallProgress.progress = if (result.success) 100 else 0
+            btnStartInstall.text = if (result.success) "Reinstall via Local ADB" else "Retry Install"
+            btnStartInstall.isEnabled = true
+
+            if (result.success) {
+                installedPackageName = result.packageName
+                Toast.makeText(applicationContext, "Package installed successfully", Toast.LENGTH_SHORT).show()
+                val canLaunch = installedPackageName?.let {
+                    packageManager.getLaunchIntentForPackage(it) != null
+                } ?: false
+                btnOpenInstalledApp.visibility = if (canLaunch) View.VISIBLE else View.GONE
+            } else {
+                appendLog("FAILED: ${result.message}")
+                Toast.makeText(applicationContext, "Install failed", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun openInstalledApp() {
+        val pkg = installedPackageName ?: return
+        val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
+        if (launchIntent != null) {
+            startActivity(launchIntent)
+        } else {
+            Toast.makeText(applicationContext, "No launchable activity for $pkg", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun appendLog(line: String) {
+        logLines.add(line)
+        if (logLines.size > 80) {
+            logLines.removeAt(0)
+        }
+        tvInstallLog.text = logLines.joinToString("\n")
+    }
+
+    override fun onDestroy() {
+        uiScope.cancel()
+        preparedBundle?.cleanup()
+        preparedBundle = null
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_PACKAGE_URIS = "extra_package_uris"
+
+        fun createIntent(context: Context, uris: ArrayList<Uri>): Intent {
+            return Intent(context, PackageInstallerActivity::class.java).apply {
+                putParcelableArrayListExtra(EXTRA_PACKAGE_URIS, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+    }
+}

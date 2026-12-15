@@ -168,6 +168,58 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:text="Package Installer (Local ADB)"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <CheckBox
+                android:id="@+id/cbEnablePackageInstaller"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Use as system package installer (.apk, .apks, .xapk, .apkm, .zip)" />
+
+            <CheckBox
+                android:id="@+id/cbInstallerAllowDowngrade"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Allow version downgrade (-d)" />
+
+            <CheckBox
+                android:id="@+id/cbInstallerAllowTest"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Allow test-only packages (-t)" />
+
+            <CheckBox
+                android:id="@+id/cbInstallerGrantPerms"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Grant all runtime permissions (-g)" />
+
+            <CheckBox
+                android:id="@+id/cbInstallerBypassLowSdk"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Bypass low targetSdk block (Android 14+)" />
+
+            <Button
+                android:id="@+id/btnInstallPackageFile"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Install Package File (.apk / .apks / .xapk / .apkm / .zip)" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="14dp"
+                android:layout_marginBottom="14dp"
+                android:background="#33888888" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:text="Auto-Allow Network Prompt (Accessibility)"
                 android:textSize="15sp"
                 android:textStyle="bold" />
@@ -221,7 +273,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Last auto-allow action: None"
+                android:text="Last accessibility action: None"
                 android:textSize="12sp" />
 
             <View

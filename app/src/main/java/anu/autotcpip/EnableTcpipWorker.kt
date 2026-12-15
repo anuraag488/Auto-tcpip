@@ -60,9 +60,10 @@ class EnableTcpipWorker(
                     }
                 } else {
                     try {
+                        runCatching { manager.disconnect() }
                         val connected = runCatching {
                             manager.connect("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
-                        }.getOrDefault(false)
+                        }.getOrDefault(false) || manager.isConnected()
                         if (connected) {
                             AdbConnectionManager.applySelfPermissionsOverConnectedAdb(
                                 applicationContext,
@@ -75,12 +76,24 @@ class EnableTcpipWorker(
                     }
                 }
 
+                // Make sure adb_enabled=1 after confirming port 5555 is open
+                val wasAdbEnabled = AdbConnectionManager.isAdbEnabled(applicationContext)
+                val adbEnabledNow = AdbConnectionManager.ensureAdbEnabled(applicationContext)
+                if (!wasAdbEnabled && adbEnabledNow) {
+                    AdbConnectionManager.waitForTcpipPortOpen(
+                        context = applicationContext,
+                        port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
+                        timeoutMs = 5_000L
+                    )
+                }
+
                 val disabledA11y = disableAccessibilityHelperIfEnabled()
                 disabledA11yAfterSuccess = disabledA11y
                 AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = true)
 
                 val msg = buildString {
                     append("Port 5555 is already open. Skipped adbd restart.")
+                    if (adbEnabledNow) append(" adb_enabled=1.")
                     if (disabledA11y) append(" Accessibility helper disabled.")
                 }
 
@@ -138,6 +151,7 @@ class EnableTcpipWorker(
 
             // 3. Connect locally via mDNS and switch adbd to tcpip:5555
             updateProgress("Connecting to local Wireless ADB via mDNS...")
+            runCatching { manager.disconnect() }
             val connected = manager.autoConnect(applicationContext, 15_000L)
             coroutineContext.ensureActive()
 
@@ -166,13 +180,30 @@ class EnableTcpipWorker(
 
             // 4. Wait for adbd to finish restarting and actually open TCP port 5555
             updateProgress("Verifying TCP port 5555 is listening...")
-            val portOpen = AdbConnectionManager.waitForTcpipPortOpen(
+            var portOpen = AdbConnectionManager.waitForTcpipPortOpen(
                 context = applicationContext,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
                 timeoutMs = 10_000L
             )
 
-            // 5. Disable Accessibility helper and post notification if UI is not open
+            // 5. Ensure adb_enabled=1 once port 5555 is open, then confirm 5555 stays open
+            var adbEnabledNow = AdbConnectionManager.isAdbEnabled(applicationContext)
+            if (portOpen) {
+                val wasAdbEnabled = adbEnabledNow
+                if (!wasAdbEnabled) {
+                    updateProgress("Ensuring USB debugging (adb_enabled=1) is enabled...")
+                }
+                adbEnabledNow = AdbConnectionManager.ensureAdbEnabled(applicationContext)
+                if (!wasAdbEnabled && adbEnabledNow) {
+                    portOpen = AdbConnectionManager.waitForTcpipPortOpen(
+                        context = applicationContext,
+                        port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
+                        timeoutMs = 5_000L
+                    )
+                }
+            }
+
+            // 6. Disable Accessibility helper and post notification if UI is not open
             if (portOpen) {
                 disabledA11yAfterSuccess = disableAccessibilityHelperIfEnabled()
                 AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
@@ -181,6 +212,7 @@ class EnableTcpipWorker(
             val resultMsg = if (portOpen) {
                 buildString {
                     append("Switched adbd to TCP port 5555 (verified open).")
+                    append(if (adbEnabledNow) " adb_enabled=1." else " adb_enabled=0.")
                     if (disabledA11yAfterSuccess) append(" Accessibility helper disabled.")
                 }
             } else {

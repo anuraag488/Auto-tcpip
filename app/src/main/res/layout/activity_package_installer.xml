@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/installerRootContainer"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?android:attr/colorBackground">
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="8dp"
+                android:text="@string/package_installer_label"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvInstallerSummary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:lineSpacingExtra="4dp"
+                android:paddingBottom="10dp"
+                android:text="Inspecting package..."
+                android:textSize="14sp" />
+
+            <CheckBox
+                android:id="@+id/cbPkgAllowDowngrade"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Allow version downgrade (-d)" />
+
+            <CheckBox
+                android:id="@+id/cbPkgAllowTest"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Allow test-only packages (-t)" />
+
+            <CheckBox
+                android:id="@+id/cbPkgGrantPerms"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Grant all runtime permissions (-g)" />
+
+            <CheckBox
+                android:id="@+id/cbPkgBypassLowSdk"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Bypass low targetSdk block (Android 14+)" />
+
+            <CheckBox
+                android:id="@+id/cbPkgInstallAllSplits"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Install all splits (disable ABI/DPI auto-filter)" />
+
+            <ProgressBar
+                android:id="@+id/pbInstallProgress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:max="100"
+                android:progress="0"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnStartInstall"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:enabled="false"
+                android:text="Install via Local ADB" />
+
+            <Button
+                android:id="@+id/btnOpenInstalledApp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Open Installed App"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnCloseInstaller"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Close" />
+
+            <TextView
+                android:id="@+id/tvInstallLog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:fontFamily="monospace"
+                android:text="Log: Waiting..."
+                android:textSize="12sp" />
+
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>

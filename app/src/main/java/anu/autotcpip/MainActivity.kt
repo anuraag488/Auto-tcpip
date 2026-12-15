@@ -67,6 +67,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cbStartOnUiOpen: CheckBox
     private lateinit var cbNotifyWhenDone: CheckBox
     private lateinit var btnBatteryOptimization: Button
+    private lateinit var cbEnablePackageInstaller: CheckBox
+    private lateinit var cbInstallerAllowDowngrade: CheckBox
+    private lateinit var cbInstallerAllowTest: CheckBox
+    private lateinit var cbInstallerGrantPerms: CheckBox
+    private lateinit var cbInstallerBypassLowSdk: CheckBox
+    private lateinit var btnInstallPackageFile: Button
     private lateinit var cbAutoAllowDialog: CheckBox
     private lateinit var cbAllowAnyWifi: CheckBox
     private lateinit var etTrustedWifi: EditText
@@ -162,6 +168,13 @@ class MainActivity : AppCompatActivity() {
         refreshStatus()
     }
 
+    private val pickPackageFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        startActivity(PackageInstallerActivity.createIntent(this, ArrayList(uris)))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -183,6 +196,12 @@ class MainActivity : AppCompatActivity() {
         cbStartOnUiOpen = findViewById(R.id.cbStartOnUiOpen)
         cbNotifyWhenDone = findViewById(R.id.cbNotifyWhenDone)
         btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
+        cbEnablePackageInstaller = findViewById(R.id.cbEnablePackageInstaller)
+        cbInstallerAllowDowngrade = findViewById(R.id.cbInstallerAllowDowngrade)
+        cbInstallerAllowTest = findViewById(R.id.cbInstallerAllowTest)
+        cbInstallerGrantPerms = findViewById(R.id.cbInstallerGrantPerms)
+        cbInstallerBypassLowSdk = findViewById(R.id.cbInstallerBypassLowSdk)
+        btnInstallPackageFile = findViewById(R.id.btnInstallPackageFile)
         cbAutoAllowDialog = findViewById(R.id.cbAutoAllowDialog)
         cbAllowAnyWifi = findViewById(R.id.cbAllowAnyWifi)
         etTrustedWifi = findViewById(R.id.etTrustedWifi)
@@ -194,6 +213,9 @@ class MainActivity : AppCompatActivity() {
         tvTestResult = findViewById(R.id.tvTestResult)
 
         applySystemBarInsets()
+
+        cbInstallerBypassLowSdk.visibility =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) View.VISIBLE else View.GONE
 
         lastKnownPaired = AdbConnectionManager.isPaired(this)
         loadPreferencesAndControls()
@@ -225,6 +247,36 @@ class MainActivity : AppCompatActivity() {
             }
         }
         btnBatteryOptimization.setOnClickListener { onBatteryOptimizationClicked() }
+
+        cbEnablePackageInstaller.setOnCheckedChangeListener { _, isChecked ->
+            val ok = AdbConnectionManager.setPackageInstallerEnabled(this, isChecked)
+            val msg = if (ok) {
+                if (isChecked) {
+                    "System package installer enabled (.apk, .apks, .xapk, .apkm, .zip)."
+                } else {
+                    "System package installer disabled."
+                }
+            } else {
+                "Failed updating package installer registration."
+            }
+            tvTestResult.text = "Status: $msg"
+            refreshStatus()
+        }
+        cbInstallerAllowDowngrade.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setInstallerAllowDowngrade(this, isChecked)
+        }
+        cbInstallerAllowTest.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setInstallerAllowTest(this, isChecked)
+        }
+        cbInstallerGrantPerms.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setInstallerGrantPerms(this, isChecked)
+        }
+        cbInstallerBypassLowSdk.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setInstallerBypassLowSdk(this, isChecked)
+        }
+        btnInstallPackageFile.setOnClickListener {
+            pickPackageFilesLauncher.launch(arrayOf("*/*"))
+        }
 
         cbAutoAllowDialog.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setAutoAllowDialogEnabled(this, isChecked)
@@ -289,7 +341,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onAccessibilityPairClicked(skipNotificationPrompt: Boolean = false) {
-        // Allow stopping an active auto-pairing session directly from the UI button too
         if (AdbConnectionManager.isAutoPairingActive(this)) {
             AdbConnectionManager.stopAutoPairingSession(this)
             WirelessAdbAccessibilityService.cancelActiveAutoPairing()
@@ -325,7 +376,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Request notification permission on Android 13+ so the Stop notification is visible during auto-pairing
         if (!skipNotificationPrompt &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !AdbConnectionManager.hasNotificationPermission(this)
@@ -395,6 +445,11 @@ class MainActivity : AppCompatActivity() {
         cbStartOnBoot.isChecked = AdbConnectionManager.isStartOnBootEnabled(this)
         cbStartOnUiOpen.isChecked = AdbConnectionManager.isStartOnUiOpenEnabled(this)
         cbNotifyWhenDone.isChecked = AdbConnectionManager.isNotifyWhenDoneEnabled(this)
+        cbEnablePackageInstaller.isChecked = AdbConnectionManager.isPackageInstallerEnabled(this)
+        cbInstallerAllowDowngrade.isChecked = AdbConnectionManager.isInstallerAllowDowngrade(this)
+        cbInstallerAllowTest.isChecked = AdbConnectionManager.isInstallerAllowTest(this)
+        cbInstallerGrantPerms.isChecked = AdbConnectionManager.isInstallerGrantPerms(this)
+        cbInstallerBypassLowSdk.isChecked = AdbConnectionManager.isInstallerBypassLowSdk(this)
         cbAutoAllowDialog.isChecked = AdbConnectionManager.isAutoAllowDialogEnabled(this)
         val allowAny = AdbConnectionManager.isAllowAnyWifi(this)
         cbAllowAnyWifi.isChecked = allowAny
@@ -695,6 +750,8 @@ class MainActivity : AppCompatActivity() {
         val hasKeys = AdbConnectionManager.hasSavedKeys(this)
         val a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
         val batteryUnrestricted = isIgnoringBatteryOptimizations()
+        val adbEnabled = AdbConnectionManager.isAdbEnabled(this)
+        val installerEnabled = AdbConnectionManager.isPackageInstallerEnabled(this)
 
         val timeoutMs = runCatching {
             Settings.Global.getLong(contentResolver, "adb_allowed_connection_time", -1L)
@@ -742,6 +799,8 @@ class MainActivity : AppCompatActivity() {
             appendLine("adb_allowed_connection_time: $timeoutLabel")
             appendLine("Saved ADB key pair: ${if (hasKeys) "Present" else "Not created yet"}")
             appendLine("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}")
+            appendLine("USB debugging (adb_enabled): ${if (adbEnabled) "ON" else "OFF"}")
+            appendLine("Package installer: ${if (installerEnabled) "Enabled" else "Disabled"}")
             appendLine("Battery optimization: ${if (batteryUnrestricted) "Disabled (Unrestricted)" else "Optimized"}")
             appendLine("Accessibility helper: $a11yLabel")
             append("ADB TCP 5555: $tcp5555Label")
