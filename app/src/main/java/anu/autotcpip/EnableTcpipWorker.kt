@@ -1,4 +1,4 @@
-package com.example.autotcpip
+package anu.autotcpip
 
 import android.content.Context
 import android.net.ConnectivityManager
@@ -38,7 +38,6 @@ class EnableTcpipWorker(
                     Log.w(TAG, "Failed updating adb_allowed_connection_time: ${err.message}")
                 }
             } else {
-                // Attempt to self-grant permissions directly over already-open 127.0.0.1:5555
                 val manager = AdbConnectionManager.getInstance(applicationContext)
                 try {
                     val connected = runCatching {
@@ -79,7 +78,8 @@ class EnableTcpipWorker(
             }.onFailure { err ->
                 Log.w(TAG, "Failed writing global ADB settings: ${err.message}")
             }
-            delay(4_000L)
+            // Allow time for adbd startup (and accessibility auto-allow if on a new trusted Wi-Fi)
+            delay(4_500L)
         } else {
             Log.w(TAG, "Missing WRITE_SECURE_SETTINGS; proceeding only if Wireless Debugging is already on.")
         }

@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.autotcpip"
+    namespace = "anu.autotcpip"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.example.autotcpip"
+        applicationId = "anu.autotcpip"
         minSdk = 30
         targetSdk = 35
         versionCode = 1

@@ -1,4 +1,4 @@
-package com.example.autotcpip
+package anu.autotcpip
 
 import android.Manifest
 import android.content.Intent
@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -45,6 +46,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPairInApp: Button
     private lateinit var btnOpenDevOptions: Button
     private lateinit var btnPairNotification: Button
+    private lateinit var cbAutoAllowDialog: CheckBox
+    private lateinit var cbAllowAnyWifi: CheckBox
+    private lateinit var etTrustedWifi: EditText
+    private lateinit var btnSaveTrustedWifi: Button
+    private lateinit var btnToggleAccessibility: Button
+    private lateinit var tvAccessibilityLastAction: TextView
     private lateinit var btnTestTcpip: Button
     private lateinit var tvTestResult: TextView
 
@@ -80,12 +87,19 @@ class MainActivity : AppCompatActivity() {
         btnPairInApp = findViewById(R.id.btnPairInApp)
         btnOpenDevOptions = findViewById(R.id.btnOpenDevOptions)
         btnPairNotification = findViewById(R.id.btnPairNotification)
+        cbAutoAllowDialog = findViewById(R.id.cbAutoAllowDialog)
+        cbAllowAnyWifi = findViewById(R.id.cbAllowAnyWifi)
+        etTrustedWifi = findViewById(R.id.etTrustedWifi)
+        btnSaveTrustedWifi = findViewById(R.id.btnSaveTrustedWifi)
+        btnToggleAccessibility = findViewById(R.id.btnToggleAccessibility)
+        tvAccessibilityLastAction = findViewById(R.id.tvAccessibilityLastAction)
         btnTestTcpip = findViewById(R.id.btnTestTcpip)
         tvTestResult = findViewById(R.id.tvTestResult)
 
         applySystemBarInsets()
 
         lastKnownPaired = AdbConnectionManager.isPaired(this)
+        loadTrustedWifiControls()
 
         btnToggleRepair.setOnClickListener {
             manualRepairMode = !manualRepairMode
@@ -94,7 +108,68 @@ class MainActivity : AppCompatActivity() {
         btnPairInApp.setOnClickListener { pairFromUi() }
         btnOpenDevOptions.setOnClickListener { openDeveloperOptions() }
         btnPairNotification.setOnClickListener { onNotificationPairClicked() }
+
+        cbAutoAllowDialog.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setAutoAllowDialogEnabled(this, isChecked)
+        }
+        cbAllowAnyWifi.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setAllowAnyWifi(this, isChecked)
+            etTrustedWifi.isEnabled = !isChecked
+        }
+        btnSaveTrustedWifi.setOnClickListener { saveTrustedWifiControls() }
+        btnToggleAccessibility.setOnClickListener { toggleAccessibilityService() }
+
         btnTestTcpip.setOnClickListener { triggerTcpipTest() }
+    }
+
+    private fun loadTrustedWifiControls() {
+        cbAutoAllowDialog.isChecked = AdbConnectionManager.isAutoAllowDialogEnabled(this)
+        val allowAny = AdbConnectionManager.isAllowAnyWifi(this)
+        cbAllowAnyWifi.isChecked = allowAny
+        etTrustedWifi.setText(AdbConnectionManager.getTrustedWifiRaw(this))
+        etTrustedWifi.isEnabled = !allowAny
+    }
+
+    private fun saveTrustedWifiControls() {
+        AdbConnectionManager.setAutoAllowDialogEnabled(this, cbAutoAllowDialog.isChecked)
+        AdbConnectionManager.setAllowAnyWifi(this, cbAllowAnyWifi.isChecked)
+        AdbConnectionManager.setTrustedWifiRaw(this, etTrustedWifi.text.toString())
+
+        val count = AdbConnectionManager.getTrustedWifiEntries(this).size
+        tvTestResult.text = if (cbAllowAnyWifi.isChecked) {
+            "Status: Saved Wi-Fi rules (allow any Wi-Fi network)."
+        } else {
+            "Status: Saved Wi-Fi rules ($count trusted network(s))."
+        }
+        refreshStatus()
+    }
+
+    private fun toggleAccessibilityService() {
+        val currentlyEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
+        if (AdbConnectionManager.hasWriteSecureSettings(this)) {
+            val targetState = !currentlyEnabled
+            val ok = AdbConnectionManager.setAccessibilityServiceEnabledViaSecureSettings(
+                this,
+                targetState
+            )
+            if (ok) {
+                tvTestResult.text = if (targetState) {
+                    "Status: Accessibility service enabled via WRITE_SECURE_SETTINGS."
+                } else {
+                    "Status: Accessibility service disabled."
+                }
+                refreshStatus()
+                return
+            }
+        }
+
+        // Fallback: open system Accessibility settings if WRITE_SECURE_SETTINGS isn't granted
+        tvTestResult.text = "Status: Opening Accessibility settings (enable Auto TCP/IP Wireless Debugging Helper)."
+        runCatching {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }.onFailure {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
     }
 
     private fun applySystemBarInsets() {
@@ -144,7 +219,6 @@ class MainActivity : AppCompatActivity() {
     private fun syncPairingStateAndDiscovery() {
         val currentlyPaired = AdbConnectionManager.isPaired(this)
         if (currentlyPaired && !lastKnownPaired) {
-            // Pairing completed (e.g., via Notification) - exit repair mode immediately
             manualRepairMode = false
         }
         lastKnownPaired = currentlyPaired
@@ -267,6 +341,7 @@ class MainActivity : AppCompatActivity() {
         val paired = AdbConnectionManager.isPaired(this)
         val hasWriteSecure = AdbConnectionManager.hasWriteSecureSettings(this)
         val hasKeys = AdbConnectionManager.hasSavedKeys(this)
+        val a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
 
         val timeoutMs = runCatching {
             Settings.Global.getLong(contentResolver, "adb_allowed_connection_time", -1L)
@@ -282,12 +357,29 @@ class MainActivity : AppCompatActivity() {
             Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
         }.getOrDefault(false)
 
+        val a11yLabel = when {
+            WirelessAdbAccessibilityService.isConnected -> "Enabled (Running)"
+            a11yEnabled -> "Enabled"
+            else -> "Disabled"
+        }
+
+        btnToggleAccessibility.text = if (a11yEnabled) {
+            "Disable Accessibility"
+        } else {
+            "Enable Accessibility"
+        }
+
+        tvAccessibilityLastAction.text =
+            "Last auto-allow action: ${AdbConnectionManager.getLastAccessibilityAction(this)}"
+
         tvStatus.text = buildString {
+            appendLine("Package: $packageName")
             appendLine("Pairing status: ${if (paired) "Paired" else "Not paired"}")
             appendLine("WRITE_SECURE_SETTINGS: ${if (hasWriteSecure) "Granted" else "Not granted"}")
             appendLine("adb_allowed_connection_time: $timeoutLabel")
             appendLine("Saved ADB key pair: ${if (hasKeys) "Present" else "Not created yet"}")
             appendLine("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}")
+            appendLine("Accessibility helper: $a11yLabel")
             append("ADB TCP 5555: $tcp5555Label")
         }
     }

@@ -105,11 +105,84 @@
 
         </LinearLayout>
 
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="14dp"
+            android:layout_marginBottom="14dp"
+            android:background="#33888888" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Auto-Allow Network Prompt (Accessibility)"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <CheckBox
+            android:id="@+id/cbAutoAllowDialog"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Auto-check &quot;Always allow on this network&quot; &amp; tap Allow" />
+
+        <CheckBox
+            android:id="@+id/cbAllowAnyWifi"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Allow on ANY Wi-Fi network (skip trusted list)" />
+
+        <EditText
+            android:id="@+id/etTrustedWifi"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="top|start"
+            android:hint="Trusted Wi-Fi SSIDs or BSSIDs (one per line)"
+            android:inputType="textMultiLine|textNoSuggestions"
+            android:minLines="3" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSaveTrustedWifi"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="Save Wi-Fi Rules" />
+
+            <Button
+                android:id="@+id/btnToggleAccessibility"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="Enable Accessibility" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvAccessibilityLastAction"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Last auto-allow action: None"
+            android:textSize="12sp" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="14dp"
+            android:layout_marginBottom="10dp"
+            android:background="#33888888" />
+
         <Button
             android:id="@+id/btnTestTcpip"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
             android:text="Test tcpip 5555 Now" />
 
         <TextView

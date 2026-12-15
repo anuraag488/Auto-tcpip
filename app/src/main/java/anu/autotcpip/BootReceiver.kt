@@ -1,4 +1,4 @@
-package com.example.autotcpip
+package anu.autotcpip
 
 import android.content.BroadcastReceiver
 import android.content.Context
