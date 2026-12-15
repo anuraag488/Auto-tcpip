@@ -1,7 +1,9 @@
 package anu.autotcpip
 
 import android.accessibilityservice.AccessibilityService
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -15,9 +17,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 class WirelessAdbAccessibilityService : AccessibilityService() {
+
+    private data class LocalizedLabels(
+        val wirelessPromptTitles: List<String>,
+        val alwaysAllowLabels: List<String>,
+        val allowButtonLabels: List<String>,
+        val usbPromptTitles: List<String>,
+        val wirelessRowTitles: List<String>,
+        val pairWithCodeTitles: List<String>,
+        val wirelessSubpageClues: List<String>,
+        val pairingDialogClues: List<String>
+    )
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -30,18 +44,124 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private val isPairingRunning = AtomicBoolean(false)
     private var activePairingJob: Job? = null
 
+    @Volatile
+    private var labels: LocalizedLabels? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         isConnected = true
+        reloadExternalLabels()
         Log.i(TAG, "WirelessAdbAccessibilityService connected")
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        reloadExternalLabels()
+    }
+
+    private fun getLabels(): LocalizedLabels {
+        return labels ?: reloadExternalLabels()
+    }
+
+    private fun reloadExternalLabels(): LocalizedLabels {
+        val loaded = LocalizedLabels(
+            wirelessPromptTitles = mergeWithFallbacks(
+                loadExternalStrings(PKG_SYSTEMUI, "wifi_debugging_title"),
+                listOf("allow wireless debugging on this network")
+            ),
+            alwaysAllowLabels = mergeWithFallbacks(
+                loadExternalStrings(PKG_SYSTEMUI, "wifi_debugging_always"),
+                listOf("always allow on this network", "always allow")
+            ),
+            allowButtonLabels = mergeWithFallbacks(
+                loadExternalStrings(PKG_SYSTEMUI, "wifi_debugging_allow"),
+                listOf("allow")
+            ),
+            usbPromptTitles = mergeWithFallbacks(
+                loadExternalStrings(PKG_SYSTEMUI, "usb_debugging_title"),
+                listOf("allow usb debugging", "usb debugging", "rsa key fingerprint")
+            ),
+            wirelessRowTitles = mergeWithFallbacks(
+                loadExternalStrings(
+                    PKG_SETTINGS,
+                    "enable_adb_wireless",
+                    "adb_wireless_settings",
+                    "adb_wireless_title"
+                ),
+                listOf("wireless debugging")
+            ),
+            pairWithCodeTitles = mergeWithFallbacks(
+                loadExternalStrings(PKG_SETTINGS, "adb_pair_method_code_title"),
+                listOf("pair device with pairing code", "pair with pairing code")
+            ),
+            wirelessSubpageClues = mergeWithFallbacks(
+                loadExternalStrings(
+                    PKG_SETTINGS,
+                    "adb_pair_method_qrcode_title",
+                    "use_wireless_debugging",
+                    "adb_wireless_main_switch_title"
+                ),
+                listOf("use wireless debugging", "pair device with qr code")
+            ),
+            pairingDialogClues = mergeWithFallbacks(
+                loadExternalStrings(
+                    PKG_SETTINGS,
+                    "adb_pairing_device_dialog_title",
+                    "adb_pairing_device_dialog_pairing_code_label"
+                ),
+                listOf("pairing code", "pair with device")
+            )
+        )
+        labels = loaded
+        Log.i(
+            TAG,
+            "Loaded localized labels: wirelessRow=${loaded.wirelessRowTitles}, " +
+                "pairCode=${loaded.pairWithCodeTitles}, allow=${loaded.allowButtonLabels}"
+        )
+        return loaded
+    }
+
+    @SuppressLint("DiscouragedApi")
+    private fun loadExternalStrings(
+        pkgName: String,
+        vararg resNames: String
+    ): List<String> {
+        val res = runCatching { packageManager.getResourcesForApplication(pkgName) }
+            .onFailure { err ->
+                Log.w(TAG, "Unable to load resources from $pkgName: ${err.message}")
+            }
+            .getOrNull() ?: return emptyList()
+
+        return resNames.mapNotNull { name ->
+            runCatching {
+                val id = res.getIdentifier(name, "string", pkgName)
+                if (id == 0) return@runCatching null
+                val value = res.getString(id)
+                    .replace(Regex("""%\d*\$?[sd]"""), "")
+                    .trim()
+                    .trimEnd('?', ':', '.')
+                    .lowercase(Locale.getDefault())
+                value.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        }.distinct()
+    }
+
+    private fun mergeWithFallbacks(
+        dynamicValues: List<String>,
+        fallbacks: List<String>
+    ): List<String> {
+        return (dynamicValues + fallbacks)
+            .map { it.trim().lowercase(Locale.getDefault()) }
+            .filter { it.isNotEmpty() }
+            .distinct()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
 
         val pkg = event.packageName?.toString() ?: return
-        if (pkg != "com.android.systemui" && pkg != "com.android.settings") return
+        if (pkg != PKG_SYSTEMUI && pkg != PKG_SETTINGS) return
 
         val root = rootInActiveWindow ?: return
         val allNodes = collectNodes(root)
@@ -56,7 +176,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         }
 
         // 2. If user started Auto-Pair via Accessibility, automate Settings navigation & pairing
-        if (autoPairingActive && pkg == "com.android.settings") {
+        if (autoPairingActive && pkg == PKG_SETTINGS) {
             handleAutoPairingFlow(allNodes)
         }
     }
@@ -115,6 +235,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private fun handleAutoPairingFlow(nodes: List<AccessibilityNodeInfo>) {
         if (isPairingRunning.get()) return
 
+        val currentLabels = getLabels()
+
         // Reset scroll counter when a new auto-pairing session begins
         val prefs = applicationContext.getSharedPreferences("adb_prefs", MODE_PRIVATE)
         val currentDeadline = prefs.getLong("auto_pairing_deadline_ms", 0L)
@@ -124,7 +246,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         }
 
         // Step A: Are we looking at the "Pair with device" code + IP:port dialog?
-        val parsedPairing = extractPairingInfo(nodes)
+        val parsedPairing = extractPairingInfo(nodes, currentLabels)
         if (parsedPairing != null) {
             startBackgroundPairing(parsedPairing.host, parsedPairing.port, parsedPairing.code)
             return
@@ -134,12 +256,9 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         if (now - lastNavStepAtMs < NAV_STEP_COOLDOWN_MS) return
 
         // Step B: Are we on the "Wireless debugging" subpage?
-        val pairWithCodeNode = findNodeByTextContains(
-            nodes,
-            listOf("pair device with pairing code", "pair with pairing code")
-        )
+        val pairWithCodeNode = findNodeByTextContains(nodes, currentLabels.pairWithCodeTitles)
         val isOnWirelessSubpage = pairWithCodeNode != null ||
-            findNodeByTextContains(nodes, listOf("use wireless debugging", "pair device with qr code")) != null
+            findNodeByTextContains(nodes, currentLabels.wirelessSubpageClues) != null
 
         if (isOnWirelessSubpage) {
             if (pairWithCodeNode != null && isNodeOrParentEnabled(pairWithCodeNode)) {
@@ -181,7 +300,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         }
 
         // Step C: On Developer Options -> find and open "Wireless debugging" (avoiding its right-side Switch)
-        val wirelessDebugNode = findExactOrPrefixTextNode(nodes, "wireless debugging")
+        val wirelessDebugNode = findExactTextNode(nodes, currentLabels.wirelessRowTitles)
         if (wirelessDebugNode != null) {
             lastNavStepAtMs = now
             AdbConnectionManager.showProgressNotification(
@@ -219,26 +338,27 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
     private data class PairingInfo(val host: String, val port: Int, val code: String)
 
-    private fun extractPairingInfo(nodes: List<AccessibilityNodeInfo>): PairingInfo? {
+    private fun extractPairingInfo(
+        nodes: List<AccessibilityNodeInfo>,
+        currentLabels: LocalizedLabels
+    ): PairingInfo? {
         val allText = nodes
             .mapNotNull { it.text?.toString()?.trim() }
             .filter { it.isNotEmpty() }
 
         if (allText.isEmpty()) return null
-        val joinedLower = allText.joinToString("\n").lowercase()
+        val joinedLower = allText.joinToString("\n").lowercase(Locale.getDefault())
 
-        // Confirm we're actually looking at the pairing dialog
-        val looksLikePairingDialog = joinedLower.contains("pairing code") ||
-            joinedLower.contains("pair with device") ||
+        val looksLikePairingDialog = currentLabels.pairingDialogClues.any { joinedLower.contains(it) } ||
             nodes.any {
-                val id = it.viewIdResourceName?.lowercase().orEmpty()
+                val id = it.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
                 id.contains("pairing_code")
             }
         if (!looksLikePairingDialog) return null
 
         // 1. Extract 6-digit pairing code (prefer explicit pairing_code view ID)
         var code: String? = nodes.firstOrNull {
-            it.viewIdResourceName?.lowercase()?.contains("pairing_code") == true
+            it.viewIdResourceName?.lowercase(Locale.ROOT)?.contains("pairing_code") == true
         }?.text?.toString()?.filter { it.isDigit() }?.takeIf { it.length == 6 }
 
         if (code == null) {
@@ -259,7 +379,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         // 2. Extract IP & port (prefer explicit ip_addr view ID)
         val ipPortRegex = Regex("""(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})""")
         val idIpText = nodes.firstOrNull {
-            it.viewIdResourceName?.lowercase()?.contains("ip_addr") == true
+            it.viewIdResourceName?.lowercase(Locale.ROOT)?.contains("ip_addr") == true
         }?.text?.toString().orEmpty()
 
         val ipMatch = ipPortRegex.find(idIpText)
@@ -381,13 +501,13 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         return result
     }
 
-    private fun findExactOrPrefixTextNode(
+    private fun findExactTextNode(
         nodes: List<AccessibilityNodeInfo>,
-        targetLower: String
+        targetsLower: List<String>
     ): AccessibilityNodeInfo? {
         return nodes.firstOrNull { node ->
-            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
-            text == targetLower
+            val text = node.text?.toString()?.trim()?.lowercase(Locale.getDefault()).orEmpty()
+            text.isNotEmpty() && targetsLower.any { it == text }
         }
     }
 
@@ -396,7 +516,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         phrasesLower: List<String>
     ): AccessibilityNodeInfo? {
         return nodes.firstOrNull { node ->
-            val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim()?.lowercase(Locale.getDefault()).orEmpty()
             text.isNotEmpty() && phrasesLower.any { phrase -> text.contains(phrase) }
         }
     }
@@ -451,27 +571,36 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     }
 
     private fun isWirelessDebuggingNetworkPrompt(nodes: List<AccessibilityNodeInfo>): Boolean {
+        val currentLabels = getLabels()
         val combinedText = nodes
             .mapNotNull { it.text?.toString()?.trim() }
             .filter { it.isNotEmpty() }
             .joinToString("\n")
-            .lowercase()
+            .lowercase(Locale.getDefault())
 
         val hasWirelessId = nodes.any { node ->
-            val id = node.viewIdResourceName?.lowercase().orEmpty()
+            val id = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
             id.contains("adb_wireless") || id.contains("wireless_debug")
         }
 
-        val looksLikeUsbPrompt = combinedText.contains("usb debugging") ||
-            combinedText.contains("rsa key fingerprint")
-        if (looksLikeUsbPrompt && !combinedText.contains("wireless debugging")) {
+        val matchesWirelessTitle = currentLabels.wirelessPromptTitles.any { combinedText.contains(it) }
+        val matchesAlwaysAllow = currentLabels.alwaysAllowLabels.any { combinedText.contains(it) }
+        val matchesWirelessRow = currentLabels.wirelessRowTitles.any { combinedText.contains(it) }
+
+        // Guard against clicking the USB debugging RSA prompt by mistake across locales
+        val looksLikeUsbPrompt = currentLabels.usbPromptTitles.any { combinedText.contains(it) }
+        if (looksLikeUsbPrompt && !hasWirelessId && !matchesWirelessTitle && !matchesWirelessRow) {
             return false
         }
 
         val looksLikeWirelessPrompt = hasWirelessId ||
-            (combinedText.contains("wireless debugging") &&
+            matchesWirelessTitle ||
+            (matchesAlwaysAllow && (matchesWirelessRow ||
+                combinedText.contains("bssid") ||
+                combinedText.contains("ssid") ||
+                combinedText.contains("this network"))) ||
+            (matchesWirelessRow &&
                 (combinedText.contains("this network") ||
-                    combinedText.contains("always allow on this network") ||
                     combinedText.contains("bssid") ||
                     combinedText.contains("ssid")))
 
@@ -516,12 +645,13 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     }
 
     private fun findAlwaysAllowCheckbox(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        val currentLabels = getLabels()
         return nodes.firstOrNull { node ->
             val cls = node.className?.toString().orEmpty()
-            val text = node.text?.toString()?.lowercase().orEmpty()
-            val id = node.viewIdResourceName?.lowercase().orEmpty()
+            val text = node.text?.toString()?.lowercase(Locale.getDefault()).orEmpty()
+            val id = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
             (node.isCheckable || cls.endsWith("CheckBox") || cls.endsWith("CompoundButton")) &&
-                (text.contains("always allow") ||
+                (currentLabels.alwaysAllowLabels.any { text.contains(it) } ||
                     id.contains("always_allow") ||
                     id.contains("checkbox") ||
                     text.isNotEmpty())
@@ -531,16 +661,20 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     }
 
     private fun findAllowButton(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        val currentLabels = getLabels()
+
+        // 1. Prefer AlertDialog positive button (works across all device languages)
         nodes.firstOrNull { node ->
             node.viewIdResourceName == "android:id/button1" && node.isEnabled
         }?.let { return it }
 
+        // 2. Fallback to localized or English "Allow" button text
         return nodes.firstOrNull { node ->
             val cls = node.className?.toString().orEmpty()
-            val text = node.text?.toString()?.trim().orEmpty()
+            val text = node.text?.toString()?.trim()?.lowercase(Locale.getDefault()).orEmpty()
             node.isEnabled &&
                 (cls.endsWith("Button") || node.isClickable) &&
-                text.equals("Allow", ignoreCase = true)
+                currentLabels.allowButtonLabels.any { it == text }
         }
     }
 
@@ -561,6 +695,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "WirelessAdbA11y"
+        private const val PKG_SYSTEMUI = "com.android.systemui"
+        private const val PKG_SETTINGS = "com.android.settings"
         private const val PROMPT_COOLDOWN_MS = 1_500L
         private const val NAV_STEP_COOLDOWN_MS = 750L
         private const val MAX_AUTO_SCROLLS = 20

@@ -19,6 +19,11 @@
 
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
 
+    <queries>
+        <package android:name="com.android.systemui" />
+        <package android:name="com.android.settings" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
