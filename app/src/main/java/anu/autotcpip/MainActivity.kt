@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -218,6 +219,12 @@ class MainActivity : AppCompatActivity() {
 
         cbAutoAllowDialog.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setAutoAllowDialogEnabled(this, isChecked)
+            if (isChecked &&
+                !AdbConnectionManager.hasWriteSecureSettings(this) &&
+                !AdbConnectionManager.isAccessibilityServiceEnabled(this)
+            ) {
+                showToast("Enable Accessibility service to auto-allow network prompts")
+            }
         }
         cbAllowAnyWifi.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setAllowAnyWifi(this, isChecked)
@@ -236,6 +243,14 @@ class MainActivity : AppCompatActivity() {
         ) {
             triggerTcpipTest()
         }
+    }
+
+    private fun showToast(message: String, longDuration: Boolean = true) {
+        Toast.makeText(
+            applicationContext,
+            message,
+            if (longDuration) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun applySystemBarInsets() {
@@ -294,14 +309,17 @@ class MainActivity : AppCompatActivity() {
             "Auto-pairing via Accessibility",
             "Opening Developer Options to locate Wireless debugging..."
         )
+        showToast("Auto-pairing: opening Wireless debugging...", longDuration = false)
         tvTestResult.text =
             "Status: Auto-pairing armed. Opening Developer Options (tap Stop in notification to cancel)."
         openDeveloperOptions()
     }
 
     private fun openAccessibilitySettingsForPairing() {
+        val serviceLabel = getString(R.string.accessibility_service_label)
+        showToast("Enable \"$serviceLabel\" in Accessibility")
         tvTestResult.text =
-            "Status: Enable 'Auto TCP/IP Wireless Debugging Helper' in Accessibility settings " +
+            "Status: Enable '$serviceLabel' in Accessibility settings " +
                 "(on Android 13+, allow 'Restricted settings' in App Info first if disabled), " +
                 "then return and tap Auto-Pair via Accessibility."
         runCatching {
@@ -442,17 +460,27 @@ class MainActivity : AppCompatActivity() {
                 targetState
             )
             if (ok) {
-                tvTestResult.text = if (targetState) {
-                    "Status: Accessibility service enabled via WRITE_SECURE_SETTINGS."
+                val msg = if (targetState) {
+                    "Accessibility service enabled."
                 } else {
-                    "Status: Accessibility service disabled."
+                    "Accessibility service disabled."
                 }
+                showToast(msg, longDuration = false)
+                tvTestResult.text = "Status: $msg"
                 refreshStatus()
                 return
             }
         }
 
-        tvTestResult.text = "Status: Opening Accessibility settings (enable Auto TCP/IP Wireless Debugging Helper)."
+        val serviceLabel = getString(R.string.accessibility_service_label)
+        showToast(
+            if (currentlyEnabled) {
+                "Disable \"$serviceLabel\" in Accessibility"
+            } else {
+                "Enable \"$serviceLabel\" in Accessibility"
+            }
+        )
+        tvTestResult.text = "Status: Opening Accessibility settings ($serviceLabel)."
         runCatching {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }.onFailure {
