@@ -142,5 +142,10 @@
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".PackageInstallService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
     </application>
 </manifest>

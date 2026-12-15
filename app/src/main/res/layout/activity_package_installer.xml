@@ -34,6 +34,12 @@
                 android:textSize="14sp" />
 
             <CheckBox
+                android:id="@+id/cbPkgUsePlayStore"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Set installer package to Google Play Store (-i com.android.vending)" />
+
+            <CheckBox
                 android:id="@+id/cbPkgAllowDowngrade"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

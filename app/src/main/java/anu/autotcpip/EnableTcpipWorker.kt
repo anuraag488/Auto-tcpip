@@ -44,7 +44,6 @@ class EnableTcpipWorker(
         return try {
             updateProgress("Checking if ADB TCP port 5555 is already open...")
 
-            // 1. Check if adbd is already listening on TCP port 5555 before toggling Wireless Debugging
             if (AdbConnectionManager.isTcpipPortOpen(applicationContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
                 Log.i(TAG, "TCP port 5555 is already open; skipping adbd tcpip restart.")
 
@@ -76,7 +75,6 @@ class EnableTcpipWorker(
                     }
                 }
 
-                // Make sure adb_enabled=1 after confirming port 5555 is open
                 val wasAdbEnabled = AdbConnectionManager.isAdbEnabled(applicationContext)
                 val adbEnabledNow = AdbConnectionManager.ensureAdbEnabled(applicationContext)
                 if (!wasAdbEnabled && adbEnabledNow) {
@@ -100,7 +98,6 @@ class EnableTcpipWorker(
                 return Result.success(workDataOf(KEY_RESULT_MESSAGE to msg))
             }
 
-            // 2. Wait for Wi-Fi before enabling Wireless Debugging
             updateProgress("Waiting for Wi-Fi connection...")
             if (!waitForWifi(timeoutMs = 60_000L)) {
                 Log.w(TAG, "Wi-Fi not connected within timeout; retrying.")
@@ -110,7 +107,6 @@ class EnableTcpipWorker(
             coroutineContext.ensureActive()
 
             if (hasPerm) {
-                // 2a. Enable accessibility helper BEFORE enabling Wireless Debugging if auto-allow is enabled
                 if (AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext)) {
                     updateProgress("Enabling Accessibility helper for trusted Wi-Fi prompt...")
                     val alreadyEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(applicationContext)
@@ -130,7 +126,6 @@ class EnableTcpipWorker(
                     }
                 }
 
-                // 2b. Disable auth timeout and turn on Wireless Debugging
                 updateProgress("Enabling Wireless Debugging...")
                 runCatching {
                     Settings.Global.putLong(
@@ -149,7 +144,6 @@ class EnableTcpipWorker(
 
             coroutineContext.ensureActive()
 
-            // 3. Connect locally via mDNS and switch adbd to tcpip:5555
             updateProgress("Connecting to local Wireless ADB via mDNS...")
             runCatching { manager.disconnect() }
             val connected = manager.autoConnect(applicationContext, 15_000L)
@@ -170,15 +164,12 @@ class EnableTcpipWorker(
             updateProgress("Switching adbd to TCP port 5555...")
             var adbdResponse = ""
             manager.openStream("tcpip:${AdbConnectionManager.DEFAULT_TCPIP_PORT}").use { stream ->
-                adbdResponse = runCatching {
-                    stream.openInputStream().bufferedReader().readText().trim()
-                }.getOrDefault("")
+                adbdResponse = runCatching { AdbConnectionManager.readStreamText(stream) }.getOrDefault("")
                 Log.i(TAG, "adbd response: $adbdResponse")
             }
 
             runCatching { manager.disconnect() }
 
-            // 4. Wait for adbd to finish restarting and actually open TCP port 5555
             updateProgress("Verifying TCP port 5555 is listening...")
             var portOpen = AdbConnectionManager.waitForTcpipPortOpen(
                 context = applicationContext,
@@ -186,7 +177,6 @@ class EnableTcpipWorker(
                 timeoutMs = 10_000L
             )
 
-            // 5. Ensure adb_enabled=1 once port 5555 is open, then confirm 5555 stays open
             var adbEnabledNow = AdbConnectionManager.isAdbEnabled(applicationContext)
             if (portOpen) {
                 val wasAdbEnabled = adbEnabledNow
@@ -203,7 +193,6 @@ class EnableTcpipWorker(
                 }
             }
 
-            // 6. Disable Accessibility helper and post notification if UI is not open
             if (portOpen) {
                 disabledA11yAfterSuccess = disableAccessibilityHelperIfEnabled()
                 AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)

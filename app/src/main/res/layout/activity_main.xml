@@ -180,6 +180,18 @@
                 android:text="Use as system package installer (.apk, .apks, .xapk, .apkm, .zip)" />
 
             <CheckBox
+                android:id="@+id/cbInstallerSkipUi"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Skip installer UI and install immediately (via notification)" />
+
+            <CheckBox
+                android:id="@+id/cbInstallerUsePlayStore"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Set installer package to Google Play Store (-i com.android.vending)" />
+
+            <CheckBox
                 android:id="@+id/cbInstallerAllowDowngrade"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

@@ -22,6 +22,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -31,7 +32,9 @@ import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.math.BigInteger
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -126,6 +129,8 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_TRUSTED_WIFI_LIST = "trusted_wifi_list"
         private const val KEY_LAST_A11Y_ACTION = "last_a11y_action"
         private const val KEY_AUTO_PAIRING_DEADLINE_MS = "auto_pairing_deadline_ms"
+        private const val KEY_INSTALLER_SKIP_UI = "installer_skip_ui"
+        private const val KEY_INSTALLER_USE_PLAY_STORE = "installer_use_play_store"
         private const val KEY_INSTALLER_ALLOW_DOWNGRADE = "installer_allow_downgrade"
         private const val KEY_INSTALLER_ALLOW_TEST = "installer_allow_test"
         private const val KEY_INSTALLER_GRANT_PERMS = "installer_grant_perms"
@@ -154,6 +159,36 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             return instance ?: synchronized(this) {
                 instance ?: AdbConnectionManager(context.applicationContext).also { instance = it }
             }
+        }
+
+        /**
+         * Reads all output from a libadb-android AdbStream safely.
+         *
+         * In libadb-android 3.1.1, AdbStream.read() / AdbInputStream.read() throws
+         * IOException("Stream closed.") instead of returning -1 when adbd finishes a
+         * one-shot command and sends CLSE. Treat that condition as normal EOF and
+         * return everything read before CLSE.
+         */
+        fun readStreamText(stream: AdbStream): String {
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            val input = stream.openInputStream()
+            while (true) {
+                val read = try {
+                    input.read(buf)
+                } catch (e: IOException) {
+                    val msg = e.message.orEmpty()
+                    if (stream.isClosed || msg.contains("Stream closed", ignoreCase = true)) {
+                        break
+                    }
+                    throw e
+                }
+                if (read < 0) break
+                if (read > 0) {
+                    baos.write(buf, 0, read)
+                }
+            }
+            return baos.toString(Charsets.UTF_8.name()).trim()
         }
 
         private fun prefs(context: Context) =
@@ -270,6 +305,20 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }.getOrDefault(false)
         }
 
+        fun isInstallerSkipUi(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_SKIP_UI, false)
+
+        fun setInstallerSkipUi(context: Context, value: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_SKIP_UI, value).apply()
+        }
+
+        fun isInstallerUsePlayStore(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_USE_PLAY_STORE, true)
+
+        fun setInstallerUsePlayStore(context: Context, value: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_USE_PLAY_STORE, value).apply()
+        }
+
         fun isInstallerAllowDowngrade(context: Context): Boolean =
             prefs(context).getBoolean(KEY_INSTALLER_ALLOW_DOWNGRADE, false)
 
@@ -313,7 +362,6 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 return@withContext true
             }
 
-            // 1. Prefer direct Settings.Global write when WRITE_SECURE_SETTINGS is granted
             if (hasWriteSecureSettings(appContext)) {
                 runCatching {
                     Settings.Global.putInt(
@@ -330,11 +378,10 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 }
             }
 
-            // 2. Fallback via an existing ADB connection
             if (connectedManager != null && connectedManager.isConnected()) {
                 runCatching {
                     connectedManager.openStream("exec:settings put global adb_enabled 1").use { stream ->
-                        stream.openInputStream().bufferedReader().readText()
+                        readStreamText(stream)
                     }
                 }.onFailure { err ->
                     Log.w(TAG, "Failed setting adb_enabled=1 over connected ADB: ${err.message}")
@@ -345,7 +392,6 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 }
             }
 
-            // 3. Fallback via local TCP 5555 if open
             if (isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
                 val manager = getInstance(appContext)
                 try {
@@ -356,7 +402,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     if (connected) {
                         runCatching {
                             manager.openStream("exec:settings put global adb_enabled 1").use { stream ->
-                                stream.openInputStream().bufferedReader().readText()
+                                readStreamText(stream)
                             }
                         }
                     }
@@ -784,8 +830,8 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     }.getOrDefault(false) || manager.isConnected()
                     if (!connected) return@withContext null
 
-                    val output = manager.openStream("shell:cmd wifi status").use { stream ->
-                        stream.openInputStream().bufferedReader().readText()
+                    val output = manager.openStream("exec:cmd wifi status").use { stream ->
+                        readStreamText(stream)
                     }
                     val match = Regex("""Wifi is connected to "(.+)"""").find(output)
                     cleanSsid(match?.groupValues?.getOrNull(1))
@@ -857,8 +903,8 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
             for (cmd in commands) {
                 runCatching {
-                    manager.openStream("shell:$cmd").use { stream ->
-                        val output = stream.openInputStream().bufferedReader().readText().trim()
+                    manager.openStream("exec:$cmd").use { stream ->
+                        val output = readStreamText(stream)
                         if (output.isNotEmpty()) {
                             Log.d(TAG, "Command [$cmd] output: $output")
                         }

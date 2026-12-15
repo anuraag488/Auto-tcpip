@@ -68,6 +68,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cbNotifyWhenDone: CheckBox
     private lateinit var btnBatteryOptimization: Button
     private lateinit var cbEnablePackageInstaller: CheckBox
+    private lateinit var cbInstallerSkipUi: CheckBox
+    private lateinit var cbInstallerUsePlayStore: CheckBox
     private lateinit var cbInstallerAllowDowngrade: CheckBox
     private lateinit var cbInstallerAllowTest: CheckBox
     private lateinit var cbInstallerGrantPerms: CheckBox
@@ -197,6 +199,8 @@ class MainActivity : AppCompatActivity() {
         cbNotifyWhenDone = findViewById(R.id.cbNotifyWhenDone)
         btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
         cbEnablePackageInstaller = findViewById(R.id.cbEnablePackageInstaller)
+        cbInstallerSkipUi = findViewById(R.id.cbInstallerSkipUi)
+        cbInstallerUsePlayStore = findViewById(R.id.cbInstallerUsePlayStore)
         cbInstallerAllowDowngrade = findViewById(R.id.cbInstallerAllowDowngrade)
         cbInstallerAllowTest = findViewById(R.id.cbInstallerAllowTest)
         cbInstallerGrantPerms = findViewById(R.id.cbInstallerGrantPerms)
@@ -262,6 +266,21 @@ class MainActivity : AppCompatActivity() {
             tvTestResult.text = "Status: $msg"
             refreshStatus()
         }
+        cbInstallerSkipUi.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setInstallerSkipUi(this, isChecked)
+            if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
+                requestStatusNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                tvTestResult.text =
+                    "Status: Skip installer UI ${if (isChecked) "enabled (will install via notification)" else "disabled"}."
+            }
+            refreshStatus()
+        }
+        cbInstallerUsePlayStore.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setInstallerUsePlayStore(this, isChecked)
+            tvTestResult.text =
+                "Status: Installer package ${if (isChecked) "set to Google Play Store (com.android.vending)" else "left as default"}."
+        }
         cbInstallerAllowDowngrade.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setInstallerAllowDowngrade(this, isChecked)
         }
@@ -297,7 +316,6 @@ class MainActivity : AppCompatActivity() {
 
         btnTestTcpip.setOnClickListener { triggerTcpipTest() }
 
-        // Only auto-start tcpip 5555 on UI launch when user explicitly opted in
         if (savedInstanceState == null &&
             AdbConnectionManager.isStartOnUiOpenEnabled(this) &&
             AdbConnectionManager.isPaired(this)
@@ -446,6 +464,8 @@ class MainActivity : AppCompatActivity() {
         cbStartOnUiOpen.isChecked = AdbConnectionManager.isStartOnUiOpenEnabled(this)
         cbNotifyWhenDone.isChecked = AdbConnectionManager.isNotifyWhenDoneEnabled(this)
         cbEnablePackageInstaller.isChecked = AdbConnectionManager.isPackageInstallerEnabled(this)
+        cbInstallerSkipUi.isChecked = AdbConnectionManager.isInstallerSkipUi(this)
+        cbInstallerUsePlayStore.isChecked = AdbConnectionManager.isInstallerUsePlayStore(this)
         cbInstallerAllowDowngrade.isChecked = AdbConnectionManager.isInstallerAllowDowngrade(this)
         cbInstallerAllowTest.isChecked = AdbConnectionManager.isInstallerAllowTest(this)
         cbInstallerGrantPerms.isChecked = AdbConnectionManager.isInstallerGrantPerms(this)
@@ -752,6 +772,7 @@ class MainActivity : AppCompatActivity() {
         val batteryUnrestricted = isIgnoringBatteryOptimizations()
         val adbEnabled = AdbConnectionManager.isAdbEnabled(this)
         val installerEnabled = AdbConnectionManager.isPackageInstallerEnabled(this)
+        val skipUi = AdbConnectionManager.isInstallerSkipUi(this)
 
         val timeoutMs = runCatching {
             Settings.Global.getLong(contentResolver, "adb_allowed_connection_time", -1L)
@@ -770,6 +791,12 @@ class MainActivity : AppCompatActivity() {
         val a11yLabel = when {
             WirelessAdbAccessibilityService.isConnected -> "Enabled (Running)"
             a11yEnabled -> "Enabled"
+            else -> "Disabled"
+        }
+
+        val installerLabel = when {
+            installerEnabled && skipUi -> "Enabled (Skip UI)"
+            installerEnabled -> "Enabled"
             else -> "Disabled"
         }
 
@@ -800,7 +827,7 @@ class MainActivity : AppCompatActivity() {
             appendLine("Saved ADB key pair: ${if (hasKeys) "Present" else "Not created yet"}")
             appendLine("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}")
             appendLine("USB debugging (adb_enabled): ${if (adbEnabled) "ON" else "OFF"}")
-            appendLine("Package installer: ${if (installerEnabled) "Enabled" else "Disabled"}")
+            appendLine("Package installer: $installerLabel")
             appendLine("Battery optimization: ${if (batteryUnrestricted) "Disabled (Unrestricted)" else "Optimized"}")
             appendLine("Accessibility helper: $a11yLabel")
             append("ADB TCP 5555: $tcp5555Label")

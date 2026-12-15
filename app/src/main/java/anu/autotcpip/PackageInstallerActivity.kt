@@ -1,5 +1,6 @@
 package anu.autotcpip
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -30,6 +31,7 @@ class PackageInstallerActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var tvInstallerSummary: TextView
+    private lateinit var cbPkgUsePlayStore: CheckBox
     private lateinit var cbPkgAllowDowngrade: CheckBox
     private lateinit var cbPkgAllowTest: CheckBox
     private lateinit var cbPkgGrantPerms: CheckBox
@@ -43,14 +45,21 @@ class PackageInstallerActivity : AppCompatActivity() {
 
     private val logLines = ArrayList<String>()
     private var preparedBundle: PreparedPackageBundle? = null
+    private var pendingSkipUiUris: List<Uri>? = null
     private var installedPackageName: String? = null
     private var isInstalling: Boolean = false
 
     private val requestLocalNetworkPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        val pendingSkip = pendingSkipUiUris
+        pendingSkipUiUris = null
         if (granted) {
-            startInstall()
+            if (pendingSkip != null && AdbConnectionManager.isInstallerSkipUi(this)) {
+                launchHeadlessInstallAndFinish(pendingSkip)
+            } else {
+                startInstall()
+            }
         } else {
             appendLog("Local network permission (ACCESS_LOCAL_NETWORK) denied; cannot connect to local ADB.")
         }
@@ -59,10 +68,23 @@ class PackageInstallerActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+
+        val uris = extractUrisFromIntent(intent)
+
+        // Headless fast path: skip showing the installer UI and run in PackageInstallService
+        if (uris.isNotEmpty() &&
+            AdbConnectionManager.isInstallerSkipUi(this) &&
+            AdbConnectionManager.hasLocalNetworkPermission(this)
+        ) {
+            launchHeadlessInstallAndFinish(uris)
+            return
+        }
+
         setContentView(R.layout.activity_package_installer)
 
         rootContainer = findViewById(R.id.installerRootContainer)
         tvInstallerSummary = findViewById(R.id.tvInstallerSummary)
+        cbPkgUsePlayStore = findViewById(R.id.cbPkgUsePlayStore)
         cbPkgAllowDowngrade = findViewById(R.id.cbPkgAllowDowngrade)
         cbPkgAllowTest = findViewById(R.id.cbPkgAllowTest)
         cbPkgGrantPerms = findViewById(R.id.cbPkgGrantPerms)
@@ -90,14 +112,36 @@ class PackageInstallerActivity : AppCompatActivity() {
 
         AdbPackageInstaller.cleanupStaleTempDirs(this)
 
-        val uris = extractUrisFromIntent(intent)
         if (uris.isEmpty()) {
             tvInstallerSummary.text = "No package file received."
             appendLog("Error: Intent did not include a readable package URI.")
             return
         }
 
+        // On Android 17+ with Skip UI enabled, request ACCESS_LOCAL_NETWORK first then hand off to service
+        if (AdbConnectionManager.isInstallerSkipUi(this) &&
+            !AdbConnectionManager.hasLocalNetworkPermission(this)
+        ) {
+            pendingSkipUiUris = uris
+            tvInstallerSummary.text = "Local Network permission is required on Android 17+ for background ADB install."
+            requestLocalNetworkPerm.launch(AdbConnectionManager.PERMISSION_ACCESS_LOCAL_NETWORK)
+            return
+        }
+
         inspectUris(uris)
+    }
+
+    private fun launchHeadlessInstallAndFinish(uris: List<Uri>) {
+        val serviceIntent = PackageInstallService.createInstallIntent(this, ArrayList(uris))
+        startForegroundService(serviceIntent)
+        if (!AdbConnectionManager.hasNotificationPermission(this)) {
+            Toast.makeText(
+                applicationContext,
+                "Installing in background (enable notifications to see progress)",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+        finish()
     }
 
     private fun applySystemBarInsets() {
@@ -118,6 +162,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     }
 
     private fun loadInstallOptionDefaults() {
+        cbPkgUsePlayStore.isChecked = AdbConnectionManager.isInstallerUsePlayStore(this)
         cbPkgAllowDowngrade.isChecked = AdbConnectionManager.isInstallerAllowDowngrade(this)
         cbPkgAllowTest.isChecked = AdbConnectionManager.isInstallerAllowTest(this)
         cbPkgGrantPerms.isChecked = AdbConnectionManager.isInstallerGrantPerms(this)
@@ -224,6 +269,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         pbInstallProgress.progress = 2
 
         val options = InstallOptions(
+            setPlayStoreInstaller = cbPkgUsePlayStore.isChecked,
             allowDowngrade = cbPkgAllowDowngrade.isChecked,
             allowTestOnly = cbPkgAllowTest.isChecked,
             grantRuntimePermissions = cbPkgGrantPerms.isChecked,
@@ -298,6 +344,13 @@ class PackageInstallerActivity : AppCompatActivity() {
             return Intent(context, PackageInstallerActivity::class.java).apply {
                 putParcelableArrayListExtra(EXTRA_PACKAGE_URIS, uris)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (uris.isNotEmpty()) {
+                    val clip = ClipData.newRawUri("packages", uris.first())
+                    for (i in 1 until uris.size) {
+                        clip.addItem(ClipData.Item(uris[i]))
+                    }
+                    clipData = clip
+                }
             }
         }
     }
