@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.work.CoroutineWorker
@@ -24,7 +25,7 @@ class EnableTcpipWorker(
         val hasPerm = AdbConnectionManager.hasWriteSecureSettings(applicationContext)
 
         // 1. Check if adbd is already listening on TCP port 5555 before toggling Wireless Debugging
-        if (AdbConnectionManager.isTcpipPortOpen(AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
+        if (AdbConnectionManager.isTcpipPortOpen(applicationContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
             Log.i(TAG, "TCP port 5555 is already open; skipping adbd tcpip restart.")
 
             if (hasPerm) {
@@ -68,6 +69,26 @@ class EnableTcpipWorker(
         }
 
         if (hasPerm) {
+            // 2a. Enable accessibility helper BEFORE enabling Wireless Debugging if auto-allow is enabled
+            if (AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext)) {
+                val alreadyEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(applicationContext)
+                if (!alreadyEnabled) {
+                    val enabledOk = AdbConnectionManager.setAccessibilityServiceEnabledViaSecureSettings(
+                        applicationContext,
+                        true
+                    )
+                    Log.i(TAG, "Enabled Accessibility helper before Wireless Debugging: $enabledOk")
+                }
+                // Wait briefly for the system to bind WirelessAdbAccessibilityService before showing any prompt
+                val bindDeadline = SystemClock.elapsedRealtime() + 2_000L
+                while (!WirelessAdbAccessibilityService.isConnected &&
+                    SystemClock.elapsedRealtime() < bindDeadline
+                ) {
+                    delay(150L)
+                }
+            }
+
+            // 2b. Disable auth timeout and turn on Wireless Debugging
             runCatching {
                 Settings.Global.putLong(
                     applicationContext.contentResolver,
@@ -86,6 +107,7 @@ class EnableTcpipWorker(
 
         // 3. Connect locally via mDNS and switch adbd to tcpip:5555
         val manager = AdbConnectionManager.getInstance(applicationContext)
+        var adbdResponse = ""
         return try {
             val connected = manager.autoConnect(applicationContext, 15_000L)
             if (!connected) {
@@ -101,15 +123,28 @@ class EnableTcpipWorker(
             }
 
             manager.openStream("tcpip:${AdbConnectionManager.DEFAULT_TCPIP_PORT}").use { stream ->
-                val response = stream.openInputStream().bufferedReader().readText()
-                Log.i(TAG, "adbd response: $response")
+                adbdResponse = runCatching {
+                    stream.openInputStream().bufferedReader().readText().trim()
+                }.getOrDefault("")
+                Log.i(TAG, "adbd response: $adbdResponse")
             }
 
-            Result.success(
-                workDataOf(
-                    KEY_RESULT_MESSAGE to "Switched adbd to TCP port 5555."
-                )
+            runCatching { manager.disconnect() }
+
+            // 4. Wait for adbd to finish restarting and actually open TCP port 5555
+            val portOpen = AdbConnectionManager.waitForTcpipPortOpen(
+                context = applicationContext,
+                port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
+                timeoutMs = 10_000L
             )
+
+            val resultMsg = if (portOpen) {
+                "Switched adbd to TCP port 5555 (verified open)."
+            } else {
+                "Sent tcpip:5555 (${adbdResponse.ifEmpty { "no output" }}), but port 5555 did not open within 10s."
+            }
+
+            Result.success(workDataOf(KEY_RESULT_MESSAGE to resultMsg))
         } catch (e: Exception) {
             Log.e(TAG, "Error switching ADB to tcpip 5555", e)
             Result.retry()

@@ -115,6 +115,33 @@
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:text="Automation Preferences"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <CheckBox
+            android:id="@+id/cbStartOnBoot"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="Start tcpip 5555 on boot (when Wi-Fi connects)" />
+
+        <CheckBox
+            android:id="@+id/cbStartOnUiOpen"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Start tcpip 5555 when opening UI" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="14dp"
+            android:layout_marginBottom="14dp"
+            android:background="#33888888" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
             android:text="Auto-Allow Network Prompt (Accessibility)"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -142,27 +169,26 @@
             android:inputType="textMultiLine|textNoSuggestions"
             android:minLines="3" />
 
-        <LinearLayout
+        <Button
+            android:id="@+id/btnAddCurrentWifi"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
+            android:layout_marginTop="8dp"
+            android:text="Add Current Wi-Fi to Trusted List" />
 
-            <Button
-                android:id="@+id/btnSaveTrustedWifi"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="Save Wi-Fi Rules" />
+        <Button
+            android:id="@+id/btnSaveTrustedWifi"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Save Wi-Fi Rules" />
 
-            <Button
-                android:id="@+id/btnToggleAccessibility"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:text="Enable Accessibility" />
-        </LinearLayout>
+        <Button
+            android:id="@+id/btnToggleAccessibility"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Enable Accessibility" />
 
         <TextView
             android:id="@+id/tvAccessibilityLastAction"

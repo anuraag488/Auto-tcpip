@@ -46,9 +46,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPairInApp: Button
     private lateinit var btnOpenDevOptions: Button
     private lateinit var btnPairNotification: Button
+    private lateinit var cbStartOnBoot: CheckBox
+    private lateinit var cbStartOnUiOpen: CheckBox
     private lateinit var cbAutoAllowDialog: CheckBox
     private lateinit var cbAllowAnyWifi: CheckBox
     private lateinit var etTrustedWifi: EditText
+    private lateinit var btnAddCurrentWifi: Button
     private lateinit var btnSaveTrustedWifi: Button
     private lateinit var btnToggleAccessibility: Button
     private lateinit var tvAccessibilityLastAction: TextView
@@ -72,6 +75,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val requestLocationPerm = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            fetchAndAddCurrentWifi()
+        } else {
+            tvTestResult.text = "Status: Location permission denied. Checking local ADB fallback..."
+            fetchAndAddCurrentWifi(skipPermissionPrompt = true)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -87,9 +101,12 @@ class MainActivity : AppCompatActivity() {
         btnPairInApp = findViewById(R.id.btnPairInApp)
         btnOpenDevOptions = findViewById(R.id.btnOpenDevOptions)
         btnPairNotification = findViewById(R.id.btnPairNotification)
+        cbStartOnBoot = findViewById(R.id.cbStartOnBoot)
+        cbStartOnUiOpen = findViewById(R.id.cbStartOnUiOpen)
         cbAutoAllowDialog = findViewById(R.id.cbAutoAllowDialog)
         cbAllowAnyWifi = findViewById(R.id.cbAllowAnyWifi)
         etTrustedWifi = findViewById(R.id.etTrustedWifi)
+        btnAddCurrentWifi = findViewById(R.id.btnAddCurrentWifi)
         btnSaveTrustedWifi = findViewById(R.id.btnSaveTrustedWifi)
         btnToggleAccessibility = findViewById(R.id.btnToggleAccessibility)
         tvAccessibilityLastAction = findViewById(R.id.tvAccessibilityLastAction)
@@ -99,7 +116,7 @@ class MainActivity : AppCompatActivity() {
         applySystemBarInsets()
 
         lastKnownPaired = AdbConnectionManager.isPaired(this)
-        loadTrustedWifiControls()
+        loadPreferencesAndControls()
 
         btnToggleRepair.setOnClickListener {
             manualRepairMode = !manualRepairMode
@@ -109,6 +126,15 @@ class MainActivity : AppCompatActivity() {
         btnOpenDevOptions.setOnClickListener { openDeveloperOptions() }
         btnPairNotification.setOnClickListener { onNotificationPairClicked() }
 
+        cbStartOnBoot.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setStartOnBootEnabled(this, isChecked)
+            tvTestResult.text = "Status: Start on boot ${if (isChecked) "enabled" else "disabled"}."
+        }
+        cbStartOnUiOpen.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setStartOnUiOpenEnabled(this, isChecked)
+            tvTestResult.text = "Status: Start when opening UI ${if (isChecked) "enabled" else "disabled"}."
+        }
+
         cbAutoAllowDialog.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setAutoAllowDialogEnabled(this, isChecked)
         }
@@ -116,18 +142,95 @@ class MainActivity : AppCompatActivity() {
             AdbConnectionManager.setAllowAnyWifi(this, isChecked)
             etTrustedWifi.isEnabled = !isChecked
         }
+        btnAddCurrentWifi.setOnClickListener { onAddCurrentWifiClicked() }
         btnSaveTrustedWifi.setOnClickListener { saveTrustedWifiControls() }
         btnToggleAccessibility.setOnClickListener { toggleAccessibilityService() }
 
         btnTestTcpip.setOnClickListener { triggerTcpipTest() }
+
+        // Only auto-start tcpip 5555 on UI launch when user explicitly opted in
+        if (savedInstanceState == null &&
+            AdbConnectionManager.isStartOnUiOpenEnabled(this) &&
+            AdbConnectionManager.isPaired(this)
+        ) {
+            triggerTcpipTest()
+        }
     }
 
-    private fun loadTrustedWifiControls() {
+    private fun loadPreferencesAndControls() {
+        cbStartOnBoot.isChecked = AdbConnectionManager.isStartOnBootEnabled(this)
+        cbStartOnUiOpen.isChecked = AdbConnectionManager.isStartOnUiOpenEnabled(this)
         cbAutoAllowDialog.isChecked = AdbConnectionManager.isAutoAllowDialogEnabled(this)
         val allowAny = AdbConnectionManager.isAllowAnyWifi(this)
         cbAllowAnyWifi.isChecked = allowAny
         etTrustedWifi.setText(AdbConnectionManager.getTrustedWifiRaw(this))
         etTrustedWifi.isEnabled = !allowAny
+    }
+
+    private fun onAddCurrentWifiClicked() {
+        val hasLocationPerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!hasLocationPerm) {
+            requestLocationPerm.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+            return
+        }
+        fetchAndAddCurrentWifi()
+    }
+
+    private fun fetchAndAddCurrentWifi(skipPermissionPrompt: Boolean = false) {
+        btnAddCurrentWifi.isEnabled = false
+        tvTestResult.text = "Status: Reading current Wi-Fi SSID..."
+
+        uiScope.launch {
+            val result = AdbConnectionManager.getCurrentWifiSsid(this@MainActivity)
+            btnAddCurrentWifi.isEnabled = true
+
+            when (result) {
+                is CurrentWifiSsidResult.Found -> {
+                    val ssid = result.ssid
+                    val currentLines = etTrustedWifi.text.toString()
+                        .lineSequence()
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .toMutableList()
+
+                    val alreadyPresent = currentLines.any {
+                        it.trim('"').equals(ssid, ignoreCase = true)
+                    }
+
+                    if (alreadyPresent) {
+                        tvTestResult.text = "Status: \"$ssid\" is already in the trusted Wi-Fi list."
+                    } else {
+                        currentLines.add(ssid)
+                        val updatedText = currentLines.joinToString("\n")
+                        etTrustedWifi.setText(updatedText)
+                        AdbConnectionManager.setTrustedWifiRaw(this@MainActivity, updatedText)
+                        tvTestResult.text = "Status: Added \"$ssid\" to trusted Wi-Fi list and saved."
+                    }
+                }
+                CurrentWifiSsidResult.NotOnWifi -> {
+                    tvTestResult.text = "Status: Not currently connected to Wi-Fi."
+                }
+                CurrentWifiSsidResult.PermissionRequired -> {
+                    if (!skipPermissionPrompt) {
+                        requestLocationPerm.launch(Manifest.permission.ACCESS_FINE_LOCATION)
+                    } else {
+                        tvTestResult.text =
+                            "Status: Location permission required to read Wi-Fi SSID (or enter it manually)."
+                    }
+                }
+                CurrentWifiSsidResult.LocationDisabled -> {
+                    tvTestResult.text =
+                        "Status: Turn on device Location temporarily to read Wi-Fi SSID (or enter it manually)."
+                }
+                is CurrentWifiSsidResult.Unavailable -> {
+                    tvTestResult.text = "Status: ${result.reason}"
+                }
+            }
+        }
     }
 
     private fun saveTrustedWifiControls() {
@@ -163,7 +266,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Fallback: open system Accessibility settings if WRITE_SECURE_SETTINGS isn't granted
         tvTestResult.text = "Status: Opening Accessibility settings (enable Auto TCP/IP Wireless Debugging Helper)."
         runCatching {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -374,6 +476,7 @@ class MainActivity : AppCompatActivity() {
 
         tvStatus.text = buildString {
             appendLine("Package: $packageName")
+            appendLine("libadb-android: ${BuildConfig.LIBADB_VERSION}")
             appendLine("Pairing status: ${if (paired) "Paired" else "Not paired"}")
             appendLine("WRITE_SECURE_SETTINGS: ${if (hasWriteSecure) "Granted" else "Not granted"}")
             appendLine("adb_allowed_connection_time: $timeoutLabel")
@@ -388,7 +491,10 @@ class MainActivity : AppCompatActivity() {
         renderStatusText("Checking...")
         statusJob?.cancel()
         statusJob = uiScope.launch {
-            val open = AdbConnectionManager.isTcpipPortOpen(AdbConnectionManager.DEFAULT_TCPIP_PORT)
+            val open = AdbConnectionManager.isTcpipPortOpen(
+                context = this@MainActivity,
+                port = AdbConnectionManager.DEFAULT_TCPIP_PORT
+            )
             renderStatusText(if (open) "Open" else "Closed")
         }
     }

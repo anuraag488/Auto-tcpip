@@ -4,20 +4,31 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.io.File
 import java.math.BigInteger
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.KeyFactory
@@ -29,6 +40,7 @@ import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Date
+import kotlin.coroutines.resume
 
 data class PostPairingResult(
     val connected: Boolean,
@@ -36,6 +48,14 @@ data class PostPairingResult(
     val timeoutDisabled: Boolean,
     val detail: String
 )
+
+sealed class CurrentWifiSsidResult {
+    data class Found(val ssid: String) : CurrentWifiSsidResult()
+    data object NotOnWifi : CurrentWifiSsidResult()
+    data object PermissionRequired : CurrentWifiSsidResult()
+    data object LocationDisabled : CurrentWifiSsidResult()
+    data class Unavailable(val reason: String) : CurrentWifiSsidResult()
+}
 
 class AdbConnectionManager private constructor(context: Context) : AbsAdbConnectionManager() {
 
@@ -93,6 +113,8 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val TAG = "AdbConnectionManager"
         private const val PREFS_NAME = "adb_prefs"
         private const val KEY_IS_PAIRED = "is_paired"
+        private const val KEY_START_ON_BOOT = "start_on_boot"
+        private const val KEY_START_ON_UI_OPEN = "start_on_ui_open"
         private const val KEY_AUTO_ALLOW_DIALOG = "auto_allow_dialog"
         private const val KEY_ALLOW_ANY_WIFI = "allow_any_wifi"
         private const val KEY_TRUSTED_WIFI_LIST = "trusted_wifi_list"
@@ -128,6 +150,22 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         fun setPaired(context: Context, paired: Boolean) {
             prefs(context).edit().putBoolean(KEY_IS_PAIRED, paired).apply()
+        }
+
+        fun isStartOnBootEnabled(context: Context): Boolean {
+            return prefs(context).getBoolean(KEY_START_ON_BOOT, true)
+        }
+
+        fun setStartOnBootEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_START_ON_BOOT, enabled).apply()
+        }
+
+        fun isStartOnUiOpenEnabled(context: Context): Boolean {
+            return prefs(context).getBoolean(KEY_START_ON_UI_OPEN, false)
+        }
+
+        fun setStartOnUiOpenEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_START_ON_UI_OPEN, enabled).apply()
         }
 
         fun isAutoAllowDialogEnabled(context: Context): Boolean {
@@ -243,17 +281,178 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }.getOrDefault(false)
         }
 
-        suspend fun isTcpipPortOpen(
-            port: Int = DEFAULT_TCPIP_PORT,
-            timeoutMs: Int = 300
-        ): Boolean = withContext(Dispatchers.IO) {
-            runCatching {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress("127.0.0.1", port), timeoutMs)
-                    true
-                }
-            }.getOrDefault(false)
+        private fun getLocalWifiIpv4(context: Context): String? {
+            return runCatching {
+                val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+                val network = cm.activeNetwork ?: return@runCatching null
+                val caps = cm.getNetworkCapabilities(network) ?: return@runCatching null
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return@runCatching null
+                val linkProps = cm.getLinkProperties(network) ?: return@runCatching null
+                linkProps.linkAddresses
+                    .map { it.address }
+                    .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
+                    ?.hostAddress
+            }.getOrNull()
         }
+
+        suspend fun isTcpipPortOpen(
+            context: Context? = null,
+            port: Int = DEFAULT_TCPIP_PORT,
+            timeoutMs: Int = 400
+        ): Boolean = withContext(Dispatchers.IO) {
+            val hosts = buildList {
+                add("127.0.0.1")
+                add("::1")
+                context?.let { getLocalWifiIpv4(it) }?.let { add(it) }
+            }.distinct()
+
+            for (host in hosts) {
+                val reachable = runCatching {
+                    Socket().use { socket ->
+                        socket.connect(InetSocketAddress(host, port), timeoutMs)
+                        true
+                    }
+                }.getOrDefault(false)
+                if (reachable) return@withContext true
+            }
+            false
+        }
+
+        suspend fun waitForTcpipPortOpen(
+            context: Context,
+            port: Int = DEFAULT_TCPIP_PORT,
+            timeoutMs: Long = 10_000L,
+            pollIntervalMs: Long = 400L
+        ): Boolean {
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (isTcpipPortOpen(context, port)) {
+                    return true
+                }
+                delay(pollIntervalMs)
+            }
+            return isTcpipPortOpen(context, port)
+        }
+
+        private fun cleanSsid(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val trimmed = raw.trim().removeSurrounding("\"").trim()
+            if (trimmed.isEmpty() || trimmed.equals("<unknown ssid>", ignoreCase = true)) {
+                return null
+            }
+            return trimmed
+        }
+
+        private suspend fun readSsidViaConnectivityCallback(cm: ConnectivityManager): String? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+            return withTimeoutOrNull(2_000L) {
+                suspendCancellableCoroutine { cont ->
+                    val request = NetworkRequest.Builder()
+                        .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                        .build()
+
+                    val callback = object : ConnectivityManager.NetworkCallback(
+                        FLAG_INCLUDE_LOCATION_INFO
+                    ) {
+                        override fun onCapabilitiesChanged(
+                            network: Network,
+                            networkCapabilities: NetworkCapabilities
+                        ) {
+                            val wifiInfo = networkCapabilities.transportInfo as? WifiInfo
+                            val ssid = cleanSsid(wifiInfo?.ssid)
+                            if (cont.isActive) {
+                                runCatching { cm.unregisterNetworkCallback(this) }
+                                cont.resume(ssid)
+                            }
+                        }
+                    }
+
+                    runCatching {
+                        cm.registerNetworkCallback(request, callback)
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(null)
+                    }
+
+                    cont.invokeOnCancellation {
+                        runCatching { cm.unregisterNetworkCallback(callback) }
+                    }
+                }
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        private fun readSsidViaWifiManager(context: Context): String? {
+            return runCatching {
+                val wm = context.applicationContext.getSystemService(WifiManager::class.java)
+                cleanSsid(wm?.connectionInfo?.ssid)
+            }.getOrNull()
+        }
+
+        private suspend fun readSsidViaLocalAdb5555(context: Context): String? =
+            withContext(Dispatchers.IO) {
+                if (!isTcpipPortOpen(context, DEFAULT_TCPIP_PORT)) return@withContext null
+                val manager = getInstance(context.applicationContext)
+                try {
+                    val connected = runCatching {
+                        manager.connect("127.0.0.1", DEFAULT_TCPIP_PORT)
+                    }.getOrDefault(false)
+                    if (!connected) return@withContext null
+
+                    val output = manager.openStream("shell:cmd wifi status").use { stream ->
+                        stream.openInputStream().bufferedReader().readText()
+                    }
+                    val match = Regex("""Wifi is connected to "(.+)"""").find(output)
+                    cleanSsid(match?.groupValues?.getOrNull(1))
+                } catch (e: Exception) {
+                    Log.w(TAG, "ADB Wi-Fi SSID fallback failed: ${e.message}")
+                    null
+                } finally {
+                    runCatching { manager.disconnect() }
+                }
+            }
+
+        suspend fun getCurrentWifiSsid(context: Context): CurrentWifiSsidResult =
+            withContext(Dispatchers.IO) {
+                val appContext = context.applicationContext
+                val cm = appContext.getSystemService(ConnectivityManager::class.java)
+                val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
+                if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
+                    return@withContext CurrentWifiSsidResult.NotOnWifi
+                }
+
+                val hasFineLocation = ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+
+                if (hasFineLocation) {
+                    val fromCallback = readSsidViaConnectivityCallback(cm)
+                    if (fromCallback != null) {
+                        return@withContext CurrentWifiSsidResult.Found(fromCallback)
+                    }
+                    val fromWifiManager = readSsidViaWifiManager(appContext)
+                    if (fromWifiManager != null) {
+                        return@withContext CurrentWifiSsidResult.Found(fromWifiManager)
+                    }
+                }
+
+                // Fallback: if local ADB port 5555 is already open, query `cmd wifi status`
+                val fromAdb = readSsidViaLocalAdb5555(appContext)
+                if (fromAdb != null) {
+                    return@withContext CurrentWifiSsidResult.Found(fromAdb)
+                }
+
+                if (!hasFineLocation) {
+                    return@withContext CurrentWifiSsidResult.PermissionRequired
+                }
+
+                val lm = appContext.getSystemService(LocationManager::class.java)
+                if (lm != null && !lm.isLocationEnabled) {
+                    return@withContext CurrentWifiSsidResult.LocationDisabled
+                }
+
+                CurrentWifiSsidResult.Unavailable("Android returned <unknown ssid>. Enter SSID manually.")
+            }
 
         fun applySelfPermissionsOverConnectedAdb(
             context: Context,
