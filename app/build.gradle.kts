@@ -6,6 +6,8 @@ plugins {
 }
 
 val libadbVersion = "3.1.1"
+val ciVersionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 1
+val ciVersionName = System.getenv("APP_VERSION_NAME").takeUnless { it.isNullOrBlank() } ?: "1.0"
 
 android {
     namespace = "anu.autotcpip"
@@ -19,8 +21,8 @@ android {
         applicationId = "anu.autotcpip"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = ciVersionCode
+        versionName = ciVersionName
         buildConfigField("String", "LIBADB_VERSION", "\"$libadbVersion\"")
     }
 
@@ -42,6 +44,7 @@ android {
         }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
