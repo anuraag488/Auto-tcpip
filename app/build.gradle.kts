@@ -2,7 +2,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
 }
 
 val libadbVersion = "3.1.1"
@@ -11,7 +10,7 @@ val ciVersionName = System.getenv("APP_VERSION_NAME").takeUnless { it.isNullOrBl
 
 android {
     namespace = "anu.autotcpip"
-    compileSdk = 36
+    compileSdk = 37
 
     buildFeatures {
         buildConfig = true
@@ -20,7 +19,7 @@ android {
     defaultConfig {
         applicationId = "anu.autotcpip"
         minSdk = 30
-        targetSdk = 35
+        targetSdk = 37
         versionCode = ciVersionCode
         versionName = ciVersionName
         buildConfigField("String", "LIBADB_VERSION", "\"$libadbVersion\"")

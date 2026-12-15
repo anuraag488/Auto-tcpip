@@ -129,6 +129,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val STATUS_CHANNEL_ID = "adb_tcpip_status_channel"
         private const val STATUS_NOTIFICATION_ID = 2001
 
+        const val API_ANDROID_17 = 37
+        const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
+
         const val KEY_FILE_NAME = "adb_private.key"
         const val CERT_FILE_NAME = "adb_cert.der"
         const val DEFAULT_TCPIP_PORT = 5555
@@ -229,6 +232,14 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         fun setLastAccessibilityAction(context: Context, message: String) {
             prefs(context).edit().putString(KEY_LAST_A11Y_ACTION, message).apply()
+        }
+
+        fun hasLocalNetworkPermission(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < API_ANDROID_17) return true
+            return ContextCompat.checkSelfPermission(
+                context,
+                PERMISSION_ACCESS_LOCAL_NETWORK
+            ) == PackageManager.PERMISSION_GRANTED
         }
 
         fun notifyTcpipDoneIfUiClosed(context: Context, alreadyOpen: Boolean = false) {
@@ -538,6 +549,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 add("pm grant ${appContext.packageName} android.permission.WRITE_SECURE_SETTINGS")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     add("pm grant ${appContext.packageName} android.permission.POST_NOTIFICATIONS")
+                }
+                if (Build.VERSION.SDK_INT >= API_ANDROID_17) {
+                    add("pm grant ${appContext.packageName} $PERMISSION_ACCESS_LOCAL_NETWORK")
                 }
                 add("settings put global adb_allowed_connection_time 0")
             }

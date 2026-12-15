@@ -37,6 +37,14 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
+    private enum class PendingLocalNetworkAction {
+        NONE,
+        START_MDNS,
+        PAIR_IN_APP,
+        PAIR_NOTIFICATION,
+        TEST_TCPIP
+    }
+
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootScrollView: ScrollView
@@ -69,6 +77,8 @@ class MainActivity : AppCompatActivity() {
     private var discoveredPort: Int = -1
     private var manualRepairMode: Boolean = false
     private var lastKnownPaired: Boolean = false
+    private var pendingLocalNetworkAction: PendingLocalNetworkAction = PendingLocalNetworkAction.NONE
+    private var autoRequestedLocalNetworkForMdns: Boolean = false
 
     private val requestPairingNotificationPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -88,6 +98,28 @@ class MainActivity : AppCompatActivity() {
         } else {
             tvTestResult.text =
                 "Status: Notification permission denied; background tcpip 5555 alerts won't appear until allowed."
+        }
+    }
+
+    private val requestLocalNetworkPerm = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingLocalNetworkAction
+        pendingLocalNetworkAction = PendingLocalNetworkAction.NONE
+        refreshStatus()
+
+        if (!granted) {
+            tvTestResult.text =
+                "Status: Local network permission (ACCESS_LOCAL_NETWORK) is required on Android 17+ for mDNS and local ADB."
+            return@registerForActivityResult
+        }
+
+        when (action) {
+            PendingLocalNetworkAction.START_MDNS -> startMdnsDiscovery()
+            PendingLocalNetworkAction.PAIR_IN_APP -> pairFromUi()
+            PendingLocalNetworkAction.PAIR_NOTIFICATION -> onNotificationPairClicked()
+            PendingLocalNetworkAction.TEST_TCPIP -> triggerTcpipTest()
+            PendingLocalNetworkAction.NONE -> Unit
         }
     }
 
@@ -201,6 +233,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun ensureLocalNetworkPermission(action: PendingLocalNetworkAction): Boolean {
+        if (AdbConnectionManager.hasLocalNetworkPermission(this)) {
+            return true
+        }
+        pendingLocalNetworkAction = action
+        requestLocalNetworkPerm.launch(AdbConnectionManager.PERMISSION_ACCESS_LOCAL_NETWORK)
+        return false
+    }
+
     private fun isIgnoringBatteryOptimizations(): Boolean {
         val pm = getSystemService(PowerManager::class.java) ?: return false
         return pm.isIgnoringBatteryOptimizations(packageName)
@@ -218,7 +259,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Already unrestricted, or OEM blocked direct prompt -> open App Info / Battery settings
         val appDetailsIntent = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:$packageName")
@@ -422,7 +462,13 @@ class MainActivity : AppCompatActivity() {
         llPairingSection.visibility = if (shouldShowPairing) View.VISIBLE else View.GONE
 
         if (shouldShowPairing) {
-            if (adbMdns == null) {
+            if (!AdbConnectionManager.hasLocalNetworkPermission(this)) {
+                tvMdnsStatus.text = "mDNS requires Local Network permission on Android 17+."
+                if (!autoRequestedLocalNetworkForMdns) {
+                    autoRequestedLocalNetworkForMdns = true
+                    ensureLocalNetworkPermission(PendingLocalNetworkAction.START_MDNS)
+                }
+            } else if (adbMdns == null) {
                 tvMdnsStatus.text = "mDNS pairing port: Waiting for pairing dialog..."
                 startMdnsDiscovery()
             }
@@ -432,6 +478,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startMdnsDiscovery() {
+        if (!AdbConnectionManager.hasLocalNetworkPermission(this)) {
+            tvMdnsStatus.text = "mDNS requires Local Network permission on Android 17+."
+            return
+        }
+
         stopMdnsDiscovery()
         discoveredHost = null
         discoveredPort = -1
@@ -464,6 +515,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pairFromUi() {
+        if (!ensureLocalNetworkPermission(PendingLocalNetworkAction.PAIR_IN_APP)) {
+            return
+        }
+
         val port = etPairingPort.text.toString().trim().toIntOrNull()
         val code = etPairingCode.text.toString().trim()
 
@@ -523,6 +578,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderStatusText(tcp5555Label: String) {
         val paired = AdbConnectionManager.isPaired(this)
         val hasWriteSecure = AdbConnectionManager.hasWriteSecureSettings(this)
+        val hasLocalNet = AdbConnectionManager.hasLocalNetworkPermission(this)
         val hasKeys = AdbConnectionManager.hasSavedKeys(this)
         val a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
         val batteryUnrestricted = isIgnoringBatteryOptimizations()
@@ -567,6 +623,9 @@ class MainActivity : AppCompatActivity() {
             appendLine("libadb-android: ${BuildConfig.LIBADB_VERSION}")
             appendLine("Pairing status: ${if (paired) "Paired" else "Not paired"}")
             appendLine("WRITE_SECURE_SETTINGS: ${if (hasWriteSecure) "Granted" else "Not granted"}")
+            if (Build.VERSION.SDK_INT >= AdbConnectionManager.API_ANDROID_17) {
+                appendLine("ACCESS_LOCAL_NETWORK: ${if (hasLocalNet) "Granted" else "Not granted"}")
+            }
             appendLine("adb_allowed_connection_time: $timeoutLabel")
             appendLine("Saved ADB key pair: ${if (hasKeys) "Present" else "Not created yet"}")
             appendLine("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}")
@@ -589,6 +648,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onNotificationPairClicked() {
+        if (!ensureLocalNetworkPermission(PendingLocalNetworkAction.PAIR_NOTIFICATION)) {
+            return
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
@@ -613,6 +675,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun triggerTcpipTest() {
+        if (!ensureLocalNetworkPermission(PendingLocalNetworkAction.TEST_TCPIP)) {
+            return
+        }
+
         btnTestTcpip.isEnabled = false
         tvTestResult.text = "Status: Queuing EnableTcpipWorker..."
 
