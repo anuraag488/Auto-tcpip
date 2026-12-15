@@ -25,6 +25,7 @@ import androidx.work.WorkManager
 import io.github.muntashirakon.adb.android.AdbMdns
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -48,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvTestResult: TextView
 
     private var adbMdns: AdbMdns? = null
+    private var statusJob: Job? = null
     private var discoveredHost: String? = null
     private var discoveredPort: Int = -1
     private var manualRepairMode: Boolean = false
@@ -134,6 +136,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        statusJob?.cancel()
         uiScope.cancel()
         super.onDestroy()
     }
@@ -260,7 +263,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshStatus() {
+    private fun renderStatusText(tcp5555Label: String) {
         val paired = AdbConnectionManager.isPaired(this)
         val hasWriteSecure = AdbConnectionManager.hasWriteSecureSettings(this)
         val hasKeys = AdbConnectionManager.hasSavedKeys(this)
@@ -284,7 +287,17 @@ class MainActivity : AppCompatActivity() {
             appendLine("WRITE_SECURE_SETTINGS: ${if (hasWriteSecure) "Granted" else "Not granted"}")
             appendLine("adb_allowed_connection_time: $timeoutLabel")
             appendLine("Saved ADB key pair: ${if (hasKeys) "Present" else "Not created yet"}")
-            append("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}")
+            appendLine("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}")
+            append("ADB TCP 5555: $tcp5555Label")
+        }
+    }
+
+    private fun refreshStatus() {
+        renderStatusText("Checking...")
+        statusJob?.cancel()
+        statusJob = uiScope.launch {
+            val open = AdbConnectionManager.isTcpipPortOpen(AdbConnectionManager.DEFAULT_TCPIP_PORT)
+            renderStatusText(if (open) "Open" else "Closed")
         }
     }
 
@@ -337,10 +350,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 WorkInfo.State.RUNNING -> {
-                    tvTestResult.text = "Status: Running (enabling wireless ADB and opening tcpip:5555)..."
+                    tvTestResult.text = "Status: Running (checking port 5555 / enabling tcpip:5555)..."
                 }
                 WorkInfo.State.SUCCEEDED -> {
-                    tvTestResult.text = "Status: Succeeded. Port 5555 should now accept ADB connections."
+                    val detail = info.outputData.getString(EnableTcpipWorker.KEY_RESULT_MESSAGE)
+                        ?: "Succeeded. Port 5555 should now accept ADB connections."
+                    tvTestResult.text = "Status: $detail"
                     btnTestTcpip.isEnabled = true
                     refreshStatus()
                 }
