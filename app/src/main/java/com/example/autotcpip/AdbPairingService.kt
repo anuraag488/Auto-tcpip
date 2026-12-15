@@ -112,24 +112,14 @@ class AdbPairingService : Service() {
                     return@launch
                 }
 
-                val connected = manager.autoConnect(applicationContext, 10_000L)
-                if (connected) {
-                    val grantCmd =
-                        "shell:pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
-                    manager.openStream(grantCmd).use { stream ->
-                        stream.openInputStream().bufferedReader().readText()
-                    }
-                    manager.disconnect()
-                    postFinalNotification(
-                        "Pairing successful",
-                        "ADB paired and WRITE_SECURE_SETTINGS granted."
-                    )
+                AdbConnectionManager.setPaired(applicationContext, true)
+                val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
+                val title = if (setup.connected && setup.writeSecureGranted) {
+                    "Pairing successful"
                 } else {
-                    postFinalNotification(
-                        "Paired (permission pending)",
-                        "Paired, but auto-connect failed. Retry once Wireless Debugging is enabled."
-                    )
+                    "Paired (setup partial)"
                 }
+                postFinalNotification(title, setup.detail)
             } catch (e: Exception) {
                 Log.e(TAG, "Pairing error", e)
                 postFinalNotification("Pairing error", e.message ?: "Unknown error")

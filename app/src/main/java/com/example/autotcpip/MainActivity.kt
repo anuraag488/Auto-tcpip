@@ -6,12 +6,18 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
@@ -23,13 +29,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private lateinit var rootScrollView: ScrollView
     private lateinit var tvStatus: TextView
+    private lateinit var btnToggleRepair: Button
+    private lateinit var llPairingSection: LinearLayout
     private lateinit var tvMdnsStatus: TextView
     private lateinit var etPairingPort: EditText
     private lateinit var etPairingCode: EditText
@@ -42,6 +50,8 @@ class MainActivity : AppCompatActivity() {
     private var adbMdns: AdbMdns? = null
     private var discoveredHost: String? = null
     private var discoveredPort: Int = -1
+    private var manualRepairMode: Boolean = false
+    private var lastKnownPaired: Boolean = false
 
     private val requestNotificationPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -54,10 +64,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        rootScrollView = findViewById(R.id.rootScrollView)
         tvStatus = findViewById(R.id.tvStatus)
+        btnToggleRepair = findViewById(R.id.btnToggleRepair)
+        llPairingSection = findViewById(R.id.llPairingSection)
         tvMdnsStatus = findViewById(R.id.tvMdnsStatus)
         etPairingPort = findViewById(R.id.etPairingPort)
         etPairingCode = findViewById(R.id.etPairingCode)
@@ -67,20 +81,50 @@ class MainActivity : AppCompatActivity() {
         btnTestTcpip = findViewById(R.id.btnTestTcpip)
         tvTestResult = findViewById(R.id.tvTestResult)
 
+        applySystemBarInsets()
+
+        lastKnownPaired = AdbConnectionManager.isPaired(this)
+
+        btnToggleRepair.setOnClickListener {
+            manualRepairMode = !manualRepairMode
+            updatePairingSectionUi()
+        }
         btnPairInApp.setOnClickListener { pairFromUi() }
         btnOpenDevOptions.setOnClickListener { openDeveloperOptions() }
         btnPairNotification.setOnClickListener { onNotificationPairClicked() }
         btnTestTcpip.setOnClickListener { triggerTcpipTest() }
     }
 
+    private fun applySystemBarInsets() {
+        val baseLeft = rootScrollView.paddingLeft
+        val baseTop = rootScrollView.paddingTop
+        val baseRight = rootScrollView.paddingRight
+        val baseBottom = rootScrollView.paddingBottom
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootScrollView) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(
+                baseLeft + insets.left,
+                baseTop + insets.top,
+                baseRight + insets.right,
+                baseBottom + insets.bottom
+            )
+            WindowInsetsCompat.CONSUMED
+        }
+    }
+
     override fun onStart() {
         super.onStart()
-        // Runs while visible in split-screen even when Settings has focus
-        startMdnsDiscovery()
+        syncPairingStateAndDiscovery()
     }
 
     override fun onResume() {
         super.onResume()
+        syncPairingStateAndDiscovery()
         refreshStatus()
     }
 
@@ -94,8 +138,43 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun syncPairingStateAndDiscovery() {
+        val currentlyPaired = AdbConnectionManager.isPaired(this)
+        if (currentlyPaired && !lastKnownPaired) {
+            // Pairing completed (e.g., via Notification) - exit repair mode immediately
+            manualRepairMode = false
+        }
+        lastKnownPaired = currentlyPaired
+        updatePairingSectionUi()
+    }
+
+    private fun updatePairingSectionUi() {
+        val paired = AdbConnectionManager.isPaired(this)
+        val shouldShowPairing = !paired || manualRepairMode
+
+        btnToggleRepair.visibility = if (paired) View.VISIBLE else View.GONE
+        btnToggleRepair.text = if (manualRepairMode) {
+            "Hide Re-pair Options"
+        } else {
+            "Re-pair Wireless Debugging"
+        }
+
+        llPairingSection.visibility = if (shouldShowPairing) View.VISIBLE else View.GONE
+
+        if (shouldShowPairing) {
+            if (adbMdns == null) {
+                tvMdnsStatus.text = "mDNS pairing port: Waiting for pairing dialog..."
+                startMdnsDiscovery()
+            }
+        } else {
+            stopMdnsDiscovery()
+        }
+    }
+
     private fun startMdnsDiscovery() {
         stopMdnsDiscovery()
+        discoveredHost = null
+        discoveredPort = -1
         runCatching {
             adbMdns = AdbMdns(this, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
                 val host = hostAddress?.hostAddress
@@ -155,17 +234,9 @@ class MainActivity : AppCompatActivity() {
                         return@withContext "Status: Pairing failed (wrong code or pairing dialog closed)."
                     }
 
-                    val connected = manager.autoConnect(applicationContext, 10_000L)
-                    if (connected) {
-                        val grantCmd =
-                            "shell:pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
-                        manager.openStream(grantCmd).use { stream ->
-                            stream.openInputStream().bufferedReader().readText()
-                        }
-                        "Status: Paired and WRITE_SECURE_SETTINGS granted."
-                    } else {
-                        "Status: Paired, but auto-connect failed. Keep Wireless Debugging ON and tap Test tcpip 5555."
-                    }
+                    AdbConnectionManager.setPaired(applicationContext, true)
+                    val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
+                    "Status: ${setup.detail}"
                 } catch (e: Exception) {
                     "Status: Pairing error - ${e.message ?: "Unknown error"}"
                 } finally {
@@ -176,25 +247,42 @@ class MainActivity : AppCompatActivity() {
             tvTestResult.text = resultMessage
             etPairingCode.text.clear()
             btnPairInApp.isEnabled = true
+
+            if (AdbConnectionManager.isPaired(this@MainActivity)) {
+                manualRepairMode = false
+                lastKnownPaired = true
+                stopMdnsDiscovery()
+                etPairingPort.text.clear()
+            }
+
+            updatePairingSectionUi()
             refreshStatus()
         }
     }
 
     private fun refreshStatus() {
-        val hasWriteSecure = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.WRITE_SECURE_SETTINGS
-        ) == PackageManager.PERMISSION_GRANTED
+        val paired = AdbConnectionManager.isPaired(this)
+        val hasWriteSecure = AdbConnectionManager.hasWriteSecureSettings(this)
+        val hasKeys = AdbConnectionManager.hasSavedKeys(this)
 
-        val hasKeys = File(filesDir, "adb_private.key").exists() &&
-            File(filesDir, "adb_cert.der").exists()
+        val timeoutMs = runCatching {
+            Settings.Global.getLong(contentResolver, "adb_allowed_connection_time", -1L)
+        }.getOrDefault(-1L)
+
+        val timeoutLabel = when (timeoutMs) {
+            0L -> "0 (Disabled)"
+            -1L -> "Default / Unset"
+            else -> "${timeoutMs}ms"
+        }
 
         val wirelessAdbOn = runCatching {
             Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
         }.getOrDefault(false)
 
         tvStatus.text = buildString {
+            appendLine("Pairing status: ${if (paired) "Paired" else "Not paired"}")
             appendLine("WRITE_SECURE_SETTINGS: ${if (hasWriteSecure) "Granted" else "Not granted"}")
+            appendLine("adb_allowed_connection_time: $timeoutLabel")
             appendLine("Saved ADB key pair: ${if (hasKeys) "Present" else "Not created yet"}")
             append("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}")
         }

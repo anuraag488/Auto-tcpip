@@ -1,15 +1,12 @@
 package com.example.autotcpip
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.provider.Settings
 import android.util.Log
-import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.delay
@@ -28,13 +25,19 @@ class EnableTcpipWorker(
             return Result.retry()
         }
 
-        val hasPerm = ContextCompat.checkSelfPermission(
-            applicationContext,
-            Manifest.permission.WRITE_SECURE_SETTINGS
-        ) == PackageManager.PERMISSION_GRANTED
+        val hasPerm = AdbConnectionManager.hasWriteSecureSettings(applicationContext)
 
         if (hasPerm) {
-            Settings.Global.putInt(applicationContext.contentResolver, "adb_wifi_enabled", 1)
+            runCatching {
+                Settings.Global.putLong(
+                    applicationContext.contentResolver,
+                    "adb_allowed_connection_time",
+                    0L
+                )
+                Settings.Global.putInt(applicationContext.contentResolver, "adb_wifi_enabled", 1)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed writing global ADB settings: ${err.message}")
+            }
             delay(4_000L)
         } else {
             Log.w(TAG, "Missing WRITE_SECURE_SETTINGS; proceeding only if Wireless Debugging is already on.")
@@ -46,6 +49,17 @@ class EnableTcpipWorker(
             if (!connected) {
                 Log.e(TAG, "Failed to discover or connect to local ADB daemon.")
                 return Result.retry()
+            }
+
+            // Ensure self permissions and timeout setting stay applied even if paired previously
+            if (!hasPerm || !AdbConnectionManager.isAdbTimeoutDisabled(applicationContext)) {
+                runCatching {
+                    manager.openStream(
+                        "shell:pm grant ${applicationContext.packageName} android.permission.WRITE_SECURE_SETTINGS"
+                    ).use { it.openInputStream().bufferedReader().readText() }
+                    manager.openStream("shell:settings put global adb_allowed_connection_time 0")
+                        .use { it.openInputStream().bufferedReader().readText() }
+                }
             }
 
             manager.openStream("tcpip:5555").use { stream ->
