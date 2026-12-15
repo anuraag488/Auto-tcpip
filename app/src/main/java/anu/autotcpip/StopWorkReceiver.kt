@@ -3,7 +3,10 @@ package anu.autotcpip
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.widget.Toast
 import androidx.work.WorkManager
 
 class StopWorkReceiver : BroadcastReceiver() {
@@ -12,11 +15,12 @@ class StopWorkReceiver : BroadcastReceiver() {
         Log.i(TAG, "Stop action tapped from notification; cancelling background work.")
 
         val appContext = context.applicationContext
+        val wasAutoPairing = AdbConnectionManager.isAutoPairingActive(appContext)
 
-        // 1. Stop any active Accessibility Auto-Pairing session
-        if (AdbConnectionManager.isAutoPairingActive(appContext)) {
-            AdbConnectionManager.stopAutoPairingSession(appContext)
-            WirelessAdbAccessibilityService.cancelActiveAutoPairing()
+        // 1. Always stop any active Accessibility Auto-Pairing session
+        AdbConnectionManager.stopAutoPairingSession(appContext)
+        WirelessAdbAccessibilityService.cancelActiveAutoPairing()
+        if (wasAutoPairing) {
             AdbConnectionManager.setLastAccessibilityAction(appContext, "Auto-pairing stopped by user")
         }
 
@@ -26,8 +30,18 @@ class StopWorkReceiver : BroadcastReceiver() {
         wm.cancelUniqueWork(EnableTcpipWorker.UNIQUE_BOOT_WORK)
         wm.cancelUniqueWork(EnableTcpipWorker.UNIQUE_MANUAL_WORK)
 
-        // 3. Dismiss ongoing progress notification immediately
+        // 3. Dismiss ongoing notifications immediately
+        AdbConnectionManager.cancelAutoPairingNotification(appContext)
         AdbConnectionManager.cancelProgressNotification(appContext)
+
+        Handler(Looper.getMainLooper()).post {
+            val toastMsg = if (wasAutoPairing) {
+                "Auto-pairing stopped"
+            } else {
+                "Auto TCP/IP work stopped"
+            }
+            Toast.makeText(appContext, toastMsg, Toast.LENGTH_SHORT).show()
+        }
     }
 
     companion object {

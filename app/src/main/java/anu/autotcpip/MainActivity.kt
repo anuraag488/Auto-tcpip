@@ -96,6 +96,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val requestAutoPairNotificationPerm = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            showToast("Notification permission denied; Stop button won't appear in notifications")
+        }
+        onAccessibilityPairClicked(skipNotificationPrompt = true)
+    }
+
     private val requestStatusNotificationPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -279,7 +288,20 @@ class MainActivity : AppCompatActivity() {
         return false
     }
 
-    private fun onAccessibilityPairClicked() {
+    private fun onAccessibilityPairClicked(skipNotificationPrompt: Boolean = false) {
+        // Allow stopping an active auto-pairing session directly from the UI button too
+        if (AdbConnectionManager.isAutoPairingActive(this)) {
+            AdbConnectionManager.stopAutoPairingSession(this)
+            WirelessAdbAccessibilityService.cancelActiveAutoPairing()
+            AdbConnectionManager.cancelAutoPairingNotification(this)
+            AdbConnectionManager.setLastAccessibilityAction(this, "Auto-pairing stopped by user")
+            showToast("Auto-pairing stopped", longDuration = false)
+            tvTestResult.text = "Status: Auto-pairing stopped."
+            updatePairingSectionUi()
+            refreshStatus()
+            return
+        }
+
         if (!ensureLocalNetworkPermission(PendingLocalNetworkAction.PAIR_ACCESSIBILITY)) {
             return
         }
@@ -303,15 +325,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Request notification permission on Android 13+ so the Stop notification is visible during auto-pairing
+        if (!skipNotificationPrompt &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !AdbConnectionManager.hasNotificationPermission(this)
+        ) {
+            requestAutoPairNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+
         AdbConnectionManager.startAutoPairingSession(this, durationMs = 90_000L)
-        AdbConnectionManager.showProgressNotification(
+        AdbConnectionManager.showAutoPairingNotification(
             this,
-            "Auto-pairing via Accessibility",
             "Opening Developer Options to locate Wireless debugging..."
         )
-        showToast("Auto-pairing: opening Wireless debugging...", longDuration = false)
+        showToast("Auto-pairing started (tap Stop in notification to cancel)", longDuration = false)
         tvTestResult.text =
             "Status: Auto-pairing armed. Opening Developer Options (tap Stop in notification to cancel)."
+        updatePairingSectionUi()
         openDeveloperOptions()
     }
 
@@ -525,13 +556,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun updatePairingSectionUi() {
         val paired = AdbConnectionManager.isPaired(this)
-        val shouldShowPairing = !paired || manualRepairMode
+        val autoPairingActive = AdbConnectionManager.isAutoPairingActive(this)
+        val shouldShowPairing = !paired || manualRepairMode || autoPairingActive
 
         btnToggleRepair.visibility = if (paired) View.VISIBLE else View.GONE
         btnToggleRepair.text = if (manualRepairMode) {
             "Hide Re-pair Options"
         } else {
             "Re-pair Wireless Debugging"
+        }
+
+        btnPairAccessibility.text = if (autoPairingActive) {
+            "Stop Auto-Pairing"
+        } else {
+            "Auto-Pair via Accessibility"
         }
 
         llPairingSection.visibility = if (shouldShowPairing) View.VISIBLE else View.GONE

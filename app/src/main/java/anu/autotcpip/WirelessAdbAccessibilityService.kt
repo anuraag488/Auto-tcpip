@@ -10,6 +10,7 @@ import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -34,6 +35,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         val wirelessRowTitles: List<String>,
         val pairWithCodeTitles: List<String>,
         val wirelessSubpageClues: List<String>,
+        val noWifiClues: List<String>,
         val pairingDialogClues: List<String>
     )
 
@@ -46,23 +48,38 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private var scrollForward: Boolean = true
     private var lastScrollSignature: Int = 0
     private var wirelessRowClickAttempts: Int = 0
+    private var masterSwitchClickAttempts: Int = 0
     private var pairCodeClickAttempts: Int = 0
     private var lastSessionDeadlineMs: Long = 0L
 
     private val isPairingRunning = AtomicBoolean(false)
     private var activePairingJob: Job? = null
 
+    private val sessionTimeoutRunnable = Runnable {
+        if (!AdbConnectionManager.isAutoPairingActive(this) && !isPairingRunning.get()) {
+            AdbConnectionManager.cancelAutoPairingNotification(this)
+        }
+    }
+
     private val pendingNavScanRunnable = Runnable {
-        if (!AdbConnectionManager.isAutoPairingActive(this)) return@Runnable
-        val root = rootInActiveWindow ?: return@Runnable
-        val pkg = root.packageName?.toString()
-        val allNodes = collectNodes(root)
-        if (isWirelessDebuggingNetworkPrompt(allNodes)) {
-            handleNetworkAllowPrompt(allNodes, allowDuringActivePairing = true)
+        if (!AdbConnectionManager.isAutoPairingActive(this)) {
+            if (!isPairingRunning.get()) {
+                AdbConnectionManager.cancelAutoPairingNotification(this)
+            }
             return@Runnable
         }
-        if (pkg == PKG_SETTINGS) {
-            handleAutoPairingFlow(allNodes)
+
+        // First scan all interactive windows for the SystemUI/Settings network allow prompt
+        for (windowNodes in collectRelevantWindowNodes()) {
+            if (isWirelessDebuggingNetworkPrompt(windowNodes)) {
+                handleNetworkAllowPrompt(windowNodes, allowDuringActivePairing = true)
+                return@Runnable
+            }
+        }
+
+        val root = rootInActiveWindow ?: return@Runnable
+        if (root.packageName?.toString() == PKG_SETTINGS) {
+            handleAutoPairingFlow(collectNodes(root))
         }
     }
 
@@ -131,15 +148,26 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                     "adb_pair_method_qrcode_title",
                     "use_wireless_debugging",
                     "adb_wireless_main_switch_title",
+                    "adb_wireless_list_empty_off",
                     "adb_paired_devices_title",
-                    "adb_wireless_ip_addr_title"
+                    "adb_wireless_ip_addr_title",
+                    "adb_wireless_device_name_title",
+                    "adb_wireless_no_network_msg"
                 ),
                 listOf(
                     "use wireless debugging",
+                    "to see available devices",
+                    "turn on wireless debugging",
                     "pair device with qr code",
                     "paired devices",
-                    "ip address & port"
+                    "ip address & port",
+                    "device name",
+                    "connect to a wi-fi network"
                 )
+            ),
+            noWifiClues = mergeWithFallbacks(
+                loadExternalStrings(PKG_SETTINGS, "adb_wireless_no_network_msg"),
+                listOf("connect to a wi-fi network", "not connected to wi-fi")
             ),
             pairingDialogClues = mergeWithFallbacks(
                 loadExternalStrings(
@@ -199,27 +227,58 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         mainHandler.postDelayed(pendingNavScanRunnable, delayMs)
     }
 
+    private fun scheduleSessionTimeoutCleanup(deadlineMs: Long) {
+        mainHandler.removeCallbacks(sessionTimeoutRunnable)
+        val remaining = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        mainHandler.postDelayed(sessionTimeoutRunnable, remaining + 300L)
+    }
+
+    private fun collectRelevantWindowNodes(): List<List<AccessibilityNodeInfo>> {
+        val windowsNodes = ArrayList<List<AccessibilityNodeInfo>>()
+        val activeRoot = rootInActiveWindow
+        if (activeRoot != null) {
+            val activePkg = activeRoot.packageName?.toString()
+            if (activePkg == PKG_SYSTEMUI || activePkg == PKG_SETTINGS) {
+                windowsNodes.add(collectNodes(activeRoot))
+            }
+        }
+
+        runCatching {
+            for (win in windows.orEmpty()) {
+                val winRoot = win.root ?: continue
+                if (activeRoot != null && winRoot == activeRoot) continue
+                val winPkg = winRoot.packageName?.toString()
+                if (winPkg == PKG_SYSTEMUI || winPkg == PKG_SETTINGS) {
+                    windowsNodes.add(collectNodes(winRoot))
+                }
+            }
+        }
+        return windowsNodes
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
 
         val pkg = event.packageName?.toString() ?: return
         if (pkg != PKG_SYSTEMUI && pkg != PKG_SETTINGS) return
 
-        val root = rootInActiveWindow ?: return
-        val allNodes = collectNodes(root)
         val autoPairingActive = AdbConnectionManager.isAutoPairingActive(this)
 
-        // 1. Always check the Wireless Debugging network prompt first
-        if (isWirelessDebuggingNetworkPrompt(allNodes)) {
-            if (autoPairingActive || AdbConnectionManager.isAutoAllowDialogEnabled(this)) {
-                handleNetworkAllowPrompt(allNodes, allowDuringActivePairing = autoPairingActive)
-                return
+        // 1. Always inspect relevant windows for the Wireless Debugging network prompt first
+        val allWindowNodeLists = collectRelevantWindowNodes()
+        for (windowNodes in allWindowNodeLists) {
+            if (isWirelessDebuggingNetworkPrompt(windowNodes)) {
+                if (autoPairingActive || AdbConnectionManager.isAutoAllowDialogEnabled(this)) {
+                    handleNetworkAllowPrompt(windowNodes, allowDuringActivePairing = autoPairingActive)
+                    return
+                }
             }
         }
 
         // 2. If user started Auto-Pair via Accessibility, automate Settings navigation & pairing
+        val root = rootInActiveWindow ?: return
         if (autoPairingActive && (pkg == PKG_SETTINGS || root.packageName?.toString() == PKG_SETTINGS)) {
-            handleAutoPairingFlow(allNodes)
+            handleAutoPairingFlow(collectNodes(root))
         }
     }
 
@@ -246,14 +305,23 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
         lastPromptHandledAtMs = now
 
+        if (allowDuringActivePairing) {
+            AdbConnectionManager.showAutoPairingNotification(
+                this,
+                "Allowing Wireless debugging on this Wi-Fi network..."
+            )
+        }
+
         if (checkboxNode != null && !checkboxNode.isChecked) {
-            val checkedClick = clickNodeOrParent(checkboxNode)
+            val checkedClick = clickNodeOrParent(checkboxNode) || tapNodeCenterGesture(checkboxNode)
             Log.i(TAG, "Clicked 'Always allow on this network' checkbox: $checkedClick")
             mainHandler.postDelayed({
-                val freshRoot = rootInActiveWindow ?: return@postDelayed
-                val freshNodes = collectNodes(freshRoot)
+                val freshNodes = collectRelevantWindowNodes()
+                    .firstOrNull { isWirelessDebuggingNetworkPrompt(it) }
+                    ?: rootInActiveWindow?.let { collectNodes(it) }
+                    ?: return@postDelayed
                 val freshAllow = findAllowButton(freshNodes) ?: return@postDelayed
-                val allowed = clickNodeOrParent(freshAllow)
+                val allowed = clickNodeOrParent(freshAllow) || tapNodeCenterGesture(freshAllow)
                 val msg = if (allowed) {
                     "Allowed on $matchedNetwork (checked Always allow)"
                 } else {
@@ -262,11 +330,11 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 Log.i(TAG, msg)
                 AdbConnectionManager.setLastAccessibilityAction(this, msg)
                 if (allowDuringActivePairing) {
-                    scheduleAutoPairingCheck(600L)
+                    scheduleAutoPairingCheck(700L)
                 }
-            }, 180L)
+            }, 200L)
         } else {
-            val allowed = clickNodeOrParent(allowButton)
+            val allowed = clickNodeOrParent(allowButton) || tapNodeCenterGesture(allowButton)
             val msg = if (allowed) {
                 "Allowed on $matchedNetwork"
             } else {
@@ -275,7 +343,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             Log.i(TAG, msg)
             AdbConnectionManager.setLastAccessibilityAction(this, msg)
             if (allowDuringActivePairing) {
-                scheduleAutoPairingCheck(600L)
+                scheduleAutoPairingCheck(700L)
             }
         }
     }
@@ -286,15 +354,18 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         val currentLabels = getLabels()
 
         // Reset state when a new auto-pairing session begins
-        val prefs = applicationContext.getSharedPreferences("adb_prefs", MODE_PRIVATE)
-        val currentDeadline = prefs.getLong("auto_pairing_deadline_ms", 0L)
+        val currentDeadline = AdbConnectionManager.getAutoPairingDeadlineMs(this)
         if (currentDeadline != lastSessionDeadlineMs) {
             lastSessionDeadlineMs = currentDeadline
             autoScrollCount = 0
             scrollForward = true
             lastScrollSignature = 0
             wirelessRowClickAttempts = 0
+            masterSwitchClickAttempts = 0
             pairCodeClickAttempts = 0
+            if (currentDeadline > 0L) {
+                scheduleSessionTimeoutCleanup(currentDeadline)
+            }
         }
 
         // Step A: Are we looking at the "Pair with device" code + IP:port dialog?
@@ -308,7 +379,6 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         val now = SystemClock.elapsedRealtime()
         val elapsed = now - lastNavStepAtMs
         if (elapsed < NAV_STEP_COOLDOWN_MS) {
-            // Re-scan once cooldown expires instead of silently dropping the event
             scheduleAutoPairingCheck((NAV_STEP_COOLDOWN_MS - elapsed) + 60L)
             return
         }
@@ -316,16 +386,19 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         // Step B: Are we on the "Wireless debugging" subpage?
         val pairWithCodeNode = findNodeByTextContains(nodes, currentLabels.pairWithCodeTitles)
         val isOnWirelessSubpage = pairWithCodeNode != null ||
+            hasToolbarTitle(nodes, currentLabels.wirelessRowTitles) ||
             findNodeByTextContains(nodes, currentLabels.wirelessSubpageClues) != null
 
         if (isOnWirelessSubpage) {
             wirelessRowClickAttempts = 0
+
+            // B1. If "Pair device with pairing code" is visible and enabled, tap it
             if (pairWithCodeNode != null && isNodeOrParentEnabled(pairWithCodeNode)) {
                 lastNavStepAtMs = now
+                masterSwitchClickAttempts = 0
                 pairCodeClickAttempts++
-                AdbConnectionManager.showProgressNotification(
+                AdbConnectionManager.showAutoPairingNotification(
                     this,
-                    "Auto-pairing via Accessibility",
                     "Opening pairing code dialog..."
                 )
                 val clicked = tapRowWithGestureFallback(
@@ -333,33 +406,68 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                     preferGesture = pairCodeClickAttempts >= 2
                 )
                 Log.i(TAG, "Tapped 'Pair device with pairing code' (attempt $pairCodeClickAttempts): $clicked")
-                scheduleAutoPairingCheck(700L)
+                scheduleAutoPairingCheck(750L)
                 return
             }
 
-            // Wireless debugging master toggle is likely OFF -> turn it ON
-            val offSwitch = findUncheckedMasterSwitch(nodes)
-            if (offSwitch != null) {
+            // B2. Check if Wireless debugging master toggle is OFF and turn it ON
+            val masterSwitch = findMasterSwitchCandidate(nodes)
+            if (masterSwitch != null && !masterSwitch.isChecked) {
+                // If switch is disabled or "connect to Wi-Fi" message is shown, notify user clearly
+                val noWifiWarning = findNodeByTextContains(nodes, currentLabels.noWifiClues) != null
+                if (!masterSwitch.isEnabled || noWifiWarning) {
+                    val msg = "Connect to Wi-Fi first to enable Wireless debugging."
+                    AdbConnectionManager.showAutoPairingNotification(this, msg)
+                    AdbConnectionManager.setLastAccessibilityAction(this, msg)
+                    lastNavStepAtMs = now
+                    scheduleAutoPairingCheck(1_500L)
+                    return
+                }
+
                 lastNavStepAtMs = now
-                AdbConnectionManager.showProgressNotification(
+                masterSwitchClickAttempts++
+                AdbConnectionManager.showAutoPairingNotification(
                     this,
-                    "Auto-pairing via Accessibility",
-                    "Enabling Wireless debugging toggle..."
+                    "Enabling Wireless debugging toggle (attempt $masterSwitchClickAttempts)..."
                 )
-                val clicked = clickNodeOrParent(offSwitch) || tapNodeCenterGesture(offSwitch)
-                Log.i(TAG, "Clicked Wireless debugging master switch: $clicked")
-                scheduleAutoPairingCheck(800L)
+
+                val toggled = toggleMasterSwitch(masterSwitch, nodes, masterSwitchClickAttempts)
+                Log.i(TAG, "Attempted enabling Wireless debugging switch (attempt $masterSwitchClickAttempts): $toggled")
+                AdbConnectionManager.setLastAccessibilityAction(
+                    this,
+                    "Enabling Wireless debugging toggle (attempt $masterSwitchClickAttempts)"
+                )
+                scheduleAutoPairingCheck(900L)
                 return
             }
 
-            // Otherwise scroll down slightly on the Wireless debugging page to reveal the pairing button
+            // B3. Fallback: if we have WRITE_SECURE_SETTINGS (re-pair case) and wireless ADB is still off
+            val adbWifiEnabled = runCatching {
+                Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
+            }.getOrDefault(false)
+            if (!adbWifiEnabled && AdbConnectionManager.hasWriteSecureSettings(this)) {
+                lastNavStepAtMs = now
+                runCatching {
+                    Settings.Global.putInt(contentResolver, "adb_wifi_enabled", 1)
+                }
+                AdbConnectionManager.showAutoPairingNotification(
+                    this,
+                    "Enabled Wireless debugging via secure settings; waiting for pairing option..."
+                )
+                scheduleAutoPairingCheck(1_000L)
+                return
+            }
+
+            // B4. Switch is ON (or not yet detected) -> scroll slightly if needed to reveal pairing row
             if (autoScrollCount < MAX_AUTO_SCROLLS) {
                 val scrollable = findBestScrollableContainer(nodes)
                 if (scrollable != null) {
                     lastNavStepAtMs = now
                     autoScrollCount++
                     scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
-                    scheduleAutoPairingCheck(550L)
+                    scheduleAutoPairingCheck(650L)
+                } else {
+                    scheduleAutoPairingCheck(800L)
                 }
             }
             return
@@ -371,9 +479,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             lastNavStepAtMs = now
             wirelessRowClickAttempts++
             val useGesture = wirelessRowClickAttempts >= 2
-            AdbConnectionManager.showProgressNotification(
+            AdbConnectionManager.showAutoPairingNotification(
                 this,
-                "Auto-pairing via Accessibility",
                 "Opening Wireless debugging settings..."
             )
             val clicked = tapRowWithGestureFallback(
@@ -396,7 +503,6 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             if (scrollable != null) {
                 val currentSig = computeVisibleTextSignature(nodes)
                 if (autoScrollCount > 0 && currentSig == lastScrollSignature) {
-                    // Hit the end of the list -> reverse scroll direction
                     scrollForward = !scrollForward
                 }
                 lastScrollSignature = currentSig
@@ -409,9 +515,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
                 lastNavStepAtMs = now
                 autoScrollCount++
-                AdbConnectionManager.showProgressNotification(
+                AdbConnectionManager.showAutoPairingNotification(
                     this,
-                    "Auto-pairing via Accessibility",
                     "Searching Developer Options for Wireless debugging (step $autoScrollCount)..."
                 )
                 var scrolled = scrollable.performAction(action)
@@ -431,10 +536,106 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             }
         } else {
             AdbConnectionManager.stopAutoPairingSession(this)
-            AdbConnectionManager.cancelProgressNotification(this)
+            AdbConnectionManager.cancelAutoPairingNotification(this)
             val msg = "Auto-pairing stopped: could not find 'Wireless debugging' in Developer Options."
             AdbConnectionManager.setLastAccessibilityAction(this, msg)
             AdbConnectionManager.postStatusNotification(this, "Auto-pairing stopped", msg)
+        }
+    }
+
+    private fun toggleMasterSwitch(
+        switchNode: AccessibilityNodeInfo,
+        allNodes: List<AccessibilityNodeInfo>,
+        attempt: Int
+    ): Boolean {
+        val switchBar = findMainSwitchBarContainer(switchNode, allNodes)
+
+        // Attempt 1: Prefer clicking the AOSP MainSwitchBar container (or switch itself),
+        // falling back to gesture tap if ACTION_CLICK returns false.
+        if (attempt == 1) {
+            if (switchBar != null &&
+                switchBar.isClickable &&
+                switchBar.isEnabled &&
+                switchBar.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ) {
+                return true
+            }
+            if (clickNodeOrParent(switchNode)) {
+                return true
+            }
+            return tapNodeCenterGesture(switchNode)
+        }
+
+        // Attempt 2: Direct gesture tap on the Switch widget's screen center (handles Compose / M3 Expressive)
+        if (attempt == 2) {
+            if (tapNodeCenterGesture(switchNode)) return true
+            if (switchBar != null && tapNodeCenterGesture(switchBar)) return true
+            return clickNodeOrParent(switchNode)
+        }
+
+        // Attempt 3+: Alternate between gesture-tapping the switch bar and the switch widget
+        return if (attempt % 2 == 1 && switchBar != null) {
+            tapNodeCenterGesture(switchBar) || tapNodeCenterGesture(switchNode)
+        } else {
+            tapNodeCenterGesture(switchNode) || clickNodeOrParent(switchNode)
+        }
+    }
+
+    private fun findMainSwitchBarContainer(
+        switchNode: AccessibilityNodeInfo,
+        allNodes: List<AccessibilityNodeInfo>
+    ): AccessibilityNodeInfo? {
+        var current: AccessibilityNodeInfo? = switchNode
+        var depth = 0
+        while (current != null && depth < 5) {
+            val id = current.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+            if (id.contains("main_switch_bar") || id.contains("switch_bar")) {
+                return current
+            }
+            current = current.parent
+            depth++
+        }
+        return allNodes.firstOrNull { node ->
+            val id = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+            node.isVisibleToUser && (id.contains("main_switch_bar") || id.contains("switch_bar"))
+        }
+    }
+
+    private fun findMasterSwitchCandidate(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+        fun isSwitchLike(node: AccessibilityNodeInfo): Boolean {
+            if (!node.isVisibleToUser || isInsideToolbarOrHeader(node)) return false
+            val cls = node.className?.toString().orEmpty()
+            val id = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+            return node.isCheckable ||
+                cls.endsWith("Switch") ||
+                cls.endsWith("SwitchCompat") ||
+                cls.endsWith("MaterialSwitch") ||
+                cls.endsWith("ToggleButton") ||
+                cls.endsWith("CompoundButton") ||
+                id.contains("switch_widget") ||
+                id.contains("switchwidget")
+        }
+
+        val candidates = nodes.filter { isSwitchLike(it) }
+        if (candidates.isEmpty()) {
+            // Fallback: look for MainSwitchBar container itself if OEM didn't expose inner Switch
+            return nodes.firstOrNull { node ->
+                val id = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+                node.isVisibleToUser &&
+                    (id.contains("main_switch_bar") || id.contains("switch_bar"))
+            }
+        }
+
+        // Prefer an explicit Switch widget (not a wrapper) near the top of the screen
+        val explicitSwitches = candidates.filter { node ->
+            val cls = node.className?.toString().orEmpty()
+            cls.endsWith("Switch") || cls.endsWith("SwitchCompat") || cls.endsWith("MaterialSwitch")
+        }
+        val pool = if (explicitSwitches.isNotEmpty()) explicitSwitches else candidates
+        return pool.minByOrNull { node ->
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            r.top
         }
     }
 
@@ -499,9 +700,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         if (!isPairingRunning.compareAndSet(false, true)) return
 
         Log.i(TAG, "Detected pairing dialog ($host:$port). Starting automated pairing...")
-        AdbConnectionManager.showProgressNotification(
+        AdbConnectionManager.showAutoPairingNotification(
             this,
-            "Auto-pairing via Accessibility",
             "Pairing with $host:$port..."
         )
 
@@ -525,9 +725,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 }
 
                 AdbConnectionManager.setPaired(applicationContext, true)
-                AdbConnectionManager.showProgressNotification(
+                AdbConnectionManager.showAutoPairingNotification(
                     applicationContext,
-                    "Auto-pairing via Accessibility",
                     "Paired! Granting permissions and setting adb timeout..."
                 )
 
@@ -562,7 +761,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             } finally {
                 runCatching { manager.disconnect() }
                 AdbConnectionManager.stopAutoPairingSession(applicationContext)
-                AdbConnectionManager.cancelProgressNotification(applicationContext)
+                AdbConnectionManager.cancelAutoPairingNotification(applicationContext)
                 isPairingRunning.set(false)
             }
         }
@@ -570,9 +769,11 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
     private fun cancelPairingInternal() {
         mainHandler.removeCallbacks(pendingNavScanRunnable)
+        mainHandler.removeCallbacks(sessionTimeoutRunnable)
         activePairingJob?.cancel()
         activePairingJob = null
         isPairingRunning.set(false)
+        AdbConnectionManager.cancelAutoPairingNotification(this)
     }
 
     override fun onInterrupt() {
@@ -624,6 +825,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             if (id.contains("action_bar") ||
                 id.contains("toolbar") ||
                 id.contains("collapsing_toolbar") ||
+                id.contains("app_bar") ||
                 cls.contains("toolbar")
             ) {
                 return true
@@ -632,6 +834,19 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             depth++
         }
         return false
+    }
+
+    private fun hasToolbarTitle(
+        nodes: List<AccessibilityNodeInfo>,
+        targetsLower: List<String>
+    ): Boolean {
+        return nodes.any { node ->
+            if (!node.isVisibleToUser || !isInsideToolbarOrHeader(node)) return@any false
+            val text = (node.text?.toString() ?: node.contentDescription?.toString() ?: "")
+                .trim()
+                .lowercase(Locale.getDefault())
+            text.isNotEmpty() && targetsLower.any { it == text }
+        }
     }
 
     private fun findWirelessDebuggingRowNode(
@@ -652,7 +867,6 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             return rect.width() > 0 && rect.height() > 0
         }
 
-        // 1. Exact label match on visible non-toolbar node (prefer android:id/title)
         val exactMatches = nodes.filter { node ->
             val label = nodeLabel(node)
             label.isNotEmpty() && targetsLower.any { it == label } && isValidCandidate(node)
@@ -660,7 +874,6 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         exactMatches.firstOrNull { it.viewIdResourceName == "android:id/title" }?.let { return it }
         exactMatches.firstOrNull()?.let { return it }
 
-        // 2. Fallback: short label containing target (excluding subpage toggle text or long summaries)
         return nodes.firstOrNull { node ->
             val label = nodeLabel(node)
             label.isNotEmpty() &&
@@ -684,17 +897,6 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findUncheckedMasterSwitch(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
-        return nodes.firstOrNull { node ->
-            val cls = node.className?.toString().orEmpty()
-            val isSwitch = node.isCheckable ||
-                cls.endsWith("Switch") ||
-                cls.endsWith("SwitchCompat") ||
-                cls.endsWith("MaterialSwitch")
-            isSwitch && node.isVisibleToUser && node.isEnabled && !node.isChecked
-        }
-    }
-
     private fun findBestScrollableContainer(nodes: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
         val candidates = nodes.filter { node ->
             node.isScrollable &&
@@ -712,7 +914,6 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             return r.height()
         }
 
-        // Strongly prefer vertical RecyclerView / ListView over horizontal or outer containers
         val listCandidates = candidates.filter { node ->
             val cls = node.className?.toString().orEmpty()
             cls.endsWith("RecyclerView") || cls.endsWith("ListView") || cls.endsWith("ScrollView")
@@ -783,7 +984,6 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 cls.endsWith("CompoundButton")
 
             if (!isToggleWidget && current.isClickable && current.isEnabled) {
-                // First priority: left-side clickable container that does NOT wrap the right-side Switch
                 if (!containsToggleDescendant(current)) {
                     if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                         return true
@@ -796,7 +996,6 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             depth++
         }
 
-        // Second priority: clickable row container (e.g., PrimarySwitchPreference itemView)
         if (fallbackRowCandidate != null &&
             fallbackRowCandidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         ) {
@@ -847,18 +1046,20 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             return false
         }
 
-        val looksLikeWirelessPrompt = hasWirelessId ||
-            matchesWirelessTitle ||
-            (matchesAlwaysAllow && (matchesWirelessRow ||
-                combinedText.contains("bssid") ||
-                combinedText.contains("ssid") ||
-                combinedText.contains("this network"))) ||
+        if (hasWirelessId || matchesWirelessTitle) {
+            return findAllowButton(nodes) != null
+        }
+
+        val softMatch = (matchesAlwaysAllow && (matchesWirelessRow ||
+            combinedText.contains("bssid") ||
+            combinedText.contains("ssid") ||
+            combinedText.contains("this network"))) ||
             (matchesWirelessRow &&
                 (combinedText.contains("this network") ||
                     combinedText.contains("bssid") ||
                     combinedText.contains("ssid")))
 
-        if (!looksLikeWirelessPrompt) return false
+        if (!softMatch) return false
 
         return findAllowButton(nodes) != null && findAlwaysAllowCheckbox(nodes) != null
     }

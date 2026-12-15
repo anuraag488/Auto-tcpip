@@ -129,9 +129,12 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         private const val STATUS_CHANNEL_ID = "adb_tcpip_status_channel"
         private const val PROGRESS_CHANNEL_ID = "adb_background_work_channel"
+        private const val AUTO_PAIRING_CHANNEL_ID = "adb_auto_pairing_channel"
         private const val STATUS_NOTIFICATION_ID = 2001
         private const val PROGRESS_NOTIFICATION_ID = 2002
         private const val PROGRESS_STOP_REQ_CODE = 2003
+        private const val AUTO_PAIRING_NOTIFICATION_ID = 2004
+        private const val AUTO_PAIRING_STOP_REQ_CODE = 2005
 
         const val API_ANDROID_17 = 37
         const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -247,11 +250,16 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             prefs(context).edit().putLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L).apply()
         }
 
+        fun getAutoPairingDeadlineMs(context: Context): Long {
+            return prefs(context).getLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L)
+        }
+
         fun isAutoPairingActive(context: Context): Boolean {
-            val deadline = prefs(context).getLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L)
+            val deadline = getAutoPairingDeadlineMs(context)
             if (deadline <= 0L) return false
             if (System.currentTimeMillis() > deadline) {
                 stopAutoPairingSession(context)
+                cancelAutoPairingNotification(context)
                 return false
             }
             return true
@@ -271,6 +279,76 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
+        }
+
+        fun showAutoPairingNotification(context: Context, text: String) {
+            val appContext = context.applicationContext
+            if (!hasNotificationPermission(appContext)) return
+
+            runCatching {
+                val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
+                val channel = NotificationChannel(
+                    AUTO_PAIRING_CHANNEL_ID,
+                    "ADB Auto-Pairing Control",
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "Shows active Accessibility auto-pairing progress with a Stop button."
+                    setSound(null, null)
+                    enableVibration(false)
+                }
+                nm.createNotificationChannel(channel)
+
+                val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val contentIntent = PendingIntent.getActivity(
+                    appContext,
+                    AUTO_PAIRING_NOTIFICATION_ID,
+                    openAppIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val stopIntent = Intent(appContext, StopWorkReceiver::class.java).apply {
+                    action = StopWorkReceiver.ACTION_STOP_WORK
+                }
+                val stopPendingIntent = PendingIntent.getBroadcast(
+                    appContext,
+                    AUTO_PAIRING_STOP_REQ_CODE,
+                    stopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val notification = NotificationCompat.Builder(appContext, AUTO_PAIRING_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_adb)
+                    .setContentTitle("Auto-pairing via Accessibility")
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setContentIntent(contentIntent)
+                    .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setSilent(true)
+                    .setProgress(0, 0, true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .addAction(
+                        android.R.drawable.ic_menu_close_clear_cancel,
+                        "Stop",
+                        stopPendingIntent
+                    )
+                    .build()
+
+                nm.notify(AUTO_PAIRING_NOTIFICATION_ID, notification)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed posting auto-pairing notification: ${err.message}")
+            }
+        }
+
+        fun cancelAutoPairingNotification(context: Context) {
+            runCatching {
+                val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
+                nm?.cancel(AUTO_PAIRING_NOTIFICATION_ID)
+            }
         }
 
         fun showProgressNotification(context: Context, title: String, text: String) {
