@@ -1,10 +1,13 @@
 package anu.autotcpip
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
 import android.widget.Button
@@ -49,6 +52,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cbStartOnBoot: CheckBox
     private lateinit var cbStartOnUiOpen: CheckBox
     private lateinit var cbNotifyWhenDone: CheckBox
+    private lateinit var btnBatteryOptimization: Button
     private lateinit var cbAutoAllowDialog: CheckBox
     private lateinit var cbAllowAnyWifi: CheckBox
     private lateinit var etTrustedWifi: EditText
@@ -98,6 +102,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val batteryOptLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val unrestricted = isIgnoringBatteryOptimizations()
+        tvTestResult.text = if (unrestricted) {
+            "Status: Battery optimization disabled (Unrestricted)."
+        } else {
+            "Status: Battery optimization is still enabled."
+        }
+        refreshStatus()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -116,6 +132,7 @@ class MainActivity : AppCompatActivity() {
         cbStartOnBoot = findViewById(R.id.cbStartOnBoot)
         cbStartOnUiOpen = findViewById(R.id.cbStartOnUiOpen)
         cbNotifyWhenDone = findViewById(R.id.cbNotifyWhenDone)
+        btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
         cbAutoAllowDialog = findViewById(R.id.cbAutoAllowDialog)
         cbAllowAnyWifi = findViewById(R.id.cbAllowAnyWifi)
         etTrustedWifi = findViewById(R.id.etTrustedWifi)
@@ -160,6 +177,7 @@ class MainActivity : AppCompatActivity() {
                     "Status: Background tcpip 5555 notifications ${if (isChecked) "enabled" else "disabled"}."
             }
         }
+        btnBatteryOptimization.setOnClickListener { onBatteryOptimizationClicked() }
 
         cbAutoAllowDialog.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setAutoAllowDialogEnabled(this, isChecked)
@@ -181,6 +199,38 @@ class MainActivity : AppCompatActivity() {
         ) {
             triggerTcpipTest()
         }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = getSystemService(PowerManager::class.java) ?: return false
+        return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun onBatteryOptimizationClicked() {
+        if (!isIgnoringBatteryOptimizations()) {
+            val requestIntent = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:$packageName")
+            )
+            if (runCatching { batteryOptLauncher.launch(requestIntent) }.isSuccess) {
+                return
+            }
+        }
+
+        // Already unrestricted, or OEM blocked direct prompt -> open App Info / Battery settings
+        val appDetailsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$packageName")
+        )
+        runCatching { batteryOptLauncher.launch(appDetailsIntent) }
+            .onFailure {
+                runCatching {
+                    batteryOptLauncher.launch(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                }.onFailure {
+                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                }
+            }
     }
 
     private fun loadPreferencesAndControls() {
@@ -475,6 +525,7 @@ class MainActivity : AppCompatActivity() {
         val hasWriteSecure = AdbConnectionManager.hasWriteSecureSettings(this)
         val hasKeys = AdbConnectionManager.hasSavedKeys(this)
         val a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
+        val batteryUnrestricted = isIgnoringBatteryOptimizations()
 
         val timeoutMs = runCatching {
             Settings.Global.getLong(contentResolver, "adb_allowed_connection_time", -1L)
@@ -496,6 +547,12 @@ class MainActivity : AppCompatActivity() {
             else -> "Disabled"
         }
 
+        btnBatteryOptimization.text = if (batteryUnrestricted) {
+            "Battery Optimization Settings (Unrestricted)"
+        } else {
+            "Disable Battery Optimization"
+        }
+
         btnToggleAccessibility.text = if (a11yEnabled) {
             "Disable Accessibility"
         } else {
@@ -513,6 +570,7 @@ class MainActivity : AppCompatActivity() {
             appendLine("adb_allowed_connection_time: $timeoutLabel")
             appendLine("Saved ADB key pair: ${if (hasKeys) "Present" else "Not created yet"}")
             appendLine("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}")
+            appendLine("Battery optimization: ${if (batteryUnrestricted) "Disabled (Unrestricted)" else "Optimized"}")
             appendLine("Accessibility helper: $a11yLabel")
             append("ADB TCP 5555: $tcp5555Label")
         }

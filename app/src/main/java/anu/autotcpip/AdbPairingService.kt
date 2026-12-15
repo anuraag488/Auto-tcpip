@@ -160,7 +160,7 @@ class AdbPairingService : Service() {
             .build()
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_adb)
             .setContentTitle("Pairing service found (port $port)")
             .setContentText("Tap \"Enter pairing code\" and type the 6-digit code.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -172,7 +172,7 @@ class AdbPairingService : Service() {
 
     private fun buildStatusNotification(title: String, text: String): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_adb)
             .setContentTitle(title)
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -184,7 +184,7 @@ class AdbPairingService : Service() {
     private fun postFinalNotification(title: String, text: String) {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
         val resultNotification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat_adb)
             .setContentTitle(title)
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

@@ -276,7 +276,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 )
 
                 val notification = NotificationCompat.Builder(appContext, STATUS_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                    .setSmallIcon(R.drawable.ic_stat_adb)
                     .setContentTitle("ADB TCP/IP 5555 ready")
                     .setContentText(contentText)
                     .setContentIntent(contentIntent)
