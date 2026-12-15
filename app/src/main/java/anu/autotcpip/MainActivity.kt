@@ -48,6 +48,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPairNotification: Button
     private lateinit var cbStartOnBoot: CheckBox
     private lateinit var cbStartOnUiOpen: CheckBox
+    private lateinit var cbNotifyWhenDone: CheckBox
     private lateinit var cbAutoAllowDialog: CheckBox
     private lateinit var cbAllowAnyWifi: CheckBox
     private lateinit var etTrustedWifi: EditText
@@ -65,13 +66,24 @@ class MainActivity : AppCompatActivity() {
     private var manualRepairMode: Boolean = false
     private var lastKnownPaired: Boolean = false
 
-    private val requestNotificationPerm = registerForActivityResult(
+    private val requestPairingNotificationPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
             launchNotificationPairingFlow()
         } else {
             tvTestResult.text = "Status: Notification permission is required for notification pairing."
+        }
+    }
+
+    private val requestStatusNotificationPerm = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            tvTestResult.text = "Status: Background tcpip 5555 notifications enabled."
+        } else {
+            tvTestResult.text =
+                "Status: Notification permission denied; background tcpip 5555 alerts won't appear until allowed."
         }
     }
 
@@ -103,6 +115,7 @@ class MainActivity : AppCompatActivity() {
         btnPairNotification = findViewById(R.id.btnPairNotification)
         cbStartOnBoot = findViewById(R.id.cbStartOnBoot)
         cbStartOnUiOpen = findViewById(R.id.cbStartOnUiOpen)
+        cbNotifyWhenDone = findViewById(R.id.cbNotifyWhenDone)
         cbAutoAllowDialog = findViewById(R.id.cbAutoAllowDialog)
         cbAllowAnyWifi = findViewById(R.id.cbAllowAnyWifi)
         etTrustedWifi = findViewById(R.id.etTrustedWifi)
@@ -134,6 +147,19 @@ class MainActivity : AppCompatActivity() {
             AdbConnectionManager.setStartOnUiOpenEnabled(this, isChecked)
             tvTestResult.text = "Status: Start when opening UI ${if (isChecked) "enabled" else "disabled"}."
         }
+        cbNotifyWhenDone.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setNotifyWhenDoneEnabled(this, isChecked)
+            if (isChecked &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                requestStatusNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                tvTestResult.text =
+                    "Status: Background tcpip 5555 notifications ${if (isChecked) "enabled" else "disabled"}."
+            }
+        }
 
         cbAutoAllowDialog.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setAutoAllowDialogEnabled(this, isChecked)
@@ -160,6 +186,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadPreferencesAndControls() {
         cbStartOnBoot.isChecked = AdbConnectionManager.isStartOnBootEnabled(this)
         cbStartOnUiOpen.isChecked = AdbConnectionManager.isStartOnUiOpenEnabled(this)
+        cbNotifyWhenDone.isChecked = AdbConnectionManager.isNotifyWhenDoneEnabled(this)
         cbAutoAllowDialog.isChecked = AdbConnectionManager.isAutoAllowDialogEnabled(this)
         val allowAny = AdbConnectionManager.isAllowAnyWifi(this)
         cbAllowAnyWifi.isChecked = allowAny
@@ -298,21 +325,25 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        isUiOpen = true
         syncPairingStateAndDiscovery()
     }
 
     override fun onResume() {
         super.onResume()
+        isUiOpen = true
         syncPairingStateAndDiscovery()
         refreshStatus()
     }
 
     override fun onStop() {
+        isUiOpen = false
         stopMdnsDiscovery()
         super.onStop()
     }
 
     override fun onDestroy() {
+        isUiOpen = false
         statusJob?.cancel()
         uiScope.cancel()
         super.onDestroy()
@@ -504,7 +535,7 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+            requestPairingNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }
         launchNotificationPairingFlow()
@@ -567,5 +598,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        @Volatile
+        var isUiOpen: Boolean = false
+            private set
     }
 }

@@ -132,6 +132,12 @@
             android:layout_height="wrap_content"
             android:text="Start tcpip 5555 when opening UI" />
 
+        <CheckBox
+            android:id="@+id/cbNotifyWhenDone"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Notify when tcpip 5555 is done (when UI isn&apos;t open)" />
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"

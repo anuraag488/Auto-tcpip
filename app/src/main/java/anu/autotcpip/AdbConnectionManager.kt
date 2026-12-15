@@ -1,8 +1,12 @@
 package anu.autotcpip
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
@@ -15,6 +19,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import kotlinx.coroutines.Dispatchers
@@ -115,10 +120,14 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_IS_PAIRED = "is_paired"
         private const val KEY_START_ON_BOOT = "start_on_boot"
         private const val KEY_START_ON_UI_OPEN = "start_on_ui_open"
+        private const val KEY_NOTIFY_WHEN_DONE = "notify_when_done"
         private const val KEY_AUTO_ALLOW_DIALOG = "auto_allow_dialog"
         private const val KEY_ALLOW_ANY_WIFI = "allow_any_wifi"
         private const val KEY_TRUSTED_WIFI_LIST = "trusted_wifi_list"
         private const val KEY_LAST_A11Y_ACTION = "last_a11y_action"
+
+        private const val STATUS_CHANNEL_ID = "adb_tcpip_status_channel"
+        private const val STATUS_NOTIFICATION_ID = 2001
 
         const val KEY_FILE_NAME = "adb_private.key"
         const val CERT_FILE_NAME = "adb_cert.der"
@@ -168,6 +177,14 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             prefs(context).edit().putBoolean(KEY_START_ON_UI_OPEN, enabled).apply()
         }
 
+        fun isNotifyWhenDoneEnabled(context: Context): Boolean {
+            return prefs(context).getBoolean(KEY_NOTIFY_WHEN_DONE, true)
+        }
+
+        fun setNotifyWhenDoneEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_NOTIFY_WHEN_DONE, enabled).apply()
+        }
+
         fun isAutoAllowDialogEnabled(context: Context): Boolean {
             return prefs(context).getBoolean(KEY_AUTO_ALLOW_DIALOG, true)
         }
@@ -212,6 +229,65 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         fun setLastAccessibilityAction(context: Context, message: String) {
             prefs(context).edit().putString(KEY_LAST_A11Y_ACTION, message).apply()
+        }
+
+        fun notifyTcpipDoneIfUiClosed(context: Context, alreadyOpen: Boolean = false) {
+            val appContext = context.applicationContext
+            if (!isNotifyWhenDoneEnabled(appContext)) return
+            if (MainActivity.isUiOpen) return
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                Log.w(TAG, "Skipping tcpip 5555 notification: POST_NOTIFICATIONS not granted.")
+                return
+            }
+
+            runCatching {
+                val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
+                val channel = NotificationChannel(
+                    STATUS_CHANNEL_ID,
+                    "ADB TCP/IP 5555 Status",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Notifies when ADB TCP/IP port 5555 is ready while the app UI is closed."
+                }
+                nm.createNotificationChannel(channel)
+
+                val ip = getLocalWifiIpv4(appContext)
+                val endpoint = if (ip != null) "$ip:$DEFAULT_TCPIP_PORT" else "port $DEFAULT_TCPIP_PORT"
+                val contentText = if (alreadyOpen) {
+                    "ADB TCP/IP is already active on $endpoint."
+                } else {
+                    "ADB is now listening on $endpoint."
+                }
+
+                val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val contentIntent = PendingIntent.getActivity(
+                    appContext,
+                    STATUS_NOTIFICATION_ID,
+                    openAppIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val notification = NotificationCompat.Builder(appContext, STATUS_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                    .setContentTitle("ADB TCP/IP 5555 ready")
+                    .setContentText(contentText)
+                    .setContentIntent(contentIntent)
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .build()
+
+                nm.notify(STATUS_NOTIFICATION_ID, notification)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed posting tcpip done notification: ${err.message}")
+            }
         }
 
         fun isAccessibilityServiceEnabled(context: Context): Boolean {
@@ -281,7 +357,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }.getOrDefault(false)
         }
 
-        private fun getLocalWifiIpv4(context: Context): String? {
+        fun getLocalWifiIpv4(context: Context): String? {
             return runCatching {
                 val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
                 val network = cm.activeNetwork ?: return@runCatching null
@@ -436,7 +512,6 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     }
                 }
 
-                // Fallback: if local ADB port 5555 is already open, query `cmd wifi status`
                 val fromAdb = readSsidViaLocalAdb5555(appContext)
                 if (fromAdb != null) {
                     return@withContext CurrentWifiSsidResult.Found(fromAdb)

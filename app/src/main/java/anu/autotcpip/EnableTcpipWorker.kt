@@ -58,6 +58,8 @@ class EnableTcpipWorker(
             }
 
             val disabledA11y = disableAccessibilityHelperIfEnabled()
+            AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = true)
+
             val msg = buildString {
                 append("Port 5555 is already open. Skipped adbd restart.")
                 if (disabledA11y) append(" Accessibility helper disabled.")
@@ -145,9 +147,10 @@ class EnableTcpipWorker(
                 timeoutMs = 10_000L
             )
 
-            // 5. Automatically disable WirelessAdbAccessibilityService once tcpip 5555 succeeds
+            // 5. Disable Accessibility helper and post notification if UI is not open
             if (portOpen) {
                 disabledA11yAfterSuccess = disableAccessibilityHelperIfEnabled()
+                AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
             }
 
             val resultMsg = if (portOpen) {
