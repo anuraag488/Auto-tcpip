@@ -13,6 +13,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -26,6 +27,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import io.github.muntashirakon.adb.android.AdbMdns
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,15 +44,18 @@ class MainActivity : AppCompatActivity() {
         START_MDNS,
         PAIR_IN_APP,
         PAIR_NOTIFICATION,
+        PAIR_ACCESSIBILITY,
         TEST_TCPIP
     }
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private lateinit var rootContainer: FrameLayout
     private lateinit var rootScrollView: ScrollView
     private lateinit var tvStatus: TextView
     private lateinit var btnToggleRepair: Button
     private lateinit var llPairingSection: LinearLayout
+    private lateinit var btnPairAccessibility: Button
     private lateinit var tvMdnsStatus: TextView
     private lateinit var etPairingPort: EditText
     private lateinit var etPairingCode: EditText
@@ -94,10 +99,10 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            tvTestResult.text = "Status: Background tcpip 5555 notifications enabled."
+            tvTestResult.text = "Status: Background notifications enabled."
         } else {
             tvTestResult.text =
-                "Status: Notification permission denied; background tcpip 5555 alerts won't appear until allowed."
+                "Status: Notification permission denied; background progress/done alerts won't appear until allowed."
         }
     }
 
@@ -118,6 +123,7 @@ class MainActivity : AppCompatActivity() {
             PendingLocalNetworkAction.START_MDNS -> startMdnsDiscovery()
             PendingLocalNetworkAction.PAIR_IN_APP -> pairFromUi()
             PendingLocalNetworkAction.PAIR_NOTIFICATION -> onNotificationPairClicked()
+            PendingLocalNetworkAction.PAIR_ACCESSIBILITY -> onAccessibilityPairClicked()
             PendingLocalNetworkAction.TEST_TCPIP -> triggerTcpipTest()
             PendingLocalNetworkAction.NONE -> Unit
         }
@@ -151,10 +157,12 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        rootContainer = findViewById(R.id.rootContainer)
         rootScrollView = findViewById(R.id.rootScrollView)
         tvStatus = findViewById(R.id.tvStatus)
         btnToggleRepair = findViewById(R.id.btnToggleRepair)
         llPairingSection = findViewById(R.id.llPairingSection)
+        btnPairAccessibility = findViewById(R.id.btnPairAccessibility)
         tvMdnsStatus = findViewById(R.id.tvMdnsStatus)
         etPairingPort = findViewById(R.id.etPairingPort)
         etPairingCode = findViewById(R.id.etPairingCode)
@@ -184,6 +192,7 @@ class MainActivity : AppCompatActivity() {
             manualRepairMode = !manualRepairMode
             updatePairingSectionUi()
         }
+        btnPairAccessibility.setOnClickListener { onAccessibilityPairClicked() }
         btnPairInApp.setOnClickListener { pairFromUi() }
         btnOpenDevOptions.setOnClickListener { openDeveloperOptions() }
         btnPairNotification.setOnClickListener { onNotificationPairClicked() }
@@ -198,11 +207,7 @@ class MainActivity : AppCompatActivity() {
         }
         cbNotifyWhenDone.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setNotifyWhenDoneEnabled(this, isChecked)
-            if (isChecked &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
+            if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
                 requestStatusNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
                 tvTestResult.text =
@@ -233,6 +238,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applySystemBarInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val systemBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                maxOf(systemBars.bottom, ime.bottom)
+            )
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
+    }
+
     private fun ensureLocalNetworkPermission(action: PendingLocalNetworkAction): Boolean {
         if (AdbConnectionManager.hasLocalNetworkPermission(this)) {
             return true
@@ -240,6 +262,53 @@ class MainActivity : AppCompatActivity() {
         pendingLocalNetworkAction = action
         requestLocalNetworkPerm.launch(AdbConnectionManager.PERMISSION_ACCESS_LOCAL_NETWORK)
         return false
+    }
+
+    private fun onAccessibilityPairClicked() {
+        if (!ensureLocalNetworkPermission(PendingLocalNetworkAction.PAIR_ACCESSIBILITY)) {
+            return
+        }
+
+        val a11yReady = WirelessAdbAccessibilityService.isConnected ||
+            AdbConnectionManager.isAccessibilityServiceEnabled(this)
+
+        if (!a11yReady) {
+            if (AdbConnectionManager.hasWriteSecureSettings(this)) {
+                val enabled = AdbConnectionManager.setAccessibilityServiceEnabledViaSecureSettings(
+                    this,
+                    true
+                )
+                if (!enabled) {
+                    openAccessibilitySettingsForPairing()
+                    return
+                }
+            } else {
+                openAccessibilitySettingsForPairing()
+                return
+            }
+        }
+
+        AdbConnectionManager.startAutoPairingSession(this, durationMs = 90_000L)
+        AdbConnectionManager.showProgressNotification(
+            this,
+            "Auto-pairing via Accessibility",
+            "Opening Developer Options to locate Wireless debugging..."
+        )
+        tvTestResult.text =
+            "Status: Auto-pairing armed. Opening Developer Options (tap Stop in notification to cancel)."
+        openDeveloperOptions()
+    }
+
+    private fun openAccessibilitySettingsForPairing() {
+        tvTestResult.text =
+            "Status: Enable 'Auto TCP/IP Wireless Debugging Helper' in Accessibility settings " +
+                "(on Android 13+, allow 'Restricted settings' in App Info first if disabled), " +
+                "then return and tap Auto-Pair via Accessibility."
+        runCatching {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }.onFailure {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
     }
 
     private fun isIgnoringBatteryOptimizations(): Boolean {
@@ -388,28 +457,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }.onFailure {
             startActivity(Intent(Settings.ACTION_SETTINGS))
-        }
-    }
-
-    private fun applySystemBarInsets() {
-        val baseLeft = rootScrollView.paddingLeft
-        val baseTop = rootScrollView.paddingTop
-        val baseRight = rootScrollView.paddingRight
-        val baseBottom = rootScrollView.paddingBottom
-
-        ViewCompat.setOnApplyWindowInsetsListener(rootScrollView) { view, windowInsets ->
-            val insets = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or
-                    WindowInsetsCompat.Type.displayCutout() or
-                    WindowInsetsCompat.Type.ime()
-            )
-            view.setPadding(
-                baseLeft + insets.left,
-                baseTop + insets.top,
-                baseRight + insets.right,
-                baseBottom + insets.bottom
-            )
-            WindowInsetsCompat.CONSUMED
         }
     }
 
@@ -616,7 +663,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         tvAccessibilityLastAction.text =
-            "Last auto-allow action: ${AdbConnectionManager.getLastAccessibilityAction(this)}"
+            "Last accessibility action: ${AdbConnectionManager.getLastAccessibilityAction(this)}"
 
         tvStatus.text = buildString {
             appendLine("Package: $packageName")
@@ -651,10 +698,7 @@ class MainActivity : AppCompatActivity() {
         if (!ensureLocalNetworkPermission(PendingLocalNetworkAction.PAIR_NOTIFICATION)) {
             return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!AdbConnectionManager.hasNotificationPermission(this)) {
             requestPairingNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }
@@ -682,11 +726,14 @@ class MainActivity : AppCompatActivity() {
         btnTestTcpip.isEnabled = false
         tvTestResult.text = "Status: Queuing EnableTcpipWorker..."
 
-        val request = OneTimeWorkRequestBuilder<EnableTcpipWorker>().build()
+        val request = OneTimeWorkRequestBuilder<EnableTcpipWorker>()
+            .addTag(EnableTcpipWorker.WORK_TAG)
+            .setInputData(workDataOf(EnableTcpipWorker.KEY_IS_BACKGROUND_AUTO to false))
+            .build()
         val workManager = WorkManager.getInstance(this)
 
         workManager.enqueueUniqueWork(
-            "manual_test_tcpip_5555",
+            EnableTcpipWorker.UNIQUE_MANUAL_WORK,
             ExistingWorkPolicy.REPLACE,
             request
         )

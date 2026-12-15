@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">Auto TCP/IP 5555</string>
     <string name="accessibility_service_label">Auto TCP/IP Wireless Debugging Helper</string>
-    <string name="accessibility_service_description">Automatically checks \"Always allow on this network\" and taps Allow on Android\'s Wireless Debugging prompt for trusted Wi-Fi networks.</string>
+    <string name="accessibility_service_description">Optionally automates navigating to Wireless Debugging for one-tap pairing and auto-accepts the \"Always allow on this network\" prompt on trusted Wi-Fi networks.</string>
 </resources>

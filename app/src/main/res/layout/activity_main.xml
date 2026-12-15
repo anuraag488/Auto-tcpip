@@ -1,237 +1,251 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/rootScrollView"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:clipToPadding="false"
-    android:padding="16dp">
+    android:background="?android:attr/colorBackground">
 
-    <LinearLayout
+    <ScrollView
+        android:id="@+id/rootScrollView"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical">
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingBottom="12dp"
-            android:text="@string/app_name"
-            android:textSize="22sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/tvStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:lineSpacingExtra="4dp"
-            android:paddingBottom="12dp"
-            android:textSize="14sp" />
-
-        <Button
-            android:id="@+id/btnToggleRepair"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:text="Re-pair Wireless Debugging"
-            android:visibility="gone" />
+        android:layout_height="match_parent"
+        android:fillViewport="true">
 
         <LinearLayout
-            android:id="@+id/llPairingSection"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical">
+            android:orientation="vertical"
+            android:padding="16dp">
 
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="In-App Pairing (Split Screen)"
-                android:textSize="15sp"
+                android:paddingBottom="12dp"
+                android:text="@string/app_name"
+                android:textSize="22sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/tvMdnsStatus"
+                android:id="@+id/tvStatus"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="mDNS pairing port: Waiting for pairing dialog..."
-                android:textSize="13sp" />
+                android:lineSpacingExtra="4dp"
+                android:paddingBottom="12dp"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnToggleRepair"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:text="Re-pair Wireless Debugging"
+                android:visibility="gone" />
 
             <LinearLayout
+                android:id="@+id/llPairingSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
+                android:orientation="vertical">
 
-                <EditText
-                    android:id="@+id/etPairingPort"
-                    android:layout_width="0dp"
+                <TextView
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:hint="Port"
-                    android:inputType="number"
-                    android:maxLength="5" />
+                    android:text="Pairing Options"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
 
-                <EditText
-                    android:id="@+id/etPairingCode"
-                    android:layout_width="0dp"
+                <Button
+                    android:id="@+id/btnPairAccessibility"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:hint="6-digit code"
-                    android:inputType="number"
-                    android:maxLength="6" />
+                    android:layout_marginTop="8dp"
+                    android:text="Auto-Pair via Accessibility" />
+
+                <TextView
+                    android:id="@+id/tvMdnsStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="mDNS pairing port: Waiting for pairing dialog..."
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <EditText
+                        android:id="@+id/etPairingPort"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="Port"
+                        android:inputType="number"
+                        android:maxLength="5" />
+
+                    <EditText
+                        android:id="@+id/etPairingCode"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:hint="6-digit code"
+                        android:inputType="number"
+                        android:maxLength="6" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnPairInApp"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Pair Now (Split Screen)" />
+
+                <Button
+                    android:id="@+id/btnOpenDevOptions"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Open Developer Options" />
+
+                <Button
+                    android:id="@+id/btnPairNotification"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Pair via Notification (Optional)" />
+
             </LinearLayout>
 
-            <Button
-                android:id="@+id/btnPairInApp"
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="14dp"
+                android:layout_marginBottom="14dp"
+                android:background="#33888888" />
+
+            <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="Pair Now" />
+                android:text="Automation Preferences"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <CheckBox
+                android:id="@+id/cbStartOnBoot"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Start tcpip 5555 on boot (when Wi-Fi connects)" />
+
+            <CheckBox
+                android:id="@+id/cbStartOnUiOpen"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Start tcpip 5555 when opening UI" />
+
+            <CheckBox
+                android:id="@+id/cbNotifyWhenDone"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Notify when tcpip 5555 is done (when UI isn&apos;t open)" />
 
             <Button
-                android:id="@+id/btnOpenDevOptions"
+                android:id="@+id/btnBatteryOptimization"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="Open Developer Options" />
+                android:text="Disable Battery Optimization" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="14dp"
+                android:layout_marginBottom="14dp"
+                android:background="#33888888" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Auto-Allow Network Prompt (Accessibility)"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <CheckBox
+                android:id="@+id/cbAutoAllowDialog"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Auto-check &quot;Always allow on this network&quot; &amp; tap Allow" />
+
+            <CheckBox
+                android:id="@+id/cbAllowAnyWifi"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Allow on ANY Wi-Fi network (skip trusted list)" />
+
+            <EditText
+                android:id="@+id/etTrustedWifi"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="top|start"
+                android:hint="Trusted Wi-Fi SSIDs or BSSIDs (one per line)"
+                android:inputType="textMultiLine|textNoSuggestions"
+                android:minLines="3" />
 
             <Button
-                android:id="@+id/btnPairNotification"
+                android:id="@+id/btnAddCurrentWifi"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:text="Pair via Notification (Optional)" />
+                android:text="Add Current Wi-Fi to Trusted List" />
+
+            <Button
+                android:id="@+id/btnSaveTrustedWifi"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Save Wi-Fi Rules" />
+
+            <Button
+                android:id="@+id/btnToggleAccessibility"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="Enable Accessibility" />
+
+            <TextView
+                android:id="@+id/tvAccessibilityLastAction"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="Last auto-allow action: None"
+                android:textSize="12sp" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="14dp"
+                android:layout_marginBottom="10dp"
+                android:background="#33888888" />
+
+            <Button
+                android:id="@+id/btnTestTcpip"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Test tcpip 5555 Now" />
+
+            <TextView
+                android:id="@+id/tvTestResult"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:fontFamily="monospace"
+                android:text="Status: Idle"
+                android:textSize="13sp" />
 
         </LinearLayout>
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginTop="14dp"
-            android:layout_marginBottom="14dp"
-            android:background="#33888888" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Automation Preferences"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <CheckBox
-            android:id="@+id/cbStartOnBoot"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Start tcpip 5555 on boot (when Wi-Fi connects)" />
-
-        <CheckBox
-            android:id="@+id/cbStartOnUiOpen"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Start tcpip 5555 when opening UI" />
-
-        <CheckBox
-            android:id="@+id/cbNotifyWhenDone"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Notify when tcpip 5555 is done (when UI isn&apos;t open)" />
-
-        <Button
-            android:id="@+id/btnBatteryOptimization"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Disable Battery Optimization" />
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginTop="14dp"
-            android:layout_marginBottom="14dp"
-            android:background="#33888888" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Auto-Allow Network Prompt (Accessibility)"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <CheckBox
-            android:id="@+id/cbAutoAllowDialog"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Auto-check &quot;Always allow on this network&quot; &amp; tap Allow" />
-
-        <CheckBox
-            android:id="@+id/cbAllowAnyWifi"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Allow on ANY Wi-Fi network (skip trusted list)" />
-
-        <EditText
-            android:id="@+id/etTrustedWifi"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="top|start"
-            android:hint="Trusted Wi-Fi SSIDs or BSSIDs (one per line)"
-            android:inputType="textMultiLine|textNoSuggestions"
-            android:minLines="3" />
-
-        <Button
-            android:id="@+id/btnAddCurrentWifi"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Add Current Wi-Fi to Trusted List" />
-
-        <Button
-            android:id="@+id/btnSaveTrustedWifi"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Save Wi-Fi Rules" />
-
-        <Button
-            android:id="@+id/btnToggleAccessibility"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Enable Accessibility" />
-
-        <TextView
-            android:id="@+id/tvAccessibilityLastAction"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="Last auto-allow action: None"
-            android:textSize="12sp" />
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_marginTop="14dp"
-            android:layout_marginBottom="10dp"
-            android:background="#33888888" />
-
-        <Button
-            android:id="@+id/btnTestTcpip"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Test tcpip 5555 Now" />
-
-        <TextView
-            android:id="@+id/tvTestResult"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:fontFamily="monospace"
-            android:text="Status: Idle"
-            android:textSize="13sp" />
-
-    </LinearLayout>
-</ScrollView>
+    </ScrollView>
+</FrameLayout>

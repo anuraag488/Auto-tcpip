@@ -125,9 +125,13 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_ALLOW_ANY_WIFI = "allow_any_wifi"
         private const val KEY_TRUSTED_WIFI_LIST = "trusted_wifi_list"
         private const val KEY_LAST_A11Y_ACTION = "last_a11y_action"
+        private const val KEY_AUTO_PAIRING_DEADLINE_MS = "auto_pairing_deadline_ms"
 
         private const val STATUS_CHANNEL_ID = "adb_tcpip_status_channel"
+        private const val PROGRESS_CHANNEL_ID = "adb_background_work_channel"
         private const val STATUS_NOTIFICATION_ID = 2001
+        private const val PROGRESS_NOTIFICATION_ID = 2002
+        private const val PROGRESS_STOP_REQ_CODE = 2003
 
         const val API_ANDROID_17 = 37
         const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -234,6 +238,25 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             prefs(context).edit().putString(KEY_LAST_A11Y_ACTION, message).apply()
         }
 
+        fun startAutoPairingSession(context: Context, durationMs: Long = 90_000L) {
+            val deadline = System.currentTimeMillis() + durationMs
+            prefs(context).edit().putLong(KEY_AUTO_PAIRING_DEADLINE_MS, deadline).apply()
+        }
+
+        fun stopAutoPairingSession(context: Context) {
+            prefs(context).edit().putLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L).apply()
+        }
+
+        fun isAutoPairingActive(context: Context): Boolean {
+            val deadline = prefs(context).getLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L)
+            if (deadline <= 0L) return false
+            if (System.currentTimeMillis() > deadline) {
+                stopAutoPairingSession(context)
+                return false
+            }
+            return true
+        }
+
         fun hasLocalNetworkPermission(context: Context): Boolean {
             if (Build.VERSION.SDK_INT < API_ANDROID_17) return true
             return ContextCompat.checkSelfPermission(
@@ -242,20 +265,82 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             ) == PackageManager.PERMISSION_GRANTED
         }
 
-        fun notifyTcpipDoneIfUiClosed(context: Context, alreadyOpen: Boolean = false) {
-            val appContext = context.applicationContext
-            if (!isNotifyWhenDoneEnabled(appContext)) return
-            if (MainActivity.isUiOpen) return
+        fun hasNotificationPermission(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(
+        fun showProgressNotification(context: Context, title: String, text: String) {
+            val appContext = context.applicationContext
+            if (!hasNotificationPermission(appContext)) return
+
+            runCatching {
+                val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
+                val channel = NotificationChannel(
+                    PROGRESS_CHANNEL_ID,
+                    "ADB Background Work",
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = "Shows ongoing status when background ADB automation is running, with a Stop button."
+                }
+                nm.createNotificationChannel(channel)
+
+                val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val contentIntent = PendingIntent.getActivity(
                     appContext,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                Log.w(TAG, "Skipping tcpip 5555 notification: POST_NOTIFICATIONS not granted.")
-                return
+                    PROGRESS_NOTIFICATION_ID,
+                    openAppIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val stopIntent = Intent(appContext, StopWorkReceiver::class.java).apply {
+                    action = StopWorkReceiver.ACTION_STOP_WORK
+                }
+                val stopPendingIntent = PendingIntent.getBroadcast(
+                    appContext,
+                    PROGRESS_STOP_REQ_CODE,
+                    stopIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val notification = NotificationCompat.Builder(appContext, PROGRESS_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_adb)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setContentIntent(contentIntent)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setProgress(0, 0, true)
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                    .addAction(
+                        android.R.drawable.ic_menu_close_clear_cancel,
+                        "Stop",
+                        stopPendingIntent
+                    )
+                    .build()
+
+                nm.notify(PROGRESS_NOTIFICATION_ID, notification)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed posting background progress notification: ${err.message}")
             }
+        }
+
+        fun cancelProgressNotification(context: Context) {
+            runCatching {
+                val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
+                nm?.cancel(PROGRESS_NOTIFICATION_ID)
+            }
+        }
+
+        fun postStatusNotification(context: Context, title: String, text: String) {
+            val appContext = context.applicationContext
+            if (!hasNotificationPermission(appContext)) return
 
             runCatching {
                 val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
@@ -264,17 +349,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     "ADB TCP/IP 5555 Status",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Notifies when ADB TCP/IP port 5555 is ready while the app UI is closed."
+                    description = "Notifies when ADB TCP/IP port 5555 or auto-pairing finishes."
                 }
                 nm.createNotificationChannel(channel)
-
-                val ip = getLocalWifiIpv4(appContext)
-                val endpoint = if (ip != null) "$ip:$DEFAULT_TCPIP_PORT" else "port $DEFAULT_TCPIP_PORT"
-                val contentText = if (alreadyOpen) {
-                    "ADB TCP/IP is already active on $endpoint."
-                } else {
-                    "ADB is now listening on $endpoint."
-                }
 
                 val openAppIntent = Intent(appContext, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -288,8 +365,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
                 val notification = NotificationCompat.Builder(appContext, STATUS_CHANNEL_ID)
                     .setSmallIcon(R.drawable.ic_stat_adb)
-                    .setContentTitle("ADB TCP/IP 5555 ready")
-                    .setContentText(contentText)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                     .setContentIntent(contentIntent)
                     .setAutoCancel(true)
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
@@ -297,8 +375,23 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
                 nm.notify(STATUS_NOTIFICATION_ID, notification)
             }.onFailure { err ->
-                Log.w(TAG, "Failed posting tcpip done notification: ${err.message}")
+                Log.w(TAG, "Failed posting status notification: ${err.message}")
             }
+        }
+
+        fun notifyTcpipDoneIfUiClosed(context: Context, alreadyOpen: Boolean = false) {
+            val appContext = context.applicationContext
+            if (!isNotifyWhenDoneEnabled(appContext)) return
+            if (MainActivity.isUiOpen) return
+
+            val ip = getLocalWifiIpv4(appContext)
+            val endpoint = if (ip != null) "$ip:$DEFAULT_TCPIP_PORT" else "port $DEFAULT_TCPIP_PORT"
+            val contentText = if (alreadyOpen) {
+                "ADB TCP/IP is already active on $endpoint."
+            } else {
+                "ADB is now listening on $endpoint."
+            }
+            postStatusNotification(appContext, "ADB TCP/IP 5555 ready", contentText)
         }
 
         fun isAccessibilityServiceEnabled(context: Context): Boolean {

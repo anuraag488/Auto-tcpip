@@ -11,9 +11,12 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 
 class EnableTcpipWorker(
@@ -21,66 +24,82 @@ class EnableTcpipWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
+    private fun updateProgress(stepText: String) {
+        val isAutoBackground = inputData.getBoolean(KEY_IS_BACKGROUND_AUTO, false)
+        if (isAutoBackground || !MainActivity.isUiOpen) {
+            AdbConnectionManager.showProgressNotification(
+                context = applicationContext,
+                title = "Auto TCP/IP 5555 running",
+                text = stepText
+            )
+        }
+    }
+
     override suspend fun doWork(): Result {
         var hasPerm = AdbConnectionManager.hasWriteSecureSettings(applicationContext)
         var enabledAccessibilityInThisRun = false
-
-        // 1. Check if adbd is already listening on TCP port 5555 before toggling Wireless Debugging
-        if (AdbConnectionManager.isTcpipPortOpen(applicationContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
-            Log.i(TAG, "TCP port 5555 is already open; skipping adbd tcpip restart.")
-
-            if (hasPerm) {
-                runCatching {
-                    Settings.Global.putLong(
-                        applicationContext.contentResolver,
-                        "adb_allowed_connection_time",
-                        0L
-                    )
-                }.onFailure { err ->
-                    Log.w(TAG, "Failed updating adb_allowed_connection_time: ${err.message}")
-                }
-            } else {
-                val manager = AdbConnectionManager.getInstance(applicationContext)
-                try {
-                    val connected = runCatching {
-                        manager.connect("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
-                    }.getOrDefault(false)
-                    if (connected) {
-                        AdbConnectionManager.applySelfPermissionsOverConnectedAdb(
-                            applicationContext,
-                            manager
-                        )
-                        hasPerm = AdbConnectionManager.hasWriteSecureSettings(applicationContext)
-                    }
-                } finally {
-                    runCatching { manager.disconnect() }
-                }
-            }
-
-            val disabledA11y = disableAccessibilityHelperIfEnabled()
-            AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = true)
-
-            val msg = buildString {
-                append("Port 5555 is already open. Skipped adbd restart.")
-                if (disabledA11y) append(" Accessibility helper disabled.")
-            }
-
-            return Result.success(workDataOf(KEY_RESULT_MESSAGE to msg))
-        }
-
-        // 2. Wait for Wi-Fi before enabling Wireless Debugging
-        if (!waitForWifi(timeoutMs = 60_000L)) {
-            Log.w(TAG, "Wi-Fi not connected within timeout; retrying.")
-            return Result.retry()
-        }
-
-        val manager = AdbConnectionManager.getInstance(applicationContext)
         var disabledA11yAfterSuccess = false
+        val manager = AdbConnectionManager.getInstance(applicationContext)
 
         return try {
+            updateProgress("Checking if ADB TCP port 5555 is already open...")
+
+            // 1. Check if adbd is already listening on TCP port 5555 before toggling Wireless Debugging
+            if (AdbConnectionManager.isTcpipPortOpen(applicationContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
+                Log.i(TAG, "TCP port 5555 is already open; skipping adbd tcpip restart.")
+
+                if (hasPerm) {
+                    runCatching {
+                        Settings.Global.putLong(
+                            applicationContext.contentResolver,
+                            "adb_allowed_connection_time",
+                            0L
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Failed updating adb_allowed_connection_time: ${err.message}")
+                    }
+                } else {
+                    try {
+                        val connected = runCatching {
+                            manager.connect("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
+                        }.getOrDefault(false)
+                        if (connected) {
+                            AdbConnectionManager.applySelfPermissionsOverConnectedAdb(
+                                applicationContext,
+                                manager
+                            )
+                            hasPerm = AdbConnectionManager.hasWriteSecureSettings(applicationContext)
+                        }
+                    } finally {
+                        runCatching { manager.disconnect() }
+                    }
+                }
+
+                val disabledA11y = disableAccessibilityHelperIfEnabled()
+                disabledA11yAfterSuccess = disabledA11y
+                AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = true)
+
+                val msg = buildString {
+                    append("Port 5555 is already open. Skipped adbd restart.")
+                    if (disabledA11y) append(" Accessibility helper disabled.")
+                }
+
+                return Result.success(workDataOf(KEY_RESULT_MESSAGE to msg))
+            }
+
+            // 2. Wait for Wi-Fi before enabling Wireless Debugging
+            updateProgress("Waiting for Wi-Fi connection...")
+            if (!waitForWifi(timeoutMs = 60_000L)) {
+                Log.w(TAG, "Wi-Fi not connected within timeout; retrying.")
+                return Result.retry()
+            }
+
+            coroutineContext.ensureActive()
+
             if (hasPerm) {
                 // 2a. Enable accessibility helper BEFORE enabling Wireless Debugging if auto-allow is enabled
                 if (AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext)) {
+                    updateProgress("Enabling Accessibility helper for trusted Wi-Fi prompt...")
                     val alreadyEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(applicationContext)
                     if (!alreadyEnabled) {
                         val enabledOk = AdbConnectionManager.setAccessibilityServiceEnabledViaSecureSettings(
@@ -90,7 +109,6 @@ class EnableTcpipWorker(
                         enabledAccessibilityInThisRun = enabledOk
                         Log.i(TAG, "Enabled Accessibility helper before Wireless Debugging: $enabledOk")
                     }
-                    // Wait briefly for the system to bind WirelessAdbAccessibilityService before showing any prompt
                     val bindDeadline = SystemClock.elapsedRealtime() + 2_000L
                     while (!WirelessAdbAccessibilityService.isConnected &&
                         SystemClock.elapsedRealtime() < bindDeadline
@@ -100,6 +118,7 @@ class EnableTcpipWorker(
                 }
 
                 // 2b. Disable auth timeout and turn on Wireless Debugging
+                updateProgress("Enabling Wireless Debugging...")
                 runCatching {
                     Settings.Global.putLong(
                         applicationContext.contentResolver,
@@ -110,14 +129,18 @@ class EnableTcpipWorker(
                 }.onFailure { err ->
                     Log.w(TAG, "Failed writing global ADB settings: ${err.message}")
                 }
-                // Allow time for adbd startup (and accessibility auto-allow if on a new trusted Wi-Fi)
                 delay(4_500L)
             } else {
                 Log.w(TAG, "Missing WRITE_SECURE_SETTINGS; proceeding only if Wireless Debugging is already on.")
             }
 
+            coroutineContext.ensureActive()
+
             // 3. Connect locally via mDNS and switch adbd to tcpip:5555
+            updateProgress("Connecting to local Wireless ADB via mDNS...")
             val connected = manager.autoConnect(applicationContext, 15_000L)
+            coroutineContext.ensureActive()
+
             if (!connected) {
                 Log.e(TAG, "Failed to discover or connect to local ADB daemon.")
                 return Result.retry()
@@ -130,6 +153,7 @@ class EnableTcpipWorker(
                 )
             }
 
+            updateProgress("Switching adbd to TCP port 5555...")
             var adbdResponse = ""
             manager.openStream("tcpip:${AdbConnectionManager.DEFAULT_TCPIP_PORT}").use { stream ->
                 adbdResponse = runCatching {
@@ -141,6 +165,7 @@ class EnableTcpipWorker(
             runCatching { manager.disconnect() }
 
             // 4. Wait for adbd to finish restarting and actually open TCP port 5555
+            updateProgress("Verifying TCP port 5555 is listening...")
             val portOpen = AdbConnectionManager.waitForTcpipPortOpen(
                 context = applicationContext,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
@@ -163,12 +188,15 @@ class EnableTcpipWorker(
             }
 
             Result.success(workDataOf(KEY_RESULT_MESSAGE to resultMsg))
+        } catch (e: CancellationException) {
+            Log.i(TAG, "EnableTcpipWorker cancelled.")
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error switching ADB to tcpip 5555", e)
             Result.retry()
         } finally {
             runCatching { manager.disconnect() }
-            // Avoid leaving Accessibility enabled if this run enabled it and exited without succeeding
+            AdbConnectionManager.cancelProgressNotification(applicationContext)
             if (enabledAccessibilityInThisRun && !disabledA11yAfterSuccess) {
                 disableAccessibilityHelperIfEnabled()
             }
@@ -219,6 +247,10 @@ class EnableTcpipWorker(
 
     companion object {
         private const val TAG = "EnableTcpipWorker"
+        const val WORK_TAG = "auto_tcpip_5555_work"
+        const val UNIQUE_BOOT_WORK = "enable_adb_tcpip_on_boot"
+        const val UNIQUE_MANUAL_WORK = "manual_test_tcpip_5555"
         const val KEY_RESULT_MESSAGE = "result_message"
+        const val KEY_IS_BACKGROUND_AUTO = "is_background_auto"
     }
 }
