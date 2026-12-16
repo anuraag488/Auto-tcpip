@@ -36,6 +36,9 @@ jobs:
           fi
           printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > debug.keystore
 
+      - name: Run JVM unit tests
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Build Debug APK
         env:
           # Optional overrides if your keystore does not use Android's default debug credentials

@@ -96,6 +96,7 @@ object BundleToolTocParser {
     private const val TAG = "BundleToolTocParser"
     private const val DELIVERY_UNKNOWN = 0
     private const val DELIVERY_INSTALL_TIME = 1
+    private const val SDK_UPSIDE_DOWN_CAKE = 34
 
     fun parse(bytes: ByteArray): TocBuildApksResult? {
         if (bytes.isEmpty()) return null
@@ -125,17 +126,36 @@ object BundleToolTocParser {
 
             if (variants.isEmpty()) null else TocBuildApksResult(packageName, variants)
         }.onFailure { err ->
-            Log.w(TAG, "Failed parsing bundletool toc.pb: ${err.message}")
+            runCatching { Log.w(TAG, "Failed parsing bundletool toc.pb: ${err.message}") }
         }.getOrNull()
     }
 
     fun selectForDevice(context: Context, toc: TocBuildApksResult): TocSelectionResult? {
+        return selectForSpec(
+            toc = toc,
+            deviceSdk = Build.VERSION.SDK_INT,
+            deviceAbis = Build.SUPPORTED_ABIS.toList(),
+            deviceDpi = context.resources.displayMetrics.densityDpi,
+            deviceLangs = getDeviceLanguages(context)
+        )
+    }
+
+    internal fun selectForSpec(
+        toc: TocBuildApksResult,
+        deviceSdk: Int,
+        deviceAbis: List<String>,
+        deviceDpi: Int,
+        deviceLangs: Set<String>
+    ): TocSelectionResult? {
         if (toc.variants.isEmpty()) return null
 
-        val deviceSdk = Build.VERSION.SDK_INT
-        val deviceAbis = Build.SUPPORTED_ABIS.map { it.lowercase(Locale.ROOT) }
-        val deviceDpi = context.resources.displayMetrics.densityDpi
-        val deviceLangs = getDeviceLanguages(context)
+        val normalizedAbis = deviceAbis.map { it.lowercase(Locale.ROOT) }
+        val normalizedLangs = HashSet<String>().apply {
+            for (lang in deviceLangs) {
+                val clean = normalizeLang(lang)
+                if (clean.isNotEmpty()) addWithAliases(this, clean)
+            }
+        }
 
         val eligibleVariants = toc.variants.filter { variant ->
             extractInstallableApks(variant).isNotEmpty()
@@ -143,7 +163,7 @@ object BundleToolTocParser {
         val pool = eligibleVariants.ifEmpty { toc.variants }
 
         val matchingVariants = pool.filter { variant ->
-            matchesVariantTargeting(variant.targeting, deviceSdk, deviceAbis, deviceDpi)
+            matchesVariantTargeting(variant.targeting, deviceSdk, normalizedAbis, deviceDpi)
         }
 
         val chosen = if (matchingVariants.isNotEmpty()) {
@@ -161,8 +181,8 @@ object BundleToolTocParser {
                 }
                     .thenBy { hasSplitApk(it) }
                     .thenBy { !it.targeting.requiresSdkRuntime }
-                    .thenBy { matchesAbiTargeting(it.targeting.abi, deviceAbis) }
-                    .thenBy { matchesMultiAbiTargeting(it.targeting.multiAbi, deviceAbis) }
+                    .thenBy { matchesAbiTargeting(it.targeting.abi, normalizedAbis) }
+                    .thenBy { matchesMultiAbiTargeting(it.targeting.multiAbi, normalizedAbis) }
                     .thenBy { it.targeting.sdk?.values?.maxOrNull() ?: 0 }
                     .thenBy { it.variantNumber }
             )!!
@@ -176,16 +196,16 @@ object BundleToolTocParser {
             .map { normalizeLang(it) }
             .filter { it.isNotEmpty() }
             .toSet()
-        val effectiveLangs = if (allLangsInVariant.any { it in deviceLangs }) {
-            deviceLangs
+        val effectiveLangs = if (allLangsInVariant.any { it in normalizedLangs }) {
+            normalizedLangs
         } else if ("en" in allLangsInVariant) {
             setOf("en")
         } else {
-            deviceLangs + "en"
+            normalizedLangs + "en"
         }
 
         val filteredDescriptions = installableDescriptions.filter { desc ->
-            matchesApkTargeting(desc.targeting, deviceSdk, deviceAbis, deviceDpi, effectiveLangs)
+            matchesApkTargeting(desc.targeting, deviceSdk, normalizedAbis, deviceDpi, effectiveLangs)
         }.ifEmpty { installableDescriptions }
 
         val allOrdered = installableDescriptions
@@ -244,7 +264,7 @@ object BundleToolTocParser {
         deviceAbis: List<String>,
         deviceDpi: Int
     ): Boolean {
-        if (t.requiresSdkRuntime && deviceSdk < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        if (t.requiresSdkRuntime && deviceSdk < SDK_UPSIDE_DOWN_CAKE) {
             return false
         }
         if (!matchesSdkTargeting(t.sdk, deviceSdk)) return false
