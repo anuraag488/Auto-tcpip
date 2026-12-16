@@ -56,17 +56,9 @@ Return to the dashboard and check the **ADB TCP/IP Status** card:
 2. Enable **Skip installer UI (via notification)** and select either **All packages** or **Selected packages only (target or calling app)** for hands-free background installs with progress and **Installed / Updated** notifications.
 3. Keep **Fallback to Android PackageInstaller (no ADB/root)** enabled if you want packages to still install via Android's native `PackageInstaller` Session API whenever ADB is unavailable (requires **"Install unknown apps"** permission; Android will show its standard install confirmation dialog).
 
-## Building & Testing
+## Building with GitHub Actions
 
-### GitHub Actions
 - **Debug APK (`.github/workflows/build.yml`):** Runs automatically on pushes/PRs to `main`/`master` and on demand.
 - **Release APK (`.github/workflows/release.yml`):** Runs on demand via **Actions → Build Release APK → Run workflow**, signed with the same debug keystore and keeping `versionCode` from `app/build.gradle.kts` unchanged so you can switch between Release and Debug builds cleanly.
 - Required repository secret: `DEBUG_KEYSTORE_BASE64` (base64-encoded `.keystore` file). Optional secrets: `DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`.
 - Targets **API 37** (`compileSdk = 37`, `targetSdk = 37`, `minSdk = 30`), **AGP 9.5.3**, and **Gradle 9.9.4**.
-
-### Running JVM Unit Tests
-Run the pure-JVM unit tests (bundletool `toc.pb` protobuf parser & variant selector, binary `AndroidManifest.xml` AXML parser, `FileZipSource`, and version-transition formatting) with:
-
-```bash
-gradle testDebugUnitTest --no-daemon
-```
