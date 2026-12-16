@@ -834,6 +834,14 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }.getOrDefault(false)
         }
 
+        fun isWifiConnected(context: Context): Boolean {
+            return runCatching {
+                val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+                val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }.getOrDefault(false)
+        }
+
         fun getLocalWifiIpv4(context: Context): String? {
             return runCatching {
                 val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)

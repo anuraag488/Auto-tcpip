@@ -33,11 +33,16 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class PackageInstallService : Service() {
 
+    private data class QueuedInstall(
+        val uris: List<Uri>,
+        val callingPackageName: String?
+    )
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var notificationManager: NotificationManager
 
-    private val pendingQueue = ConcurrentLinkedQueue<List<Uri>>()
+    private val pendingQueue = ConcurrentLinkedQueue<QueuedInstall>()
     private var workerJob: Job? = null
     private var lastProgressNotifyMs: Long = 0L
 
@@ -66,6 +71,7 @@ class PackageInstallService : Service() {
                     if (workerJob?.isActive != true) stopSelf()
                     return START_NOT_STICKY
                 }
+                val callerPkg = intent.getStringExtra(EXTRA_CALLING_PACKAGE)
 
                 startForegroundWithNotification(
                     title = "Installing package...",
@@ -74,7 +80,7 @@ class PackageInstallService : Service() {
                     indeterminate = true
                 )
 
-                pendingQueue.add(uris)
+                pendingQueue.add(QueuedInstall(uris, callerPkg))
                 ensureWorkerRunning()
             }
         }
@@ -101,8 +107,8 @@ class PackageInstallService : Service() {
             try {
                 AdbPackageInstaller.cleanupStaleTempDirs(applicationContext)
                 while (true) {
-                    val uris = pendingQueue.poll() ?: break
-                    processInstallJob(uris)
+                    val item = pendingQueue.poll() ?: break
+                    processInstallJob(item)
                 }
             } catch (e: CancellationException) {
                 Log.i(TAG, "Background install queue cancelled.")
@@ -117,7 +123,12 @@ class PackageInstallService : Service() {
         }
     }
 
-    private suspend fun processInstallJob(uris: List<Uri>) {
+    private suspend fun processInstallJob(jobItem: QueuedInstall) {
+        val uris = jobItem.uris
+        if (!jobItem.callingPackageName.isNullOrBlank()) {
+            Log.i(TAG, "Background install requested by ${jobItem.callingPackageName}")
+        }
+
         var bundle: PreparedPackageBundle? = null
         try {
             updateProgressNotification(
@@ -134,7 +145,11 @@ class PackageInstallService : Service() {
                 onLog = { Log.d(TAG, it) }
             )
 
-            val displayLabel = bundle.appLabel ?: bundle.packageName ?: bundle.displayTitle
+            val preInstallLabel = bundle.appLabel
+                ?: AdbPackageInstaller.resolveInstalledAppLabel(applicationContext, bundle.packageName)
+                ?: bundle.packageName
+                ?: bundle.displayTitle
+
             val options = InstallOptions(
                 setPlayStoreInstaller = AdbConnectionManager.isInstallerUsePlayStore(applicationContext),
                 allowDowngrade = AdbConnectionManager.isInstallerAllowDowngrade(applicationContext),
@@ -145,7 +160,7 @@ class PackageInstallService : Service() {
             )
 
             updateProgressNotification(
-                title = "Installing $displayLabel",
+                title = "Installing $preInstallLabel",
                 text = "Connecting to local ADB...",
                 progress = 2,
                 indeterminate = false,
@@ -158,7 +173,7 @@ class PackageInstallService : Service() {
                 options = options,
                 onProgress = { pct, step ->
                     updateProgressNotification(
-                        title = "Installing $displayLabel",
+                        title = "Installing $preInstallLabel",
                         text = step,
                         progress = pct,
                         indeterminate = false,
@@ -170,38 +185,52 @@ class PackageInstallService : Service() {
 
             if (result.success && result.selfUpdateDetached) {
                 updateProgressNotification(
-                    title = "Updating $displayLabel...",
+                    title = "Updating $preInstallLabel...",
                     text = "Finalizing self-update; notification will appear when Android finishes.",
                     progress = 98,
                     indeterminate = true,
                     force = true
                 )
-                // Give detached install-commit time to replace the package (PackageReplacedReceiver posts final alert)
                 delay(5_000L)
             } else if (result.success) {
-                val versionSuffix = bundle.versionName?.let { " v$it" }.orEmpty()
+                val pkgName = result.packageName ?: bundle.packageName
+                // Query PackageManager AFTER install so we always get the real localized App Name
+                val installedAppName = AdbPackageInstaller.resolveInstalledAppLabel(applicationContext, pkgName)
+                    ?: bundle.appLabel?.takeIf { it.isNotBlank() }
+                val titleLabel = installedAppName ?: pkgName ?: bundle.displayTitle
+
+                val versionText = bundle.versionName?.takeIf { it.isNotBlank() }?.let { "v$it" }
                 val detail = buildString {
-                    append(bundle.packageName ?: bundle.displayTitle)
-                    append(versionSuffix)
+                    if (!pkgName.isNullOrBlank() && !titleLabel.equals(pkgName, ignoreCase = true)) {
+                        append(pkgName)
+                    }
+                    if (!versionText.isNullOrBlank()) {
+                        if (isNotEmpty()) append(" ")
+                        append(versionText)
+                    }
                     if (options.setPlayStoreInstaller) {
-                        append(" (installer: ${AdbPackageInstaller.PLAY_STORE_PACKAGE})")
+                        if (isNotEmpty()) append(" • ")
+                        append("Play Store")
+                    }
+                    if (isEmpty()) {
+                        append("Installed successfully")
                     }
                 }
                 postResultNotification(
-                    title = "Installed $displayLabel",
+                    title = "Installed $titleLabel",
                     text = detail,
-                    launchPackageName = result.packageName
+                    launchPackageName = pkgName
                 )
                 if (!AdbConnectionManager.hasNotificationPermission(applicationContext)) {
-                    showToast("Installed $displayLabel")
+                    showToast("Installed $titleLabel")
                 }
             } else {
                 postResultNotification(
-                    title = "Install failed: $displayLabel",
+                    title = "Install failed: $preInstallLabel",
                     text = result.message,
                     launchPackageName = null
                 )
-                showToast("Install failed: $displayLabel")
+                showToast("Install failed: $preInstallLabel")
             }
         } catch (e: CancellationException) {
             throw e
@@ -396,13 +425,21 @@ class PackageInstallService : Service() {
         const val ACTION_INSTALL = "anu.autotcpip.action.INSTALL_PACKAGE_BACKGROUND"
         const val ACTION_CANCEL = "anu.autotcpip.action.CANCEL_PACKAGE_INSTALL"
         const val EXTRA_PACKAGE_URIS = "extra_package_uris"
+        const val EXTRA_CALLING_PACKAGE = "extra_calling_package"
 
         private val nextResultNotificationId = AtomicInteger(3100)
 
-        fun createInstallIntent(context: Context, uris: ArrayList<Uri>): Intent {
+        fun createInstallIntent(
+            context: Context,
+            uris: ArrayList<Uri>,
+            callingPackageName: String? = null
+        ): Intent {
             return Intent(context, PackageInstallService::class.java).apply {
                 action = ACTION_INSTALL
                 putParcelableArrayListExtra(EXTRA_PACKAGE_URIS, uris)
+                if (!callingPackageName.isNullOrBlank()) {
+                    putExtra(EXTRA_CALLING_PACKAGE, callingPackageName)
+                }
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (uris.isNotEmpty()) {
                     val clip = ClipData.newRawUri("packages", uris.first())

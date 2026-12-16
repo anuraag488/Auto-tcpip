@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -19,8 +20,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -138,6 +141,20 @@ object AdbPackageInstaller {
         Regex("""^base-([a-z]{2,3})(?:[-_]r?[A-Z]{2})?(?:_\d+)?\.apk$""")
     )
 
+    fun resolveInstalledAppLabel(context: Context, packageName: String?): String? {
+        val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching {
+            val pm = context.applicationContext.packageManager
+            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(pkg, 0)
+            }
+            pm.getApplicationLabel(appInfo)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
     fun cleanupStaleTempDirs(context: Context) {
         val baseDir = File(context.cacheDir, "installer_tmp")
         if (!baseDir.exists()) return
@@ -151,7 +168,7 @@ object AdbPackageInstaller {
 
     /**
      * Lightweight zero-copy peek to read the target packageName from APK/bundle URIs
-     * so Skip-UI selected-package filtering can decide whether to run headless without copying.
+     * so Skip-UI selected-package filtering works reliably without copying archives.
      */
     suspend fun peekPackageName(
         context: Context,
@@ -193,7 +210,13 @@ object AdbPackageInstaller {
                         .getOrNull()
                 }
             }
-            val openArchive = archive ?: return@withContext null
+
+            // Fallback for non-seekable content:// streams (e.g. cloud/pipe providers)
+            if (archive == null) {
+                return@withContext peekPackageNameViaZipStream(appContext, uri)
+            }
+
+            val openArchive = archive
             val fileEntries = openArchive.entries.filter { !it.isDirectory }
 
             // 1. bundletool toc.pb
@@ -255,6 +278,38 @@ object AdbPackageInstaller {
         }
     }
 
+    private fun peekPackageNameViaZipStream(context: Context, uri: Uri): String? {
+        return runCatching {
+            val input = context.contentResolver.openInputStream(uri) ?: return@runCatching null
+            ZipInputStream(input).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    if (entry.isDirectory) continue
+                    val name = entry.name
+                    when {
+                        name == "AndroidManifest.xml" -> {
+                            val bytes = readBoundedBytes(zis, 2 * 1024 * 1024)
+                            AxmlManifestParser.parse(bytes)?.packageName?.takeIf { it.isNotBlank() }?.let { return@use it }
+                        }
+                        name.equals("toc.pb", ignoreCase = true) || name.endsWith("/toc.pb", ignoreCase = true) -> {
+                            val bytes = readBoundedBytes(zis, 8 * 1024 * 1024)
+                            BundleToolTocParser.parse(bytes)?.packageName?.takeIf { it.isNotBlank() }?.let { return@use it }
+                        }
+                        name.equals("manifest.json", ignoreCase = true) || name.endsWith("/manifest.json", ignoreCase = true) -> {
+                            val txt = String(readBoundedBytes(zis, 512 * 1024), Charsets.UTF_8)
+                            JSONObject(txt).optString("package_name").takeIf { it.isNotBlank() }?.let { return@use it }
+                        }
+                        name.equals("info.json", ignoreCase = true) || name.endsWith("/info.json", ignoreCase = true) -> {
+                            val txt = String(readBoundedBytes(zis, 512 * 1024), Charsets.UTF_8)
+                            JSONObject(txt).optString("pname").takeIf { it.isNotBlank() }?.let { return@use it }
+                        }
+                    }
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
     suspend fun prepareFromUris(
         context: Context,
         uris: List<Uri>,
@@ -286,6 +341,8 @@ object AdbPackageInstaller {
                 onLog("Zero-copy ready for $originalName (${formatBytes(directSize)}, $accessNote).")
 
                 val apkMeta = readSingleApkMetadataZeroCopy(appContext, uri, resolvedFile)
+                val resolvedLabel = apkMeta?.appLabel
+                    ?: resolveInstalledAppLabel(appContext, apkMeta?.packageName)
                 val singleItem = StagedApkItem(
                     splitName = "base.apk",
                     sourceLabel = originalName,
@@ -300,7 +357,7 @@ object AdbPackageInstaller {
                     displayTitle = originalName,
                     formatLabel = "Single APK (zero-copy)",
                     variantSummary = null,
-                    appLabel = apkMeta?.appLabel,
+                    appLabel = resolvedLabel,
                     packageName = apkMeta?.packageName,
                     versionName = apkMeta?.versionName,
                     versionCode = apkMeta?.versionCode,
@@ -417,6 +474,8 @@ object AdbPackageInstaller {
                             }
                         }
 
+                        val resolvedAppLabel = resolveInstalledAppLabel(appContext, resolvedPkg)
+
                         val ext = originalName.substringAfterLast('.', "").uppercase(Locale.ROOT)
                         val fmtPrefix = if (ext == "APKS" || ext == "ZIP") "$ext Bundle" else "APK Set"
                         val formatLabel = if (workDir == null) {
@@ -431,7 +490,7 @@ object AdbPackageInstaller {
                             displayTitle = originalName,
                             formatLabel = formatLabel,
                             variantSummary = tocSelection.variantSummary,
-                            appLabel = null,
+                            appLabel = resolvedAppLabel,
                             packageName = resolvedPkg,
                             versionName = resolvedVerName,
                             versionCode = resolvedVerCode,
@@ -567,6 +626,8 @@ object AdbPackageInstaller {
                     ?: readManifestFromZipArchive(openArchive)?.let {
                         ArchiveMetadata(null, it.packageName, it.versionName, it.versionCode)
                     }
+                val resolvedLabel = apkMeta?.appLabel
+                    ?: resolveInstalledAppLabel(appContext, apkMeta?.packageName)
                 val size = stagedFileForSingleApk?.length()?.takeIf { it > 0L } ?: queryFileSize(appContext, uri)
                 openArchive.close()
                 archive = null
@@ -585,7 +646,7 @@ object AdbPackageInstaller {
                     displayTitle = originalName,
                     formatLabel = "Single APK",
                     variantSummary = null,
-                    appLabel = apkMeta?.appLabel,
+                    appLabel = resolvedLabel,
                     packageName = apkMeta?.packageName,
                     versionName = apkMeta?.versionName,
                     versionCode = apkMeta?.versionCode,
@@ -629,6 +690,9 @@ object AdbPackageInstaller {
                         }
                     }
                 }
+            }
+            if (resolvedAppLabel == null) {
+                resolvedAppLabel = resolveInstalledAppLabel(appContext, resolvedPkg)
             }
 
             val ext = originalName.substringAfterLast('.', "").uppercase(Locale.ROOT)
@@ -721,6 +785,7 @@ object AdbPackageInstaller {
             val first = sorted.first()
             val meta = first.localFile?.let { readPackageArchiveMetadata(context, it) }
                 ?: first.sourceUri?.let { readSingleApkMetadataZeroCopy(context, it, first.localFile) }
+            val resolvedLabel = meta?.appLabel ?: resolveInstalledAppLabel(context, meta?.packageName)
 
             return PreparedPackageBundle(
                 workDir = workDir,
@@ -728,7 +793,7 @@ object AdbPackageInstaller {
                 displayTitle = "${sorted.size} selected APK files",
                 formatLabel = "Multi-APK Selection",
                 variantSummary = null,
-                appLabel = meta?.appLabel,
+                appLabel = resolvedLabel,
                 packageName = meta?.packageName,
                 versionName = meta?.versionName,
                 versionCode = meta?.versionCode,
@@ -743,10 +808,6 @@ object AdbPackageInstaller {
         }
     }
 
-    /**
-     * Keeps ONE persistent non-PTY `exec:sh` ADB stream open for the entire install
-     * (install-create + any number of install-write splits + OBBs + install-commit).
-     */
     private class PersistentAdbShell(
         private val stream: AdbStream
     ) : Closeable {
@@ -877,7 +938,7 @@ object AdbPackageInstaller {
                             if (t == doneToken) {
                                 doneSeenEarly = true
                                 break
-                            } else if (t.isNotEmpty() && !t.contains("\"__ADB_")) {
+                            } else if (t.isNotEmpty() && !t.contains("__ADB_D_") && !t.contains("__ADB_R_")) {
                                 collected.add(t)
                             }
                         }
@@ -915,7 +976,7 @@ object AdbPackageInstaller {
                             ?: throw IOException("ADB shell closed waiting for result of: $command")
                         val trimmed = line.trim()
                         if (trimmed == doneToken) break
-                        if (trimmed.isNotEmpty() && !trimmed.contains("\"__ADB_")) {
+                        if (trimmed.isNotEmpty() && !trimmed.contains("__ADB_D_") && !trimmed.contains("__ADB_R_")) {
                             collected.add(trimmed)
                         }
                     }
@@ -973,7 +1034,7 @@ object AdbPackageInstaller {
         suspend fun openPersistentShell(): PersistentAdbShell {
             val adbStream = withTimeoutOrNull(STEP_TIMEOUT_MS) {
                 manager.openStream("exec:sh -s")
-            } ?: throw IOException("Timed out opening exec:sh on ${endpoint.describe()}.")
+            } ?: throw IOException("Timed out opening exec:sh -s on ${endpoint.describe()}.")
             return PersistentAdbShell(adbStream)
         }
 
@@ -1088,7 +1149,6 @@ object AdbPackageInstaller {
                 }
             }
 
-            // 4. Commit install session (detach when updating our own package so SIGHUP/SIGPIPE can't abort it)
             val isSelfUpdate = !bundle.packageName.isNullOrBlank() &&
                 bundle.packageName.equals(appContext.packageName, ignoreCase = true)
 
@@ -1109,7 +1169,6 @@ object AdbPackageInstaller {
                 onLog(detachOut.ifEmpty { "(no output)" })
 
                 if (detachOut.contains("DETACHED", ignoreCase = true)) {
-                    // Prevent catch/finally from abandoning the detached session
                     sessionId = null
                     onProgress(100, "Finalizing self-update...")
                     return@withContext InstallResult(
@@ -1297,16 +1356,28 @@ object AdbPackageInstaller {
         resolvedFile?.let { f ->
             readPackageArchiveMetadata(context, f)?.let { return it }
         }
+
         val pfd = runCatching { context.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
-            ?: return null
+        if (pfd != null) {
+            val fromChannel = runCatching {
+                ChannelZipSource(pfd, "apk-inspect").use { zip ->
+                    readManifestFromZipArchive(zip)?.let {
+                        ArchiveMetadata(null, it.packageName, it.versionName, it.versionCode)
+                    }
+                }
+            }.onFailure {
+                runCatching { pfd.close() }
+            }.getOrNull()
+            if (fromChannel != null) return fromChannel
+        }
+
+        // Streaming fallback for non-seekable content:// URIs
         return runCatching {
-            ChannelZipSource(pfd, "apk-inspect").use { zip ->
-                readManifestFromZipArchive(zip)?.let {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                readManifestFromApkStream(stream)?.let {
                     ArchiveMetadata(null, it.packageName, it.versionName, it.versionCode)
                 }
             }
-        }.onFailure {
-            runCatching { pfd.close() }
         }.getOrNull()
     }
 
@@ -1397,6 +1468,33 @@ object AdbPackageInstaller {
         }
     }
 
+    private suspend fun sendTcpipSafely(
+        context: Context,
+        manager: AbsAdbConnectionManager,
+        port: Int
+    ) = coroutineScope {
+        var streamRef: AdbStream? = null
+        val job = async(Dispatchers.IO) {
+            runCatching {
+                val stream = manager.openStream("tcpip:$port")
+                streamRef = stream
+                stream.use { s -> AdbConnectionManager.readStreamText(s) }
+            }
+        }
+        val deadline = SystemClock.elapsedRealtime() + 3_500L
+        while (job.isActive && SystemClock.elapsedRealtime() < deadline) {
+            delay(250L)
+            if (AdbConnectionManager.isTcpipPortOpen(context, port, timeoutMs = 200)) {
+                break
+            }
+        }
+        if (job.isActive) {
+            runCatching { streamRef?.close() }
+            runCatching { manager.disconnect() }
+            job.cancel()
+        }
+    }
+
     private suspend fun ensureAdbReadyForInstall(
         context: Context,
         manager: AbsAdbConnectionManager,
@@ -1428,11 +1526,7 @@ object AdbPackageInstaller {
         onLog("Connecting to Wireless Debugging via mDNS...")
         if (connectToEndpoint(context, manager, AdbEndpoint.AutoMdns)) {
             onLog("Connected via Wireless Debugging. Opening TCP port 5555...")
-            runCatching {
-                manager.openStream("tcpip:${AdbConnectionManager.DEFAULT_TCPIP_PORT}").use { stream ->
-                    AdbConnectionManager.readStreamText(stream)
-                }
-            }
+            sendTcpipSafely(context, manager, AdbConnectionManager.DEFAULT_TCPIP_PORT)
             runCatching { manager.disconnect() }
 
             if (AdbConnectionManager.waitForTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT, 8_000L)) {
@@ -1500,7 +1594,6 @@ object AdbPackageInstaller {
     ): List<StagedApkItem> {
         if (allApks.size <= 1) return allApks
 
-        // Backup deduplication if a multi-variant bundletool archive lacks toc.pb
         val masterVariantRegex = Regex("""^base-master(?:_(\d+))?\.apk$""", RegexOption.IGNORE_CASE)
         val masterVariants = allApks.mapNotNull { item ->
             masterVariantRegex.matchEntire(item.sourceLabel)?.let { m ->

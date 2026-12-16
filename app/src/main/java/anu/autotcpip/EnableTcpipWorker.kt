@@ -1,17 +1,24 @@
 package anu.autotcpip
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import io.github.muntashirakon.adb.AbsAdbConnectionManager
+import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -24,14 +31,62 @@ class EnableTcpipWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
-    private fun updateProgress(stepText: String) {
+    private fun updateProgress(
+        stepText: String,
+        title: String = "Auto TCP/IP 5555 running",
+        alwaysShow: Boolean = false
+    ) {
         val isAutoBackground = inputData.getBoolean(KEY_IS_BACKGROUND_AUTO, false)
-        if (isAutoBackground || !MainActivity.isUiOpen) {
+        if (alwaysShow || isAutoBackground || !MainActivity.isUiOpen) {
             AdbConnectionManager.showProgressNotification(
                 context = applicationContext,
-                title = "Auto TCP/IP 5555 running",
+                title = title,
                 text = stepText
             )
+        }
+    }
+
+    private fun isScreenOffOrLocked(): Boolean {
+        val pm = applicationContext.getSystemService(PowerManager::class.java)
+        val km = applicationContext.getSystemService(KeyguardManager::class.java)
+        val screenOff = pm != null && !pm.isInteractive
+        val locked = km != null && km.isKeyguardLocked
+        return screenOff || locked
+    }
+
+    /**
+     * Sends `tcpip:<port>` to adbd without hanging when adbd restarts and drops the TLS socket
+     * before sending a clean CLSE packet. Returns early as soon as adbd replies, port 5555 opens,
+     * or 3.5 seconds elapse.
+     */
+    private suspend fun sendTcpipCommandSafely(
+        manager: AbsAdbConnectionManager,
+        port: Int
+    ): String = coroutineScope {
+        var streamRef: AdbStream? = null
+        val sendJob = async(Dispatchers.IO) {
+            runCatching {
+                val stream = manager.openStream("tcpip:$port")
+                streamRef = stream
+                stream.use { s -> AdbConnectionManager.readStreamText(s) }
+            }.getOrDefault("")
+        }
+
+        val deadline = SystemClock.elapsedRealtime() + 3_500L
+        while (sendJob.isActive && SystemClock.elapsedRealtime() < deadline) {
+            delay(250L)
+            if (AdbConnectionManager.isTcpipPortOpen(applicationContext, port, timeoutMs = 200)) {
+                break
+            }
+        }
+
+        if (sendJob.isActive) {
+            runCatching { streamRef?.close() }
+            runCatching { manager.disconnect() }
+            sendJob.cancel()
+            ""
+        } else {
+            runCatching { sendJob.await() }.getOrDefault("")
         }
     }
 
@@ -39,6 +94,7 @@ class EnableTcpipWorker(
         var hasPerm = AdbConnectionManager.hasWriteSecureSettings(applicationContext)
         var enabledAccessibilityInThisRun = false
         var disabledA11yAfterSuccess = false
+        var keepProgressNotificationOnExit = false
         val manager = AdbConnectionManager.getInstance(applicationContext)
 
         return try {
@@ -98,9 +154,22 @@ class EnableTcpipWorker(
                 return Result.success(workDataOf(KEY_RESULT_MESSAGE to msg))
             }
 
-            updateProgress("Waiting for Wi-Fi connection...")
+            // Always show a visible notification with Stop button while waiting for Wi-Fi
+            if (!AdbConnectionManager.isWifiConnected(applicationContext)) {
+                updateProgress(
+                    stepText = "Waiting for Wi-Fi connection to enable TCP port 5555...",
+                    title = "Auto TCP/IP 5555 waiting",
+                    alwaysShow = true
+                )
+            }
             if (!waitForWifi(timeoutMs = 60_000L)) {
                 Log.w(TAG, "Wi-Fi not connected within timeout; retrying.")
+                keepProgressNotificationOnExit = true
+                updateProgress(
+                    stepText = "Still waiting for Wi-Fi connection (retrying)...",
+                    title = "Auto TCP/IP 5555 waiting",
+                    alwaysShow = true
+                )
                 return Result.retry()
             }
 
@@ -150,7 +219,17 @@ class EnableTcpipWorker(
             coroutineContext.ensureActive()
 
             if (!connected) {
-                Log.e(TAG, "Failed to discover or connect to local ADB daemon.")
+                if (isScreenOffOrLocked()) {
+                    Log.w(TAG, "Wireless ADB connect failed while screen is off/locked; retrying.")
+                    keepProgressNotificationOnExit = true
+                    updateProgress(
+                        stepText = "Waiting for screen unlock to allow Wireless Debugging prompt...",
+                        title = "Auto TCP/IP 5555 waiting",
+                        alwaysShow = true
+                    )
+                } else {
+                    Log.e(TAG, "Failed to discover or connect to local ADB daemon.")
+                }
                 return Result.retry()
             }
 
@@ -162,11 +241,8 @@ class EnableTcpipWorker(
             }
 
             updateProgress("Switching adbd to TCP port 5555...")
-            var adbdResponse = ""
-            manager.openStream("tcpip:${AdbConnectionManager.DEFAULT_TCPIP_PORT}").use { stream ->
-                adbdResponse = runCatching { AdbConnectionManager.readStreamText(stream) }.getOrDefault("")
-                Log.i(TAG, "adbd response: $adbdResponse")
-            }
+            val adbdResponse = sendTcpipCommandSafely(manager, AdbConnectionManager.DEFAULT_TCPIP_PORT)
+            Log.i(TAG, "adbd tcpip response: ${adbdResponse.ifEmpty { "(restarted)" }}")
 
             runCatching { manager.disconnect() }
 
@@ -210,6 +286,7 @@ class EnableTcpipWorker(
 
             Result.success(workDataOf(KEY_RESULT_MESSAGE to resultMsg))
         } catch (e: CancellationException) {
+            keepProgressNotificationOnExit = false
             Log.i(TAG, "EnableTcpipWorker cancelled.")
             throw e
         } catch (e: Exception) {
@@ -217,8 +294,10 @@ class EnableTcpipWorker(
             Result.retry()
         } finally {
             runCatching { manager.disconnect() }
-            AdbConnectionManager.cancelProgressNotification(applicationContext)
-            if (enabledAccessibilityInThisRun && !disabledA11yAfterSuccess) {
+            if (!keepProgressNotificationOnExit) {
+                AdbConnectionManager.cancelProgressNotification(applicationContext)
+            }
+            if (enabledAccessibilityInThisRun && !disabledA11yAfterSuccess && !keepProgressNotificationOnExit) {
                 disableAccessibilityHelperIfEnabled()
             }
         }

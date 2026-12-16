@@ -47,6 +47,8 @@ class PackageInstallerActivity : AppCompatActivity() {
 
     private val logLines = ArrayList<String>()
     private var uiInitialized: Boolean = false
+    private var callingPkgName: String? = null
+    private var callingAppLabel: String? = null
     private var preparedBundle: PreparedPackageBundle? = null
     private var pendingSkipUiUris: List<Uri>? = null
     private var installedPackageName: String? = null
@@ -72,6 +74,9 @@ class PackageInstallerActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        callingPkgName = resolveCallingPackageName()
+        callingAppLabel = AdbPackageInstaller.resolveInstalledAppLabel(this, callingPkgName)
+
         val uris = extractUrisFromIntent(intent)
         val skipUiEnabled = AdbConnectionManager.isInstallerSkipUi(this)
         val skipAllPackages = AdbConnectionManager.isInstallerSkipUiAllPackages(this)
@@ -87,12 +92,24 @@ class PackageInstallerActivity : AppCompatActivity() {
             return
         }
 
-        // Fast path 2: Skip UI for SELECTED packages -> zero-copy peek packageName first
+        // Fast path 2: Skip UI for SELECTED packages (matches EITHER calling app OR target APK package)
         if (uris.isNotEmpty() &&
             skipUiEnabled &&
             !skipAllPackages &&
             AdbConnectionManager.getInstallerSkipUiPackages(this).isNotEmpty()
         ) {
+            // 2a. Instant match if the calling app itself is selected
+            if (AdbConnectionManager.shouldSkipUiForPackage(this, callingPkgName)) {
+                if (AdbConnectionManager.hasLocalNetworkPermission(this)) {
+                    launchHeadlessInstallAndFinish(uris)
+                    return
+                }
+                initInstallerUi()
+                requestLocalNetworkForHeadless(uris)
+                return
+            }
+
+            // 2b. Otherwise peek target APK's package name (zero-copy with ZipInputStream fallback)
             uiScope.launch {
                 val peekedPkg = runCatching {
                     AdbPackageInstaller.peekPackageName(applicationContext, uris)
@@ -111,6 +128,10 @@ class PackageInstallerActivity : AppCompatActivity() {
                 }
 
                 initInstallerUi()
+                appendLog(
+                    "Skip UI not matched (calling=${callingPkgName ?: "unknown"}, " +
+                        "target=${peekedPkg ?: "unknown"})."
+                )
                 AdbPackageInstaller.cleanupStaleTempDirs(this@PackageInstallerActivity)
                 inspectUris(uris)
             }
@@ -128,6 +149,24 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
 
         inspectUris(uris)
+    }
+
+    private fun resolveCallingPackageName(): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            launchedFromPackage?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        callingPackage?.takeIf { it.isNotBlank() }?.let { return it }
+        val ref = referrer
+        if (ref != null && ref.scheme.equals("android-app", ignoreCase = true)) {
+            ref.host?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return null
+    }
+
+    private fun formatCallingPackageDisplay(): String? {
+        val pkg = callingPkgName ?: return null
+        val label = callingAppLabel?.takeIf { it.isNotBlank() && !it.equals(pkg, ignoreCase = true) }
+        return if (label != null) "$label ($pkg)" else pkg
     }
 
     private fun initInstallerUi() {
@@ -165,6 +204,10 @@ class PackageInstallerActivity : AppCompatActivity() {
         btnCopyInstallLog.setOnClickListener { copyLogsToClipboard() }
 
         uiInitialized = true
+
+        formatCallingPackageDisplay()?.let {
+            appendLog("Calling package: $it")
+        }
     }
 
     private fun requestLocalNetworkForHeadless(uris: List<Uri>) {
@@ -174,7 +217,11 @@ class PackageInstallerActivity : AppCompatActivity() {
     }
 
     private fun launchHeadlessInstallAndFinish(uris: List<Uri>) {
-        val serviceIntent = PackageInstallService.createInstallIntent(this, ArrayList(uris))
+        val serviceIntent = PackageInstallService.createInstallIntent(
+            context = this,
+            uris = ArrayList(uris),
+            callingPackageName = callingPkgName
+        )
         startForegroundService(serviceIntent)
         if (!AdbConnectionManager.hasNotificationPermission(this)) {
             Toast.makeText(
@@ -304,6 +351,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         tvInstallerSummary.text = buildString {
             appendLine("File: ${bundle.displayTitle}")
             appendLine("Format: ${bundle.formatLabel}")
+            formatCallingPackageDisplay()?.let { appendLine("Calling package: $it") }
             bundle.variantSummary?.let { appendLine("Variant: $it") }
             bundle.appLabel?.let { appendLine("App: $it") }
             bundle.packageName?.let { appendLine("Package: $it") }

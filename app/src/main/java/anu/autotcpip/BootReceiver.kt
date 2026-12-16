@@ -17,6 +17,16 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         if (!AdbConnectionManager.isStartOnBootEnabled(context)) return
 
+        val appContext = context.applicationContext
+
+        if (!AdbConnectionManager.isWifiConnected(appContext)) {
+            AdbConnectionManager.showProgressNotification(
+                context = appContext,
+                title = "Auto TCP/IP 5555 waiting",
+                text = "Waiting for Wi-Fi connection to enable TCP port 5555..."
+            )
+        }
+
         val wifiNetworkRequest = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .build()
@@ -31,7 +41,7 @@ class BootReceiver : BroadcastReceiver() {
             .setConstraints(constraints)
             .build()
 
-        WorkManager.getInstance(context).enqueueUniqueWork(
+        WorkManager.getInstance(appContext).enqueueUniqueWork(
             EnableTcpipWorker.UNIQUE_BOOT_WORK,
             ExistingWorkPolicy.REPLACE,
             request

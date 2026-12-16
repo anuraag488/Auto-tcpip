@@ -1,116 +1,61 @@
 # Auto TCP/IP 5555 (`anu.autotcpip`)
 
-An Android utility powered by [libadb-android](https://github.com/MuntashirAkon/libadb-android) (`3.1.1`) that automatically enables ADB over TCP/IP on port `5555` after a device reboot once Wi-Fi connects—without needing a PC.
-
----
+An Android utility that automatically enables ADB over TCP/IP (port `5555`) on boot using `libadb-android`, includes an Accessibility helper for Wireless Debugging pairing and trusted Wi-Fi prompts, and provides an optional zero-copy local-ADB package installer.
 
 ## Features
 
-* **Event-Driven Boot Automation:** Uses `BootReceiver` + WorkManager (`setRequiredNetworkRequest` with `TRANSPORT_WIFI`) so the background worker stays dormant on mobile data and wakes strictly when Wi-Fi connects after the first unlock.
-* **Smart Port `5555` Detection:** Probes `127.0.0.1`, `::1`, and the active Wi-Fi IPv4 address before toggling Wireless Debugging. If port `5555` is already open, it skips restarting `adbd` so existing ADB sessions aren't dropped. After switching to `tcpip:5555`, it polls to verify the port is actually open.
-* **One-Time Wireless Pairing (Two Modes):**
-  * **In-App Split-Screen Pairing:** Automatically discovers the local pairing port via mDNS (`_adb-tls-pairing._tcp`) while visible in split-screen.
-  * **Notification Pairing:** Uses a foreground service with `RemoteInput` so you can enter the 6-digit pairing code directly from the notification shade without leaving the Wireless Debugging dialog.
-  * Once paired, mDNS discovery stops automatically and the pairing section collapses (with a **Re-pair Wireless Debugging** toggle if needed later).
-* **Automatic Post-Pairing Setup:** Generates and persists an RSA key pair and self-signed X.509 certificate in internal storage, then automatically connects via local ADB to:
-  * Self-grant `WRITE_SECURE_SETTINGS` and `POST_NOTIFICATIONS` (Android 13+).
-  * Set `adb_allowed_connection_time` to `0` (disabling the 7-day ADB authorization timeout).
-* **Accessibility Auto-Allow Helper (`WirelessAdbAccessibilityService`):**
-  * Automatically checks **"Always allow on this network"** and taps **Allow** on Android's Wireless Debugging network prompt.
-  * Guarded by a **Trusted Wi-Fi list** (SSIDs or BSSIDs, with a one-tap **Add Current Wi-Fi to Trusted List** button) or an optional **Allow on ANY Wi-Fi network** toggle.
-  * Automatically enabled right before turning on Wireless Debugging and automatically disabled again once `tcpip 5555` succeeds.
-* **Automation Preferences & Status UI:**
-  * Toggle **Start tcpip 5555 on boot** (ON by default).
-  * Toggle **Start tcpip 5555 when opening UI** (OFF by default).
-  * Toggle **Notify when tcpip 5555 is done (when UI isn't open)** (ON by default).
-  * Live status display for `libadb-android` version, pairing state, `WRITE_SECURE_SETTINGS`, `adb_allowed_connection_time`, battery optimization status (with a one-tap **Disable Battery Optimization** button), accessibility helper state, and live `ADB TCP 5555` Open/Closed status.
-  * Manual **Test tcpip 5555 Now** button to verify the full worker flow without rebooting.
+- **Automatic ADB TCP/IP `5555`:** Starts on boot when Wi-Fi connects (with an ongoing notification and **Stop** action while waiting for Wi-Fi or switching `adbd`), checks if port `5555` is already open before restarting `adbd`, and ensures `adb_enabled=1`.
+- **Wireless Debugging Pairing:** Supports one-tap **Auto-Pair via Accessibility**, in-app **Split Screen** pairing (with mDNS port auto-detection), or **Notification** pairing.
+- **Trusted Wi-Fi Auto-Allow (Accessibility):** Automatically checks *"Always allow on this network"* and taps **Allow** on your trusted Wi-Fi networks (using localized `SystemUI`/`Settings` string resources with English fallbacks).
+- **Zero-Copy Local-ADB Package Installer (Optional):**
+  - Supports `.apk`, multi-variant `bundletool` `.apks` (`toc.pb` variant & split auto-selection), `.xapk` (with OBB expansion files), `.apkm`, `.aspk`, `.apkb`, `.zip` bundles, and multi-selected `.apk` files.
+  - Streams directly from local paths or `ParcelFileDescriptor` `FileChannel` over a single persistent `exec:sh` ADB session without copying archives to cache.
+  - Optional Play Store installer attribution (`-i com.android.vending`), downgrade (`-d`), test-only (`-t`), grant permissions (`-g`), low `targetSdk` bypass, **Copy Logs**, safe detached self-updates (`MY_PACKAGE_REPLACED` notification), and **Skip UI** headless installation (for all packages or selected target/calling apps).
 
----
+## Basic Setup Instructions
 
-## Requirements
+### 1. Enable Developer Options & Wireless Debugging
+1. Open Android **Settings → About phone** and tap **Build number** 7 times to unlock **Developer options**.
+2. Open **Settings → System → Developer options**.
+3. Enable **USB debugging** and connect to your Wi-Fi network.
 
-* **Android 11+** (`minSdk = 30`, `compileSdk = 36`, `targetSdk = 35`)
-* **Developer Options** enabled on the device
-* **Wi-Fi connection** for Wireless Debugging and `tcpip 5555`
+### 2. Pair the App (First-Time Setup)
+Open **Auto TCP/IP 5555** and choose one of the pairing methods:
 
----
+- **Option A — Auto-Pair via Accessibility (Fastest):**
+  1. Tap **Auto-Pair via Accessibility**.
+  2. When Android opens Accessibility settings, enable **Auto TCP/IP Wireless Debugging Helper**.
+     *(On Android 13+ sideloaded APKs, if the toggle is greyed out, open **App Info → ⋮ (top-right) → Allow restricted settings** first, then return to Accessibility settings.)*
+  3. Return to the app and tap **Auto-Pair via Accessibility** again. The app navigates to Wireless Debugging, opens the pairing dialog, pairs automatically, and grants itself `WRITE_SECURE_SETTINGS`, `POST_NOTIFICATIONS`, `ACCESS_LOCAL_NETWORK` (Android 17+), and `adb_allowed_connection_time = 0`.
 
-## First-Time Setup
+- **Option B — Split Screen Pairing (No Accessibility Required):**
+  1. Open **Auto TCP/IP 5555** and Android **Developer options → Wireless debugging** in Split Screen.
+  2. Tap **Pair device with pairing code** in Wireless Debugging.
+  3. Confirm the auto-detected mDNS port, enter the 6-digit pairing code in **Auto TCP/IP 5555**, and tap **Pair Now (Split Screen)**.
 
-1. **Install the APK** built by GitHub Actions (or locally via Gradle).
-2. **Pair Wireless Debugging (One-Time):**
-   * **Split-screen method:** Open **Auto TCP/IP 5555** and **Settings → Developer options → Wireless debugging** in split-screen, tap **Pair device with pairing code**, confirm the auto-filled port, enter the 6-digit code, and tap **Pair Now**.
-   * **Notification method:** Tap **Pair via Notification (Optional)**, open **Wireless debugging → Pair device with pairing code**, and submit the 6-digit code in the notification's inline reply field.
-3. **Verify Permissions:** Return to the app and confirm:
-   * `WRITE_SECURE_SETTINGS: Granted`
-   * `adb_allowed_connection_time: 0 (Disabled)`
-4. **Configure Trusted Wi-Fi (Optional):** Tap **Add Current Wi-Fi to Trusted List** (or type SSIDs/BSSIDs manually and tap **Save Wi-Fi Rules**) so the Accessibility helper can auto-accept the network prompt when needed.
-5. **Disable Battery Optimization (Recommended):** Tap **Disable Battery Optimization** and set the app to **Unrestricted**. On Xiaomi, OnePlus, Oppo, Realme, or Vivo devices, also enable **Auto-start** in App Info.
-6. **Test:** Turn **Wireless debugging** OFF, tap **Test tcpip 5555 Now**, and confirm `ADB TCP 5555: Open`. From another device on the same Wi-Fi network, connect via:
-   ```bash
-   adb connect <phone-wifi-ip>:5555
-   ```
+- **Option C — Notification Pairing:**
+  1. Tap **Pair via Notification (Optional)** and allow notifications.
+  2. In **Wireless debugging → Pair device with pairing code**, reply with the 6-digit code in the pairing notification.
 
----
+### 3. Verify Permissions & Battery Settings
+After pairing succeeds, verify the top status block in **Auto TCP/IP 5555**:
+- `Pairing status`: **Paired**
+- `WRITE_SECURE_SETTINGS`: **Granted**
+- `ACCESS_LOCAL_NETWORK`: **Granted** *(Android 17 / API 37+)*
+- `adb_allowed_connection_time`: **0 (Disabled)**
+- Tap **Disable Battery Optimization** so Android does not kill boot/background work.
 
-## GitHub Actions Workflows
+### 4. Configure Trusted Wi-Fi Rules (Recommended)
+1. Under **Auto-Allow Network Prompt (Accessibility)**, tap **Add Current Wi-Fi to Trusted List** (or type SSIDs/BSSIDs one per line) and tap **Save Wi-Fi Rules**.
+2. Tap **Test tcpip 5555 Now** once while the screen is unlocked on your trusted Wi-Fi network so Android remembers **"Always allow on this network"**. After a network is remembered once, future boots on that Wi-Fi enable Wireless Debugging silently even while the screen is off.
 
-This repository includes two CI workflows using Node.js 24–native actions and Gradle `8.13`:
+### 5. Optional: Enable the Package Installer
+1. Check **Use as system package installer** to register **Auto TCP/IP 5555 - Installer** in Android's "Open with" and Share menus (or use the in-app **Install Package File** button without registering it system-wide).
+2. Optional: Check **Skip installer UI and install immediately (via notification)** and choose either **All packages** or **Selected packages only (target or calling app)** to install matching packages silently in the background with progress and completion notifications.
 
-1. **Build Debug APK (`.github/workflows/build.yml`):** Runs automatically on pushes to `main`/`master`, pull requests, and manual `workflow_dispatch`. Uploads `auto-tcpip-debug-apk` as a workflow artifact.
-2. **Build Release APK (`.github/workflows/release.yml`):** Runs strictly on demand via **Actions → Build Release APK → Run workflow**. Signs the release APK with the same project debug keystore, uploads it as an artifact, and optionally publishes a GitHub Release with auto-generated notes.
-   * Optional inputs: `tag_name`, `version_name`, `version_code`, and `create_github_release` (default `true`).
+## Building with GitHub Actions
 
-### Required Repository Secrets
-
-Add the following in **GitHub Settings → Secrets and variables → Actions**:
-
-* `DEBUG_KEYSTORE_BASE64` *(required)*: Base64-encoded `debug.keystore` file.
-  ```bash
-  # Generate a debug keystore (if you don't have one)
-  keytool -genkeypair -v \
-    -keystore debug.keystore \
-    -storepass android \
-    -alias androiddebugkey \
-    -keypass android \
-    -keyalg RSA \
-    -keysize 2048 \
-    -validity 10000 \
-    -dname "CN=Android Debug,O=Android,C=US"
-
-  # Base64-encode without line breaks
-  base64 debug.keystore | tr -d '\n'
-  ```
-* `DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD` *(optional)*: Only needed if your keystore does not use Android's default debug credentials (`android` / `androiddebugkey` / `android`).
-
----
-
-## Project Structure
-
-```text
-auto-tcpip-android/
-├── .github/workflows/
-│   ├── build.yml                              # Automatic Debug APK build
-│   └── release.yml                            # On-demand Release APK & GitHub Release
-├── app/
-│   ├── build.gradle.kts                       # anu.autotcpip, compileSdk 36, libadb 3.1.1
-│   └── src/main/
-│       ├── AndroidManifest.xml
-│       ├── java/anu/autotcpip/
-│       │   ├── AdbConnectionManager.kt        # Persistent keys, prefs, port 5555 & Wi-Fi helpers
-│       │   ├── AdbPairingService.kt           # Notification RemoteInput + mDNS pairing service
-│       │   ├── BootReceiver.kt                # BOOT_COMPLETED -> Wi-Fi-constrained WorkManager
-│       │   ├── EnableTcpipWorker.kt           # Enables Wireless ADB, runs tcpip:5555, verifies port
-│       │   ├── MainActivity.kt                # Status dashboard, split-screen pairing & preferences
-│       │   └── WirelessAdbAccessibilityService.kt # Auto-allows trusted Wi-Fi debugging prompts
-│       └── res/
-│           ├── drawable/                      # Adaptive ADB vector icon + notification icon
-│           ├── layout/activity_main.xml
-│           ├── mipmap-anydpi-v26/             # Adaptive launcher icon descriptors
-│           ├── values/                        # strings.xml, themes.xml (NoActionBar)
-│           └── xml/accessibility_service_config.xml
-├── build.gradle.kts                           # AGP 8.13.2, Kotlin 2.3.10
-├── gradle.properties
-└── settings.gradle.kts
-```
+- **Debug APK (`.github/workflows/build.yml`):** Runs automatically on pushes/PRs to `main`/`master` and on demand.
+- **Release APK (`.github/workflows/release.yml`):** Runs on demand via **Actions → Build Release APK → Run workflow**, signed with the same debug keystore so you can upgrade seamlessly in place.
+- Required repository secret: `DEBUG_KEYSTORE_BASE64` (base64-encoded `.keystore` file). Optional secrets: `DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`.
+- Targets **API 37** (`compileSdk = 37`, `targetSdk = 37`, `minSdk = 30`), **AGP 9.5.3**, and **Gradle 9.9.4**.
