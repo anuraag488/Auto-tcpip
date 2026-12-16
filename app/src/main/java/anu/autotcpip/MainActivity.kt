@@ -22,21 +22,23 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.RadioButton
 import android.widget.RadioGroup
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.NestedScrollView
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import io.github.muntashirakon.adb.android.AdbMdns
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -67,7 +69,9 @@ class MainActivity : AppCompatActivity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: FrameLayout
-    private lateinit var rootScrollView: ScrollView
+    private lateinit var rootScrollView: NestedScrollView
+    private lateinit var btnRefreshStatus: Button
+    private lateinit var tvTcpipBadge: TextView
     private lateinit var tvStatus: TextView
     private lateinit var btnToggleRepair: Button
     private lateinit var llPairingSection: LinearLayout
@@ -78,12 +82,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnPairInApp: Button
     private lateinit var btnOpenDevOptions: Button
     private lateinit var btnPairNotification: Button
-    private lateinit var cbStartOnBoot: CheckBox
-    private lateinit var cbStartOnUiOpen: CheckBox
-    private lateinit var cbNotifyWhenDone: CheckBox
+    private lateinit var cbStartOnBoot: MaterialSwitch
+    private lateinit var cbStartOnUiOpen: MaterialSwitch
+    private lateinit var cbNotifyWhenDone: MaterialSwitch
     private lateinit var btnBatteryOptimization: Button
-    private lateinit var cbEnablePackageInstaller: CheckBox
-    private lateinit var cbInstallerSkipUi: CheckBox
+    private lateinit var cbEnablePackageInstaller: MaterialSwitch
+    private lateinit var cbInstallerSkipUi: MaterialSwitch
     private lateinit var llSkipUiScope: LinearLayout
     private lateinit var rgSkipUiMode: RadioGroup
     private lateinit var rbSkipUiAllPackages: RadioButton
@@ -91,15 +95,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var llSkipUiSelectedControls: LinearLayout
     private lateinit var tvSkipUiSelectedSummary: TextView
     private lateinit var btnSelectSkipUiPackages: Button
-    private lateinit var cbInstallerSessionFallback: CheckBox
-    private lateinit var cbInstallerUsePlayStore: CheckBox
-    private lateinit var cbInstallerAllowDowngrade: CheckBox
-    private lateinit var cbInstallerAllowTest: CheckBox
-    private lateinit var cbInstallerGrantPerms: CheckBox
-    private lateinit var cbInstallerBypassLowSdk: CheckBox
+    private lateinit var cbInstallerSessionFallback: MaterialSwitch
+    private lateinit var cbInstallerUsePlayStore: MaterialSwitch
+    private lateinit var cbInstallerAllowDowngrade: MaterialSwitch
+    private lateinit var cbInstallerAllowTest: MaterialSwitch
+    private lateinit var cbInstallerGrantPerms: MaterialSwitch
+    private lateinit var cbInstallerBypassLowSdk: MaterialSwitch
     private lateinit var btnInstallPackageFile: Button
-    private lateinit var cbAutoAllowDialog: CheckBox
-    private lateinit var cbAllowAnyWifi: CheckBox
+    private lateinit var cbAutoAllowDialog: MaterialSwitch
+    private lateinit var cbAllowAnyWifi: MaterialSwitch
     private lateinit var etTrustedWifi: EditText
     private lateinit var btnAddCurrentWifi: Button
     private lateinit var btnSaveTrustedWifi: Button
@@ -201,12 +205,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         rootContainer = findViewById(R.id.rootContainer)
         rootScrollView = findViewById(R.id.rootScrollView)
+        btnRefreshStatus = findViewById(R.id.btnRefreshStatus)
+        tvTcpipBadge = findViewById(R.id.tvTcpipBadge)
         tvStatus = findViewById(R.id.tvStatus)
         btnToggleRepair = findViewById(R.id.btnToggleRepair)
         llPairingSection = findViewById(R.id.llPairingSection)
@@ -255,6 +262,10 @@ class MainActivity : AppCompatActivity() {
         lastKnownPaired = AdbConnectionManager.isPaired(this)
         loadPreferencesAndControls()
 
+        btnRefreshStatus.setOnClickListener {
+            tvTestResult.text = "Status: Refreshed."
+            refreshStatus()
+        }
         btnToggleRepair.setOnClickListener {
             manualRepairMode = !manualRepairMode
             updatePairingSectionUi()
@@ -416,7 +427,7 @@ class MainActivity : AppCompatActivity() {
 
             val container = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dpPx(16), dpPx(10), dpPx(16), dpPx(4))
+                setPadding(dpPx(18), dpPx(12), dpPx(18), dpPx(4))
             }
 
             val etSearch = EditText(this@MainActivity).apply {
@@ -562,7 +573,7 @@ class MainActivity : AppCompatActivity() {
 
             refreshList()
 
-            AlertDialog.Builder(this@MainActivity)
+            MaterialAlertDialogBuilder(this@MainActivity)
                 .setTitle("Skip UI Packages")
                 .setView(container)
                 .setPositiveButton("Save") { _, _ ->
@@ -1062,7 +1073,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderStatusText(tcp5555Label: String) {
+    private fun updateTcpipBadge(openState: Boolean?) {
+        when (openState) {
+            true -> {
+                tvTcpipBadge.text = "PORT 5555 OPEN"
+                tvTcpipBadge.setBackgroundResource(R.drawable.bg_status_pill_ok)
+                tvTcpipBadge.setTextColor(ContextCompat.getColor(this, R.color.status_ok_fg))
+            }
+            false -> {
+                tvTcpipBadge.text = "PORT 5555 CLOSED"
+                tvTcpipBadge.setBackgroundResource(R.drawable.bg_status_pill_off)
+                tvTcpipBadge.setTextColor(ContextCompat.getColor(this, R.color.status_off_fg))
+            }
+            null -> {
+                tvTcpipBadge.text = "CHECKING..."
+                tvTcpipBadge.setBackgroundResource(R.drawable.bg_status_pill_neutral)
+                tvTcpipBadge.setTextColor(ContextCompat.getColor(this, R.color.status_neutral_fg))
+            }
+        }
+    }
+
+    private fun renderStatusText(tcp5555Label: String, tcp5555Open: Boolean?) {
+        updateTcpipBadge(tcp5555Open)
+
         val paired = AdbConnectionManager.isPaired(this)
         val hasWriteSecure = AdbConnectionManager.hasWriteSecureSettings(this)
         val hasLocalNet = AdbConnectionManager.hasLocalNetworkPermission(this)
@@ -1103,48 +1136,50 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnBatteryOptimization.text = if (batteryUnrestricted) {
-            "Battery Optimization Settings (Unrestricted)"
+            "Battery Optimization (Unrestricted)"
         } else {
             "Disable Battery Optimization"
         }
 
         btnToggleAccessibility.text = if (a11yEnabled) {
-            "Disable Accessibility"
+            "Disable Accessibility Helper"
         } else {
-            "Enable Accessibility"
+            "Enable Accessibility Helper"
         }
 
         tvAccessibilityLastAction.text =
             "Last accessibility action: ${AdbConnectionManager.getLastAccessibilityAction(this)}"
 
+        val wifiIp = AdbConnectionManager.getLocalWifiIpv4(this)
+
         tvStatus.text = buildString {
-            appendLine("Package: $packageName")
-            appendLine("libadb-android: ${BuildConfig.LIBADB_VERSION}")
-            appendLine("Pairing status: ${if (paired) "Paired" else "Not paired"}")
+            if (!wifiIp.isNullOrBlank()) {
+                appendLine("Endpoint: $wifiIp:${AdbConnectionManager.DEFAULT_TCPIP_PORT} ($tcp5555Label)")
+            } else {
+                appendLine("ADB TCP 5555: $tcp5555Label")
+            }
+            appendLine("Pairing: ${if (paired) "Paired" else "Not paired"}  •  Keys: ${if (hasKeys) "Saved" else "None"}")
+            appendLine("Wireless ADB: ${if (wirelessAdbOn) "ON" else "OFF"}  •  USB Debug: ${if (adbEnabled) "ON" else "OFF"}")
             appendLine("WRITE_SECURE_SETTINGS: ${if (hasWriteSecure) "Granted" else "Not granted"}")
             if (Build.VERSION.SDK_INT >= AdbConnectionManager.API_ANDROID_17) {
                 appendLine("ACCESS_LOCAL_NETWORK: ${if (hasLocalNet) "Granted" else "Not granted"}")
             }
-            appendLine("adb_allowed_connection_time: $timeoutLabel")
-            appendLine("Saved ADB key pair: ${if (hasKeys) "Present" else "Not created yet"}")
-            appendLine("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}")
-            appendLine("USB debugging (adb_enabled): ${if (adbEnabled) "ON" else "OFF"}")
-            appendLine("Package installer: $installerLabel")
-            appendLine("Battery optimization: ${if (batteryUnrestricted) "Disabled (Unrestricted)" else "Optimized"}")
-            appendLine("Accessibility helper: $a11yLabel")
-            append("ADB TCP 5555: $tcp5555Label")
+            appendLine("ADB auth timeout: $timeoutLabel")
+            appendLine("Installer: $installerLabel")
+            appendLine("Battery: ${if (batteryUnrestricted) "Unrestricted" else "Optimized"}  •  Accessibility: $a11yLabel")
+            append("libadb-android ${BuildConfig.LIBADB_VERSION} ($packageName)")
         }
     }
 
     private fun refreshStatus() {
-        renderStatusText("Checking...")
+        renderStatusText("Checking...", null)
         statusJob?.cancel()
         statusJob = uiScope.launch {
             val open = AdbConnectionManager.isTcpipPortOpen(
                 context = this@MainActivity,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT
             )
-            renderStatusText(if (open) "Open" else "Closed")
+            renderStatusText(if (open) "Open" else "Closed", open)
         }
     }
 

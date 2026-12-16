@@ -10,9 +10,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.View
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.FrameLayout
-import android.widget.ProgressBar
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
@@ -21,6 +20,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.IntentCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.progressindicator.LinearProgressIndicator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,14 +34,18 @@ class PackageInstallerActivity : AppCompatActivity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: FrameLayout
+    private lateinit var tvPackageTitle: TextView
+    private lateinit var tvFormatBadge: TextView
     private lateinit var tvInstallerSummary: TextView
-    private lateinit var cbPkgUsePlayStore: CheckBox
-    private lateinit var cbPkgAllowDowngrade: CheckBox
-    private lateinit var cbPkgAllowTest: CheckBox
-    private lateinit var cbPkgGrantPerms: CheckBox
-    private lateinit var cbPkgBypassLowSdk: CheckBox
-    private lateinit var cbPkgInstallAllSplits: CheckBox
-    private lateinit var pbInstallProgress: ProgressBar
+    private lateinit var llProgressContainer: LinearLayout
+    private lateinit var tvProgressStep: TextView
+    private lateinit var pbInstallProgress: LinearProgressIndicator
+    private lateinit var cbPkgUsePlayStore: MaterialSwitch
+    private lateinit var cbPkgAllowDowngrade: MaterialSwitch
+    private lateinit var cbPkgAllowTest: MaterialSwitch
+    private lateinit var cbPkgGrantPerms: MaterialSwitch
+    private lateinit var cbPkgBypassLowSdk: MaterialSwitch
+    private lateinit var cbPkgInstallAllSplits: MaterialSwitch
     private lateinit var btnStartInstall: Button
     private lateinit var btnInstallNoAdb: Button
     private lateinit var btnOpenInstalledApp: Button
@@ -98,6 +104,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
@@ -173,7 +180,8 @@ class PackageInstallerActivity : AppCompatActivity() {
         AdbPackageInstaller.cleanupStaleTempDirs(this)
 
         if (uris.isEmpty()) {
-            tvInstallerSummary.text = "No package file received."
+            tvPackageTitle.text = "No package received"
+            tvInstallerSummary.text = "Intent did not include a readable package URI."
             appendLog("Error: Intent did not include a readable package URI.")
             return
         }
@@ -204,14 +212,18 @@ class PackageInstallerActivity : AppCompatActivity() {
         setContentView(R.layout.activity_package_installer)
 
         rootContainer = findViewById(R.id.installerRootContainer)
+        tvPackageTitle = findViewById(R.id.tvPackageTitle)
+        tvFormatBadge = findViewById(R.id.tvFormatBadge)
         tvInstallerSummary = findViewById(R.id.tvInstallerSummary)
+        llProgressContainer = findViewById(R.id.llProgressContainer)
+        tvProgressStep = findViewById(R.id.tvProgressStep)
+        pbInstallProgress = findViewById(R.id.pbInstallProgress)
         cbPkgUsePlayStore = findViewById(R.id.cbPkgUsePlayStore)
         cbPkgAllowDowngrade = findViewById(R.id.cbPkgAllowDowngrade)
         cbPkgAllowTest = findViewById(R.id.cbPkgAllowTest)
         cbPkgGrantPerms = findViewById(R.id.cbPkgGrantPerms)
         cbPkgBypassLowSdk = findViewById(R.id.cbPkgBypassLowSdk)
         cbPkgInstallAllSplits = findViewById(R.id.cbPkgInstallAllSplits)
-        pbInstallProgress = findViewById(R.id.pbInstallProgress)
         btnStartInstall = findViewById(R.id.btnStartInstall)
         btnInstallNoAdb = findViewById(R.id.btnInstallNoAdb)
         btnOpenInstalledApp = findViewById(R.id.btnOpenInstalledApp)
@@ -242,8 +254,34 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Safely updates Material 3 LinearProgressIndicator without triggering
+     * BaseProgressIndicator's visible-mode switch IllegalStateException.
+     */
+    private fun showIndeterminateProgress(stepText: String) {
+        llProgressContainer.visibility = View.VISIBLE
+        tvProgressStep.text = stepText
+        if (!pbInstallProgress.isIndeterminate) {
+            pbInstallProgress.visibility = View.GONE
+            pbInstallProgress.isIndeterminate = true
+        }
+        pbInstallProgress.visibility = View.VISIBLE
+    }
+
+    private fun showDeterminateProgress(percent: Int, stepText: String) {
+        llProgressContainer.visibility = View.VISIBLE
+        tvProgressStep.text = stepText
+        pbInstallProgress.visibility = View.VISIBLE
+        pbInstallProgress.setProgressCompat(percent.coerceIn(0, 100), true)
+    }
+
+    private fun hideProgress() {
+        llProgressContainer.visibility = View.GONE
+    }
+
     private fun requestLocalNetworkForHeadless(uris: List<Uri>) {
         pendingSkipUiUris = uris
+        tvPackageTitle.text = "Permission required"
         tvInstallerSummary.text = "Local Network permission is required on Android 17+ for background ADB install."
         requestLocalNetworkPerm.launch(AdbConnectionManager.PERMISSION_ACCESS_LOCAL_NETWORK)
     }
@@ -350,8 +388,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     private fun inspectUris(uris: List<Uri>) {
         btnStartInstall.isEnabled = false
         btnInstallNoAdb.isEnabled = false
-        pbInstallProgress.visibility = View.VISIBLE
-        pbInstallProgress.isIndeterminate = true
+        showIndeterminateProgress("Inspecting ${uris.size} file(s)...")
         appendLog("Inspecting ${uris.size} file(s)...")
 
         uiScope.launch {
@@ -362,7 +399,7 @@ class PackageInstallerActivity : AppCompatActivity() {
                     onLog = { line -> runOnUiThread { appendLog(line) } }
                 )
                 preparedBundle = bundle
-                pbInstallProgress.visibility = View.GONE
+                hideProgress()
                 cbPkgInstallAllSplits.visibility =
                     if (bundle.skippedSplitsCount > 0) View.VISIBLE else View.GONE
                 renderBundleSummary(bundle)
@@ -370,8 +407,9 @@ class PackageInstallerActivity : AppCompatActivity() {
                 btnInstallNoAdb.isEnabled = true
                 appendLog("Ready to install.")
             } catch (e: Exception) {
-                pbInstallProgress.visibility = View.GONE
-                tvInstallerSummary.text = "Unable to inspect package: ${e.message ?: "Unknown error"}"
+                hideProgress()
+                tvPackageTitle.text = "Unable to inspect package"
+                tvInstallerSummary.text = e.message ?: "Unknown error"
                 appendLog("Error: ${e.message ?: "Unknown error"}")
             }
         }
@@ -382,12 +420,17 @@ class PackageInstallerActivity : AppCompatActivity() {
         val activeApks = if (useAll) bundle.allApks else bundle.filteredApks
         val totalSize = activeApks.sumOf { it.sizeBytes } + bundle.obbFiles.sumOf { it.sizeBytes }
 
+        tvPackageTitle.text = bundle.appLabel
+            ?: bundle.packageName
+            ?: bundle.displayTitle
+
+        tvFormatBadge.text = bundle.formatLabel.uppercase()
+        tvFormatBadge.visibility = View.VISIBLE
+
         tvInstallerSummary.text = buildString {
             appendLine("File: ${bundle.displayTitle}")
-            appendLine("Format: ${bundle.formatLabel}")
             formatCallingPackageDisplay()?.let { appendLine("Calling package: $it") }
             bundle.variantSummary?.let { appendLine("Variant: $it") }
-            bundle.appLabel?.let { appendLine("App: $it") }
             bundle.packageName?.let { appendLine("Package: $it") }
             if (bundle.versionName != null || bundle.versionCode != null) {
                 val verText = buildString {
@@ -426,9 +469,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         btnInstallNoAdb.isEnabled = !busy
         if (busy) {
             btnOpenInstalledApp.visibility = View.GONE
-            pbInstallProgress.visibility = View.VISIBLE
-            pbInstallProgress.isIndeterminate = false
-            pbInstallProgress.progress = 2
+            showDeterminateProgress(2, activeLabel ?: "Installing...")
             if (activeLabel != null) btnStartInstall.text = activeLabel
         }
     }
@@ -452,7 +493,7 @@ class PackageInstallerActivity : AppCompatActivity() {
                 options = options,
                 onProgress = { pct, step ->
                     runOnUiThread {
-                        pbInstallProgress.progress = pct
+                        showDeterminateProgress(pct, step)
                         btnStartInstall.text = step
                     }
                 },
@@ -461,7 +502,6 @@ class PackageInstallerActivity : AppCompatActivity() {
                 }
             )
 
-            // Automatic fallback to Android PackageInstaller (no root/Shizuku) when ADB isn't available
             if (!adbResult.success &&
                 adbResult.adbUnavailable &&
                 AdbConnectionManager.isInstallerSessionFallbackEnabled(this@PackageInstallerActivity)
@@ -510,7 +550,7 @@ class PackageInstallerActivity : AppCompatActivity() {
                 options = options,
                 onProgress = { pct, step ->
                     runOnUiThread {
-                        pbInstallProgress.progress = pct
+                        showDeterminateProgress(pct, step)
                         btnStartInstall.text = step
                     }
                 },
@@ -533,9 +573,9 @@ class PackageInstallerActivity : AppCompatActivity() {
 
     private fun handleFinalInstallResult(result: InstallResult) {
         isInstalling = false
-        pbInstallProgress.progress = if (result.success) 100 else 0
 
         if (result.success && result.selfUpdateDetached) {
+            showIndeterminateProgress("Finalizing self-update...")
             btnStartInstall.text = "Updating app..."
             btnStartInstall.isEnabled = false
             btnInstallNoAdb.isEnabled = false
@@ -549,12 +589,22 @@ class PackageInstallerActivity : AppCompatActivity() {
             return
         }
 
+        if (result.success) {
+            showDeterminateProgress(100, "Installed successfully")
+        } else {
+            hideProgress()
+        }
+
         btnStartInstall.text = if (result.success) "Reinstall via Local ADB" else "Retry via Local ADB"
         btnStartInstall.isEnabled = true
         btnInstallNoAdb.isEnabled = true
 
         if (result.success) {
             installedPackageName = result.packageName
+            // Refresh app title with newly installed localized label if available
+            AdbPackageInstaller.resolveInstalledAppLabel(this, installedPackageName)?.let {
+                tvPackageTitle.text = it
+            }
             Toast.makeText(applicationContext, "Package installed successfully", Toast.LENGTH_SHORT).show()
             val canLaunch = installedPackageName?.let {
                 packageManager.getLaunchIntentForPackage(it) != null

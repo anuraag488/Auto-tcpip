@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="seed_primary">#1565C0</color>
+    <color name="seed_secondary">#00796B</color>
+    <color name="status_ok_bg">#1F2E7D32</color>
+    <color name="status_ok_fg">#2E7D32</color>
+    <color name="status_off_bg">#1FC62828</color>
+    <color name="status_off_fg">#C62828</color>
+    <color name="status_neutral_bg">#1F607D8B</color>
+    <color name="status_neutral_fg">#546E7A</color>
+</resources>
