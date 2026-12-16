@@ -239,7 +239,8 @@ object AdbPackageInstaller {
                 onLog("Opened $originalName without copying (${archive.modeDescription}).")
             }
 
-            val fileEntries = archive.entries.filter { !it.isDirectory }
+            val openArchive = requireNotNull(archive)
+            val fileEntries = openArchive.entries.filter { !it.isDirectory }
 
             // 1. Check for bundletool toc.pb first (handles multi-variant APK sets cleanly)
             val tocEntry = fileEntries.firstOrNull {
@@ -248,7 +249,7 @@ object AdbPackageInstaller {
             }
             if (tocEntry != null) {
                 val tocBytes = runCatching {
-                    archive.openEntry(tocEntry).use { readBoundedBytes(it, 8 * 1024 * 1024) }
+                    openArchive.openEntry(tocEntry).use { readBoundedBytes(it, 8 * 1024 * 1024) }
                 }.getOrNull()
                 val parsedToc = tocBytes?.let { BundleToolTocParser.parse(it) }
                 val tocSelection = parsedToc?.let { BundleToolTocParser.selectForDevice(appContext, it) }
@@ -266,7 +267,7 @@ object AdbPackageInstaller {
                                 ?: entriesByPathLower[norm.lowercase(Locale.ROOT)]
                                 ?: continue
                             val baseName = norm.substringAfterLast('/')
-                            val size = resolveEntrySize(archive, ze)
+                            val size = resolveEntrySize(openArchive, ze)
                             val shortSplit = if (sel.isMasterSplit && idx == 0) "base.apk" else "s${idx}.apk"
                             idx++
                             out.add(
@@ -299,7 +300,7 @@ object AdbPackageInstaller {
                         val masterEntry = filteredVariantItems.first().zipEntry
                         if (masterEntry != null) {
                             runCatching {
-                                archive.openEntry(masterEntry).use { apkStream ->
+                                openArchive.openEntry(masterEntry).use { apkStream ->
                                     readManifestFromApkStream(apkStream)?.let { parsed ->
                                         if (resolvedPkg == null) resolvedPkg = parsed.packageName
                                         resolvedVerName = parsed.versionName
@@ -319,7 +320,7 @@ object AdbPackageInstaller {
 
                         return@withContext PreparedPackageBundle(
                             workDir = workDir,
-                            zipArchive = archive,
+                            zipArchive = openArchive,
                             displayTitle = originalName,
                             formatLabel = formatLabel,
                             variantSummary = tocSelection.variantSummary,
@@ -353,7 +354,7 @@ object AdbPackageInstaller {
                     it.name.endsWith("/manifest.json", ignoreCase = true)
             }?.let { manifestEntry ->
                 runCatching {
-                    val txt = archive.openEntry(manifestEntry).bufferedReader().use { it.readText() }
+                    val txt = openArchive.openEntry(manifestEntry).bufferedReader().use { it.readText() }
                     val obj = JSONObject(txt)
                     jsonAppName = obj.optString("name").takeIf { it.isNotBlank() }
                     jsonPackageName = obj.optString("package_name").takeIf { it.isNotBlank() }
@@ -383,7 +384,7 @@ object AdbPackageInstaller {
                     it.name.endsWith("/info.json", ignoreCase = true)
             }?.let { infoEntry ->
                 runCatching {
-                    val txt = archive.openEntry(infoEntry).bufferedReader().use { it.readText() }
+                    val txt = openArchive.openEntry(infoEntry).bufferedReader().use { it.readText() }
                     val obj = JSONObject(txt)
                     if (jsonAppName == null) jsonAppName = obj.optString("app_name").takeIf { it.isNotBlank() }
                     if (jsonPackageName == null) jsonPackageName = obj.optString("pname").takeIf { it.isNotBlank() }
@@ -404,7 +405,7 @@ object AdbPackageInstaller {
                 if (name.endsWith(".apk", ignoreCase = true)) {
                     isBundleArchive = true
                     val baseName = name.substringAfterLast('/')
-                    val exactSize = resolveEntrySize(archive, entry)
+                    val exactSize = resolveEntrySize(openArchive, entry)
                     val lower = baseName.lowercase(Locale.ROOT)
                     val isBase = lower == "base.apk" ||
                         lower == "base-master.apk" ||
@@ -425,7 +426,7 @@ object AdbPackageInstaller {
                         )
                     )
                 } else if (name.endsWith(".obb", ignoreCase = true)) {
-                    val obbSize = resolveEntrySize(archive, entry)
+                    val obbSize = resolveEntrySize(openArchive, entry)
                     val fromManifest = manifestExpansions[name.trimStart('/').lowercase(Locale.ROOT)]
                     val fromPath = Regex("""Android/obb/([^/]+)/([^/]+\.obb)$""", RegexOption.IGNORE_CASE)
                         .find(name)
@@ -456,11 +457,11 @@ object AdbPackageInstaller {
                     error("Archive does not contain any .apk files or an AndroidManifest.xml.")
                 }
                 val apkMeta = stagedFileForSingleApk?.let { readPackageArchiveMetadata(appContext, it) }
-                    ?: readManifestFromZipArchive(archive)?.let {
+                    ?: readManifestFromZipArchive(openArchive)?.let {
                         ArchiveMetadata(null, it.packageName, it.versionName, it.versionCode)
                     }
                 val size = stagedFileForSingleApk?.length()?.takeIf { it > 0L } ?: queryFileSize(appContext, uri)
-                archive.close()
+                openArchive.close()
                 archive = null
 
                 val singleItem = StagedApkItem(
@@ -512,7 +513,7 @@ object AdbPackageInstaller {
                 val baseEntry = (filtered.firstOrNull() ?: sortedAll.first()).zipEntry
                 if (baseEntry != null) {
                     runCatching {
-                        archive.openEntry(baseEntry).use { apkStream ->
+                        openArchive.openEntry(baseEntry).use { apkStream ->
                             readManifestFromApkStream(apkStream)?.let { parsed ->
                                 if (resolvedPkg == null) resolvedPkg = parsed.packageName
                                 if (resolvedVerName == null) resolvedVerName = parsed.versionName
@@ -532,7 +533,7 @@ object AdbPackageInstaller {
 
             PreparedPackageBundle(
                 workDir = workDir,
-                zipArchive = archive,
+                zipArchive = openArchive,
                 displayTitle = originalName,
                 formatLabel = formatLabel,
                 variantSummary = null,
