@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (optional, e.g. v1.0.0; defaults to v<version>-<run_number>)"
+        description: "Release tag (optional, e.g. v1.0.0; defaults to v<version_name>)"
         required: false
         type: string
         default: ""
@@ -14,7 +14,7 @@ on:
         type: string
         default: ""
       create_github_release:
-        description: "Publish a GitHub Release with the APK attached"
+        description: "Publish or update a GitHub Release with the APK attached"
         required: false
         type: boolean
         default: true
@@ -35,7 +35,6 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag_name }}
           INPUT_VER_NAME: ${{ inputs.version_name }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           if [ -n "$INPUT_VER_NAME" ]; then
             VER_NAME="$INPUT_VER_NAME"
@@ -48,7 +47,7 @@ jobs:
           if [ -n "$INPUT_TAG" ]; then
             TAG_NAME="$INPUT_TAG"
           else
-            TAG_NAME="v${VER_NAME}-${RUN_NUMBER}"
+            TAG_NAME="v${VER_NAME}"
           fi
 
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
@@ -110,7 +109,7 @@ jobs:
           path: ${{ steps.apk.outputs.apk_file }}
           if-no-files-found: error
 
-      - name: Create GitHub Release
+      - name: Create or Update GitHub Release
         if: ${{ inputs.create_github_release }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,7 +117,14 @@ jobs:
           VER_NAME: ${{ steps.meta.outputs.version_name }}
           APK_FILE: ${{ steps.apk.outputs.apk_file }}
         run: |
-          gh release create "$TAG_NAME" "$APK_FILE" \
-            --title "Auto TCP/IP 5555 ${TAG_NAME}" \
-            --notes "Release build (${VER_NAME}) signed with the project debug keystore." \
-            --generate-notes
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "$APK_FILE" --clobber
+            gh release edit "$TAG_NAME" \
+              --title "Auto TCP/IP 5555 ${TAG_NAME}" \
+              --notes "Release build (${VER_NAME}) signed with the project debug keystore."
+          else
+            gh release create "$TAG_NAME" "$APK_FILE" \
+              --title "Auto TCP/IP 5555 ${TAG_NAME}" \
+              --notes "Release build (${VER_NAME}) signed with the project debug keystore." \
+              --generate-notes
+          fi
