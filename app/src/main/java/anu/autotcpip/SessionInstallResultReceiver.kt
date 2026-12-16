@@ -129,7 +129,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
 
         // If no Activity/Service is still awaiting this token (e.g., user confirmed via notification later),
         // post the final result notification directly from the receiver.
-        if (!deliveredToActiveCaller && removedMeta != null) {
+        if (!deliveredToActiveCaller && removedMeta != null && removedMeta.showResultNotification) {
             if (isSuccess) {
                 val appLabel = AdbPackageInstaller.resolveInstalledAppLabel(appContext, finalPkg)
                     ?: removedMeta.displayLabel.takeIf { it.isNotBlank() }

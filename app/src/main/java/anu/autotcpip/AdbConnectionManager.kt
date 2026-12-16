@@ -138,6 +138,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_INSTALLER_SKIP_UI = "installer_skip_ui"
         private const val KEY_INSTALLER_SKIP_UI_ALL_PACKAGES = "installer_skip_ui_all_packages"
         private const val KEY_INSTALLER_SKIP_UI_PACKAGES = "installer_skip_ui_packages"
+        private const val KEY_INSTALLER_SKIP_UI_SHOW_NOTIFICATIONS = "installer_skip_ui_show_notifications"
         private const val KEY_INSTALLER_SESSION_FALLBACK = "installer_session_fallback"
         private const val KEY_INSTALLER_USE_PLAY_STORE = "installer_use_play_store"
         private const val KEY_INSTALLER_ALLOW_DOWNGRADE = "installer_allow_downgrade"
@@ -335,6 +336,13 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         fun setInstallerSkipUiPackages(context: Context, packages: Set<String>) {
             val clean = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             prefs(context).edit().putStringSet(KEY_INSTALLER_SKIP_UI_PACKAGES, clean).apply()
+        }
+
+        fun isInstallerSkipUiShowNotifications(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_SKIP_UI_SHOW_NOTIFICATIONS, true)
+
+        fun setInstallerSkipUiShowNotifications(context: Context, show: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_SKIP_UI_SHOW_NOTIFICATIONS, show).apply()
         }
 
         fun shouldSkipUiForPackage(context: Context, packageName: String?): Boolean {

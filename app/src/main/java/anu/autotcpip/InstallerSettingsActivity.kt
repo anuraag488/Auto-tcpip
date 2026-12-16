@@ -51,6 +51,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
     private lateinit var cbEnablePackageInstaller: MaterialSwitch
     private lateinit var cbInstallerSkipUi: MaterialSwitch
     private lateinit var llSkipUiScope: LinearLayout
+    private lateinit var cbInstallerSkipUiShowNotifications: MaterialSwitch
     private lateinit var rgSkipUiMode: RadioGroup
     private lateinit var rbSkipUiAllPackages: RadioButton
     private lateinit var rbSkipUiSelectedPackages: RadioButton
@@ -94,6 +95,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
         cbEnablePackageInstaller = findViewById(R.id.cbEnablePackageInstaller)
         cbInstallerSkipUi = findViewById(R.id.cbInstallerSkipUi)
         llSkipUiScope = findViewById(R.id.llSkipUiScope)
+        cbInstallerSkipUiShowNotifications = findViewById(R.id.cbInstallerSkipUiShowNotifications)
         rgSkipUiMode = findViewById(R.id.rgSkipUiMode)
         rbSkipUiAllPackages = findViewById(R.id.rbSkipUiAllPackages)
         rbSkipUiSelectedPackages = findViewById(R.id.rbSkipUiSelectedPackages)
@@ -128,11 +130,26 @@ class InstallerSettingsActivity : AppCompatActivity() {
         cbInstallerSkipUi.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setInstallerSkipUi(this, isChecked)
             updateSkipUiControlsVisibility()
-            if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
+            if (isChecked &&
+                AdbConnectionManager.isInstallerSkipUiShowNotifications(this) &&
+                !AdbConnectionManager.hasNotificationPermission(this)
+            ) {
                 requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
                 tvInstallerSettingsStatus.text =
                     "Status: Skip installer UI ${if (isChecked) "enabled" else "disabled"}."
+            }
+        }
+        cbInstallerSkipUiShowNotifications.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setInstallerSkipUiShowNotifications(this, isChecked)
+            if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
+                requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                tvInstallerSettingsStatus.text = if (isChecked) {
+                    "Status: Skip UI notifications enabled (progress & result)."
+                } else {
+                    "Status: Skip UI notifications disabled (silent background install)."
+                }
             }
         }
         rgSkipUiMode.setOnCheckedChangeListener { _, checkedId ->
@@ -195,6 +212,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
     private fun loadPreferences() {
         cbEnablePackageInstaller.isChecked = AdbConnectionManager.isPackageInstallerEnabled(this)
         cbInstallerSkipUi.isChecked = AdbConnectionManager.isInstallerSkipUi(this)
+        cbInstallerSkipUiShowNotifications.isChecked = AdbConnectionManager.isInstallerSkipUiShowNotifications(this)
         if (AdbConnectionManager.isInstallerSkipUiAllPackages(this)) {
             rbSkipUiAllPackages.isChecked = true
         } else {

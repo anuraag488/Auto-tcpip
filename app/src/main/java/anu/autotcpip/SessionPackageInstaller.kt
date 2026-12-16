@@ -34,7 +34,8 @@ object SessionPackageInstaller {
         val previousVersionCode: Long?,
         val targetVersionName: String?,
         val targetVersionCode: Long?,
-        val confirmNotificationId: Int
+        val confirmNotificationId: Int,
+        val showResultNotification: Boolean = true
     )
 
     private data class ActiveWaiter(
@@ -80,7 +81,8 @@ object SessionPackageInstaller {
         onProgress: (percent: Int, step: String) -> Unit,
         onLog: (String) -> Unit,
         onUserConfirmation: ((Intent) -> Unit)?,
-        existingSnapshot: InstalledPackageSnapshot? = null
+        existingSnapshot: InstalledPackageSnapshot? = null,
+        showResultNotification: Boolean = true
     ): InstallResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val apksToInstall = if (options.installAllSplits) bundle.allApks else bundle.filteredApks
@@ -133,7 +135,8 @@ object SessionPackageInstaller {
             previousVersionCode = preExisting?.versionCode,
             targetVersionName = bundle.versionName,
             targetVersionCode = bundle.versionCode,
-            confirmNotificationId = confirmIdSeq.getAndIncrement()
+            confirmNotificationId = confirmIdSeq.getAndIncrement(),
+            showResultNotification = showResultNotification
         )
 
         var sessionId = -1

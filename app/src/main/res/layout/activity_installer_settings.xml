@@ -87,6 +87,13 @@
                         android:padding="12dp"
                         android:visibility="gone">
 
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/cbInstallerSkipUiShowNotifications"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:paddingBottom="6dp"
+                            android:text="Show notifications (progress &amp; result)" />
+
                         <RadioGroup
                             android:id="@+id/rgSkipUiMode"
                             android:layout_width="match_parent"

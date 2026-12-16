@@ -36,7 +36,8 @@ class PackageInstallService : Service() {
 
     private data class QueuedInstall(
         val uris: List<Uri>,
-        val callingPackageName: String?
+        val callingPackageName: String?,
+        val showNotifications: Boolean
     )
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -46,6 +47,10 @@ class PackageInstallService : Service() {
     private val pendingQueue = ConcurrentLinkedQueue<QueuedInstall>()
     private var workerJob: Job? = null
     private var lastProgressNotifyMs: Long = 0L
+    @Volatile
+    private var isForegroundActive: Boolean = false
+    @Volatile
+    private var currentJobShowNotifications: Boolean = true
 
     override fun onCreate() {
         super.onCreate()
@@ -56,32 +61,53 @@ class PackageInstallService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> {
+                val shouldNotify = currentJobShowNotifications
                 pendingQueue.clear()
                 workerJob?.cancel()
                 workerJob = null
-                postResultNotification(
-                    title = "Installation cancelled",
-                    text = "Background package installation was stopped.",
-                    launchPackageName = null
-                )
+                if (shouldNotify) {
+                    postResultNotification(
+                        title = "Installation cancelled",
+                        text = "Background package installation was stopped.",
+                        launchPackageName = null
+                    )
+                }
+                if (isForegroundActive) {
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    isForegroundActive = false
+                }
                 stopSelf()
             }
             ACTION_INSTALL -> {
+                val showNotifications = intent.getBooleanExtra(
+                    EXTRA_SHOW_NOTIFICATIONS,
+                    AdbConnectionManager.isInstallerSkipUiShowNotifications(applicationContext)
+                )
+                val useForeground = intent.getBooleanExtra(EXTRA_USE_FOREGROUND, showNotifications)
                 val uris = extractUris(intent)
+
+                if (useForeground) {
+                    startForegroundWithNotification(
+                        title = if (uris.isEmpty()) "Package installer" else "Preparing package...",
+                        text = if (uris.isEmpty()) "No files received." else "Preparing ${uris.size} file(s)...",
+                        progress = 0,
+                        indeterminate = true
+                    )
+                }
+
                 if (uris.isEmpty()) {
-                    if (workerJob?.isActive != true) stopSelf()
+                    if (workerJob?.isActive != true) {
+                        if (isForegroundActive) {
+                            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                            isForegroundActive = false
+                        }
+                        stopSelf()
+                    }
                     return START_NOT_STICKY
                 }
+
                 val callerPkg = intent.getStringExtra(EXTRA_CALLING_PACKAGE)
-
-                startForegroundWithNotification(
-                    title = "Installing package...",
-                    text = "Preparing ${uris.size} file(s)...",
-                    progress = 0,
-                    indeterminate = true
-                )
-
-                pendingQueue.add(QueuedInstall(uris, callerPkg))
+                pendingQueue.add(QueuedInstall(uris, callerPkg, showNotifications))
                 ensureWorkerRunning()
             }
         }
@@ -115,10 +141,13 @@ class PackageInstallService : Service() {
                 Log.i(TAG, "Background install queue cancelled.")
                 throw e
             } finally {
-                ServiceCompat.stopForeground(
-                    this@PackageInstallService,
-                    ServiceCompat.STOP_FOREGROUND_REMOVE
-                )
+                if (isForegroundActive) {
+                    ServiceCompat.stopForeground(
+                        this@PackageInstallService,
+                        ServiceCompat.STOP_FOREGROUND_REMOVE
+                    )
+                    isForegroundActive = false
+                }
                 stopSelf()
             }
         }
@@ -126,19 +155,24 @@ class PackageInstallService : Service() {
 
     private suspend fun processInstallJob(jobItem: QueuedInstall) {
         val uris = jobItem.uris
+        val showNotifications = jobItem.showNotifications
+        currentJobShowNotifications = showNotifications
+
         if (!jobItem.callingPackageName.isNullOrBlank()) {
-            Log.i(TAG, "Background install requested by ${jobItem.callingPackageName}")
+            Log.i(TAG, "Background install requested by ${jobItem.callingPackageName} (notify=$showNotifications)")
         }
 
         var bundle: PreparedPackageBundle? = null
         try {
-            updateProgressNotification(
-                title = "Preparing package...",
-                text = "Inspecting ${uris.size} file(s)...",
-                progress = 0,
-                indeterminate = true,
-                force = true
-            )
+            if (showNotifications) {
+                updateProgressNotification(
+                    title = "Preparing package...",
+                    text = "Inspecting ${uris.size} file(s)...",
+                    progress = 0,
+                    indeterminate = true,
+                    force = true
+                )
+            }
 
             bundle = AdbPackageInstaller.prepareFromUris(
                 context = applicationContext,
@@ -170,26 +204,30 @@ class PackageInstallService : Service() {
                 installAllSplits = false
             )
 
-            updateProgressNotification(
-                title = "$verbIng $preInstallLabel",
-                text = "Connecting to local ADB...",
-                progress = 2,
-                indeterminate = false,
-                force = true
-            )
+            if (showNotifications) {
+                updateProgressNotification(
+                    title = "$verbIng $preInstallLabel",
+                    text = "Connecting to local ADB...",
+                    progress = 2,
+                    indeterminate = false,
+                    force = true
+                )
+            }
 
             var result = AdbPackageInstaller.installBundle(
                 context = applicationContext,
                 bundle = bundle,
                 options = options,
                 onProgress = { pct, step ->
-                    updateProgressNotification(
-                        title = "$verbIng $preInstallLabel",
-                        text = step,
-                        progress = pct,
-                        indeterminate = false,
-                        force = pct >= 94
-                    )
+                    if (showNotifications) {
+                        updateProgressNotification(
+                            title = "$verbIng $preInstallLabel",
+                            text = step,
+                            progress = pct,
+                            indeterminate = false,
+                            force = pct >= 94
+                        )
+                    }
                 },
                 onLog = { Log.d(TAG, it) }
             )
@@ -205,47 +243,53 @@ class PackageInstallService : Service() {
                     return
                 }
 
-                updateProgressNotification(
-                    title = "$verbIng $preInstallLabel (No ADB)",
-                    text = "ADB unavailable; using Android PackageInstaller...",
-                    progress = 5,
-                    indeterminate = false,
-                    force = true
-                )
+                if (showNotifications) {
+                    updateProgressNotification(
+                        title = "$verbIng $preInstallLabel (No ADB)",
+                        text = "ADB unavailable; using Android PackageInstaller...",
+                        progress = 5,
+                        indeterminate = false,
+                        force = true
+                    )
+                }
 
                 result = SessionPackageInstaller.installBundle(
                     context = applicationContext,
                     bundle = bundle,
                     options = options,
                     onProgress = { pct, step ->
-                        updateProgressNotification(
-                            title = "$verbIng $preInstallLabel (No ADB)",
-                            text = step,
-                            progress = pct,
-                            indeterminate = false,
-                            force = pct >= 94
-                        )
+                        if (showNotifications) {
+                            updateProgressNotification(
+                                title = "$verbIng $preInstallLabel (No ADB)",
+                                text = step,
+                                progress = pct,
+                                indeterminate = false,
+                                force = pct >= 94
+                            )
+                        }
                     },
                     onLog = { Log.d(TAG, it) },
                     onUserConfirmation = null,
-                    existingSnapshot = existingBeforeInstall
+                    existingSnapshot = existingBeforeInstall,
+                    showResultNotification = showNotifications
                 )
             }
 
             if (result.success && result.awaitingUserConfirmation) {
-                // Tap-to-confirm notification was already posted by SessionInstallResultReceiver;
-                // Receiver will also post the final Updated/Installed/Failed notification after user confirms.
+                // Tap-to-confirm notification was posted by SessionInstallResultReceiver
                 return
             }
 
             if (result.success && result.selfUpdateDetached) {
-                updateProgressNotification(
-                    title = "Updating $preInstallLabel...",
-                    text = "Finalizing self-update; notification will appear when Android finishes.",
-                    progress = 98,
-                    indeterminate = true,
-                    force = true
-                )
+                if (showNotifications) {
+                    updateProgressNotification(
+                        title = "Updating $preInstallLabel...",
+                        text = "Finalizing self-update; notification will appear when Android finishes.",
+                        progress = 98,
+                        indeterminate = true,
+                        force = true
+                    )
+                }
                 delay(5_000L)
             } else if (result.success) {
                 val pkgName = result.packageName ?: bundle.packageName
@@ -281,33 +325,43 @@ class PackageInstallService : Service() {
                         append(if (isUpdate) "Updated successfully" else "Installed successfully")
                     }
                 }
-                postResultNotification(
-                    title = "$verbPast $titleLabel",
-                    text = detail,
-                    launchPackageName = pkgName
-                )
-                if (!AdbConnectionManager.hasNotificationPermission(applicationContext)) {
-                    showToast("$verbPast $titleLabel")
+                if (showNotifications) {
+                    postResultNotification(
+                        title = "$verbPast $titleLabel",
+                        text = detail,
+                        launchPackageName = pkgName
+                    )
+                    if (!AdbConnectionManager.hasNotificationPermission(applicationContext)) {
+                        showToast("$verbPast $titleLabel")
+                    }
+                } else {
+                    Log.i(TAG, "Silent Skip-UI complete: $verbPast $titleLabel ($detail)")
                 }
             } else {
-                postResultNotification(
-                    title = "$verbFail: $preInstallLabel",
-                    text = result.message,
-                    launchPackageName = null
-                )
-                showToast("$verbFail: $preInstallLabel")
+                if (showNotifications) {
+                    postResultNotification(
+                        title = "$verbFail: $preInstallLabel",
+                        text = result.message,
+                        launchPackageName = null
+                    )
+                    showToast("$verbFail: $preInstallLabel")
+                } else {
+                    Log.w(TAG, "Silent Skip-UI failed: $verbFail $preInstallLabel - ${result.message}")
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Background install failed", e)
             val errText = e.message ?: "Unknown installation error"
-            postResultNotification(
-                title = "Install failed",
-                text = errText,
-                launchPackageName = null
-            )
-            showToast("Install failed: $errText")
+            if (showNotifications) {
+                postResultNotification(
+                    title = "Install failed",
+                    text = errText,
+                    launchPackageName = null
+                )
+                showToast("Install failed: $errText")
+            }
         } finally {
             bundle?.cleanup()
         }
@@ -368,6 +422,7 @@ class PackageInstallService : Service() {
                 0
             }
         )
+        isForegroundActive = true
         lastProgressNotifyMs = SystemClock.elapsedRealtime()
     }
 
@@ -493,13 +548,20 @@ class PackageInstallService : Service() {
     }
 
     override fun onTimeout(startId: Int) {
+        val shouldNotify = currentJobShowNotifications
         pendingQueue.clear()
         workerJob?.cancel()
-        postResultNotification(
-            title = "Installation timed out",
-            text = "Background install exceeded Android's short-service time limit.",
-            launchPackageName = null
-        )
+        if (shouldNotify) {
+            postResultNotification(
+                title = "Installation timed out",
+                text = "Background install exceeded Android's short-service time limit.",
+                launchPackageName = null
+            )
+        }
+        if (isForegroundActive) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            isForegroundActive = false
+        }
         stopSelf()
     }
 
@@ -523,13 +585,16 @@ class PackageInstallService : Service() {
         const val ACTION_CANCEL = "anu.autotcpip.action.CANCEL_PACKAGE_INSTALL"
         const val EXTRA_PACKAGE_URIS = "extra_package_uris"
         const val EXTRA_CALLING_PACKAGE = "extra_calling_package"
+        const val EXTRA_SHOW_NOTIFICATIONS = "extra_show_notifications"
+        const val EXTRA_USE_FOREGROUND = "extra_use_foreground"
 
         private val nextResultNotificationId = AtomicInteger(3100)
 
         fun createInstallIntent(
             context: Context,
             uris: ArrayList<Uri>,
-            callingPackageName: String? = null
+            callingPackageName: String? = null,
+            showNotifications: Boolean = true
         ): Intent {
             return Intent(context, PackageInstallService::class.java).apply {
                 action = ACTION_INSTALL
@@ -537,6 +602,8 @@ class PackageInstallService : Service() {
                 if (!callingPackageName.isNullOrBlank()) {
                     putExtra(EXTRA_CALLING_PACKAGE, callingPackageName)
                 }
+                putExtra(EXTRA_SHOW_NOTIFICATIONS, showNotifications)
+                putExtra(EXTRA_USE_FOREGROUND, showNotifications)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (uris.isNotEmpty()) {
                     val clip = ClipData.newRawUri("packages", uris.first())

@@ -199,6 +199,7 @@ class MainActivity : AppCompatActivity() {
         val skipUi = AdbConnectionManager.isInstallerSkipUi(this)
         val skipUiAll = AdbConnectionManager.isInstallerSkipUiAllPackages(this)
         val skipUiPkgCount = AdbConnectionManager.getInstallerSkipUiPackages(this).size
+        val skipUiNotify = AdbConnectionManager.isInstallerSkipUiShowNotifications(this)
         val fallbackOn = AdbConnectionManager.isInstallerSessionFallbackEnabled(this)
         val startOnBoot = AdbConnectionManager.isStartOnBootEnabled(this)
         val allowAnyWifi = AdbConnectionManager.isAllowAnyWifi(this)
@@ -243,8 +244,8 @@ class MainActivity : AppCompatActivity() {
 
         val skipSummary = when {
             !skipUi -> "UI shown"
-            skipUiAll -> "Skip UI: All"
-            else -> "Skip UI: $skipUiPkgCount selected"
+            skipUiAll -> if (skipUiNotify) "Skip UI: All" else "Skip UI: All (silent)"
+            else -> if (skipUiNotify) "Skip UI: $skipUiPkgCount selected" else "Skip UI: $skipUiPkgCount selected (silent)"
         }
         tvNavInstallerSummary.text =
             "System handler ${if (installerEnabled) "ON" else "OFF"}  •  $skipSummary  •  Fallback ${if (fallbackOn) "ON" else "OFF"}"

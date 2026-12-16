@@ -285,18 +285,28 @@ class PackageInstallerActivity : AppCompatActivity() {
     }
 
     private fun launchHeadlessInstallAndFinish(uris: List<Uri>) {
+        val showNotifications = AdbConnectionManager.isInstallerSkipUiShowNotifications(this)
         val serviceIntent = PackageInstallService.createInstallIntent(
             context = this,
             uris = ArrayList(uris),
-            callingPackageName = callingPkgName
+            callingPackageName = callingPkgName,
+            showNotifications = showNotifications
         )
-        startForegroundService(serviceIntent)
-        if (!AdbConnectionManager.hasNotificationPermission(this)) {
-            Toast.makeText(
-                applicationContext,
-                "Installing in background (enable notifications to see progress)",
-                Toast.LENGTH_SHORT
-            ).show()
+        if (showNotifications) {
+            startForegroundService(serviceIntent)
+            if (!AdbConnectionManager.hasNotificationPermission(this)) {
+                Toast.makeText(
+                    applicationContext,
+                    "Installing in background (enable notifications to see progress)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        } else {
+            val startedSilent = runCatching { startService(serviceIntent) != null }.getOrDefault(false)
+            if (!startedSilent) {
+                serviceIntent.putExtra(PackageInstallService.EXTRA_USE_FOREGROUND, true)
+                startForegroundService(serviceIntent)
+            }
         }
         finish()
     }
