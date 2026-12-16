@@ -20,7 +20,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:paddingBottom="8dp"
-                android:text="@string/package_installer_label"
+                android:text="@string/package_installer_title"
                 android:textSize="22sp"
                 android:textStyle="bold" />
 
