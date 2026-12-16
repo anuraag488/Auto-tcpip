@@ -2,6 +2,7 @@ package anu.autotcpip
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import java.util.Locale
 import kotlin.math.abs
 
@@ -58,7 +59,8 @@ data class TocApkDescription(
 data class TocModuleMetadata(
     val name: String,
     val isInstant: Boolean,
-    val deliveryType: Int // 0=UNKNOWN, 1=INSTALL_TIME, 2=ON_DEMAND, 3=FAST_FOLLOW
+    val deliveryType: Int, // 0=UNKNOWN, 1=INSTALL_TIME, 2=ON_DEMAND, 3=FAST_FOLLOW
+    val onDemandDeprecated: Boolean = false
 )
 
 data class TocApkSet(
@@ -91,6 +93,7 @@ data class TocSelectionResult(
 
 object BundleToolTocParser {
 
+    private const val TAG = "BundleToolTocParser"
     private const val DELIVERY_UNKNOWN = 0
     private const val DELIVERY_INSTALL_TIME = 1
 
@@ -107,12 +110,12 @@ object BundleToolTocParser {
                 val wireType = (tag and 0x7L).toInt()
                 when (fieldNumber) {
                     1 -> if (wireType == 2) {
-                        packageName = reader.readString().takeIf { it.isNotBlank() }
+                        variants.add(parseVariant(reader.readBytes()))
                     } else {
                         reader.skipField(wireType)
                     }
-                    2 -> if (wireType == 2) {
-                        variants.add(parseVariant(reader.readBytes()))
+                    4 -> if (wireType == 2) {
+                        packageName = reader.readString().takeIf { it.isNotBlank() }
                     } else {
                         reader.skipField(wireType)
                     }
@@ -121,6 +124,8 @@ object BundleToolTocParser {
             }
 
             if (variants.isEmpty()) null else TocBuildApksResult(packageName, variants)
+        }.onFailure { err ->
+            Log.w(TAG, "Failed parsing bundletool toc.pb: ${err.message}")
         }.getOrNull()
     }
 
@@ -149,7 +154,6 @@ object BundleToolTocParser {
                     .thenBy { it.variantNumber }
             )!!
         } else {
-            // Best-effort fallback if device spec doesn't strictly match any variant
             pool.maxWithOrNull(
                 compareBy<TocVariant> {
                     val minSdk = it.targeting.sdk?.values?.minOrNull() ?: 1
@@ -167,10 +171,10 @@ object BundleToolTocParser {
         val installableDescriptions = extractInstallableApks(chosen)
         if (installableDescriptions.isEmpty()) return null
 
-        // Determine if any language split in this variant matches the device's active locales
         val allLangsInVariant = installableDescriptions
             .flatMap { it.targeting.language?.values.orEmpty() }
-            .map { it.lowercase(Locale.ROOT) }
+            .map { normalizeLang(it) }
+            .filter { it.isNotEmpty() }
             .toSet()
         val effectiveLangs = if (allLangsInVariant.any { it in deviceLangs }) {
             deviceLangs
@@ -217,6 +221,9 @@ object BundleToolTocParser {
             val meta = apkSet.moduleMetadata
             if (meta.isInstant) continue
             if (meta.deliveryType != DELIVERY_UNKNOWN && meta.deliveryType != DELIVERY_INSTALL_TIME) {
+                continue
+            }
+            if (meta.deliveryType == DELIVERY_UNKNOWN && meta.onDemandDeprecated) {
                 continue
             }
             for (desc in apkSet.apkDescriptions) {
@@ -297,7 +304,6 @@ object BundleToolTocParser {
             val matchedRanks = abiGroup.map { deviceAbis.indexOf(it.lowercase(Locale.ROOT)) }.filter { it >= 0 }
             if (matchedRanks.isEmpty()) return -1
             val bestRank = matchedRanks.minOrNull() ?: return -1
-            // Higher score is better: prioritize best supported ABI, then larger supported intersection
             return (100 - bestRank) * 100 + matchedRanks.size
         }
 
@@ -338,8 +344,7 @@ object BundleToolTocParser {
     }
 
     private fun normalizeLang(raw: String): String {
-        val base = raw.trim().lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')
-        return base
+        return raw.trim().lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')
     }
 
     private fun getDeviceLanguages(context: Context): Set<String> {
@@ -412,8 +417,9 @@ object BundleToolTocParser {
     private fun parseModuleMetadata(bytes: ByteArray): TocModuleMetadata {
         val r = ProtoWireReader(bytes)
         var name = "base"
-        var isInstant = false
+        var onDemandDeprecated = false
         var deliveryType = DELIVERY_UNKNOWN
+        var isInstant = false
 
         while (!r.isAtEnd()) {
             val tag = r.readVarint()
@@ -421,12 +427,13 @@ object BundleToolTocParser {
             val wire = (tag and 0x7L).toInt()
             when (field) {
                 1 -> if (wire == 2) name = r.readString() else r.skipField(wire)
-                2 -> if (wire == 0) isInstant = r.readVarint() != 0L else r.skipField(wire)
+                2 -> if (wire == 0) onDemandDeprecated = r.readVarint() != 0L else r.skipField(wire)
                 3 -> if (wire == 0) deliveryType = r.readVarint().toInt() else r.skipField(wire)
+                4 -> if (wire == 0) isInstant = r.readVarint() != 0L else r.skipField(wire)
                 else -> r.skipField(wire)
             }
         }
-        return TocModuleMetadata(name, isInstant, deliveryType)
+        return TocModuleMetadata(name, isInstant, deliveryType, onDemandDeprecated)
     }
 
     private fun parseApkDescription(bytes: ByteArray): TocApkDescription {
@@ -456,7 +463,7 @@ object BundleToolTocParser {
                     isMasterSplit = true
                     r.skipField(wire)
                 }
-                5, 8 -> {
+                5, 7, 8, 9 -> {
                     isInstantOrArchived = true
                     r.skipField(wire)
                 }

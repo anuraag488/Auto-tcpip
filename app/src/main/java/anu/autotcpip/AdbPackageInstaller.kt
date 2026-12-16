@@ -808,7 +808,7 @@ object AdbPackageInstaller {
                         ?: throw IOException("ADB shell closed while running: $command")
                     val trimmed = line.trim()
                     if (trimmed == doneToken) break
-                    if (trimmed.contains("\"__ADB_D_\"\"${id}__\"")) continue
+                    if (trimmed.contains("__ADB_D_") || trimmed.contains("__ADB_R_")) continue
                     if (trimmed.isNotEmpty()) collected.add(trimmed)
                 }
                 collected.joinToString("\n").trim()
@@ -972,7 +972,7 @@ object AdbPackageInstaller {
 
         suspend fun openPersistentShell(): PersistentAdbShell {
             val adbStream = withTimeoutOrNull(STEP_TIMEOUT_MS) {
-                manager.openStream("exec:sh")
+                manager.openStream("exec:sh -s")
             } ?: throw IOException("Timed out opening exec:sh on ${endpoint.describe()}.")
             return PersistentAdbShell(adbStream)
         }
@@ -1500,7 +1500,25 @@ object AdbPackageInstaller {
     ): List<StagedApkItem> {
         if (allApks.size <= 1) return allApks
 
-        val abiByItem = allApks.associateWith { detectAbi(it.sourceLabel) }
+        // Backup deduplication if a multi-variant bundletool archive lacks toc.pb
+        val masterVariantRegex = Regex("""^base-master(?:_(\d+))?\.apk$""", RegexOption.IGNORE_CASE)
+        val masterVariants = allApks.mapNotNull { item ->
+            masterVariantRegex.matchEntire(item.sourceLabel)?.let { m ->
+                m.groupValues[1].toIntOrNull() ?: 1
+            }
+        }.distinct()
+        val variantSuffixRegex = Regex("""^(.+?)(?:_(\d+))?\.apk$""", RegexOption.IGNORE_CASE)
+        val workingApks = if (masterVariants.size >= 2) {
+            val targetNum = masterVariants.maxOrNull() ?: 1
+            allApks.filter { item ->
+                val num = variantSuffixRegex.matchEntire(item.sourceLabel)?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 1
+                num == targetNum
+            }.ifEmpty { allApks }
+        } else {
+            allApks
+        }
+
+        val abiByItem = workingApks.associateWith { detectAbi(it.sourceLabel) }
         val presentAbis = abiByItem.values.filterNotNull().distinct()
         val chosenAbi = if (presentAbis.size >= 2) {
             Build.SUPPORTED_ABIS.firstOrNull { supported ->
@@ -1510,7 +1528,7 @@ object AdbPackageInstaller {
             null
         }
 
-        val dpiByItem = allApks.associateWith { detectDpi(it.sourceLabel) }
+        val dpiByItem = workingApks.associateWith { detectDpi(it.sourceLabel) }
         val presentDpis = dpiByItem.values.filterNotNull().distinct()
         val deviceDpi = context.resources.displayMetrics.densityDpi
         val chosenDpi = if (presentDpis.size >= 2) {
@@ -1522,7 +1540,7 @@ object AdbPackageInstaller {
             null
         }
 
-        val langByItem = allApks.associateWith { item ->
+        val langByItem = workingApks.associateWith { item ->
             if (abiByItem[item] != null || dpiByItem[item] != null) null else detectLang(item.sourceLabel)
         }
         val presentLangs = langByItem.values.filterNotNull().distinct()
@@ -1533,7 +1551,7 @@ object AdbPackageInstaller {
             null
         }
 
-        val filtered = allApks.filter { item ->
+        val filtered = workingApks.filter { item ->
             val itemAbi = abiByItem[item]
             val abiOk = chosenAbi == null || itemAbi == null || itemAbi.equals(chosenAbi, ignoreCase = true)
             val itemDpi = dpiByItem[item]
@@ -1543,7 +1561,7 @@ object AdbPackageInstaller {
             abiOk && dpiOk && langOk
         }
 
-        return filtered.ifEmpty { allApks }
+        return filtered.ifEmpty { workingApks }
     }
 
     private fun getDeviceAllowedLanguages(context: Context): Set<String> {
