@@ -3,23 +3,31 @@ package anu.autotcpip
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -37,6 +45,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -48,6 +57,12 @@ class MainActivity : AppCompatActivity() {
         PAIR_ACCESSIBILITY,
         TEST_TCPIP
     }
+
+    private data class InstalledAppEntry(
+        val packageName: String,
+        val label: String,
+        val isSystemApp: Boolean
+    )
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -69,6 +84,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnBatteryOptimization: Button
     private lateinit var cbEnablePackageInstaller: CheckBox
     private lateinit var cbInstallerSkipUi: CheckBox
+    private lateinit var llSkipUiScope: LinearLayout
+    private lateinit var rgSkipUiMode: RadioGroup
+    private lateinit var rbSkipUiAllPackages: RadioButton
+    private lateinit var rbSkipUiSelectedPackages: RadioButton
+    private lateinit var llSkipUiSelectedControls: LinearLayout
+    private lateinit var tvSkipUiSelectedSummary: TextView
+    private lateinit var btnSelectSkipUiPackages: Button
     private lateinit var cbInstallerUsePlayStore: CheckBox
     private lateinit var cbInstallerAllowDowngrade: CheckBox
     private lateinit var cbInstallerAllowTest: CheckBox
@@ -200,6 +222,13 @@ class MainActivity : AppCompatActivity() {
         btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
         cbEnablePackageInstaller = findViewById(R.id.cbEnablePackageInstaller)
         cbInstallerSkipUi = findViewById(R.id.cbInstallerSkipUi)
+        llSkipUiScope = findViewById(R.id.llSkipUiScope)
+        rgSkipUiMode = findViewById(R.id.rgSkipUiMode)
+        rbSkipUiAllPackages = findViewById(R.id.rbSkipUiAllPackages)
+        rbSkipUiSelectedPackages = findViewById(R.id.rbSkipUiSelectedPackages)
+        llSkipUiSelectedControls = findViewById(R.id.llSkipUiSelectedControls)
+        tvSkipUiSelectedSummary = findViewById(R.id.tvSkipUiSelectedSummary)
+        btnSelectSkipUiPackages = findViewById(R.id.btnSelectSkipUiPackages)
         cbInstallerUsePlayStore = findViewById(R.id.cbInstallerUsePlayStore)
         cbInstallerAllowDowngrade = findViewById(R.id.cbInstallerAllowDowngrade)
         cbInstallerAllowTest = findViewById(R.id.cbInstallerAllowTest)
@@ -268,6 +297,7 @@ class MainActivity : AppCompatActivity() {
         }
         cbInstallerSkipUi.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setInstallerSkipUi(this, isChecked)
+            updateSkipUiControlsVisibility()
             if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
                 requestStatusNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
@@ -276,6 +306,20 @@ class MainActivity : AppCompatActivity() {
             }
             refreshStatus()
         }
+        rgSkipUiMode.setOnCheckedChangeListener { _, checkedId ->
+            val allPackages = checkedId == R.id.rbSkipUiAllPackages
+            AdbConnectionManager.setInstallerSkipUiAllPackages(this, allPackages)
+            updateSkipUiControlsVisibility()
+            tvTestResult.text = if (allPackages) {
+                "Status: Skip UI set to all packages."
+            } else {
+                val count = AdbConnectionManager.getInstallerSkipUiPackages(this).size
+                "Status: Skip UI set to selected packages only ($count selected)."
+            }
+            refreshStatus()
+        }
+        btnSelectSkipUiPackages.setOnClickListener { openSkipUiPackagePickerDialog() }
+
         cbInstallerUsePlayStore.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setInstallerUsePlayStore(this, isChecked)
             tvTestResult.text =
@@ -322,6 +366,247 @@ class MainActivity : AppCompatActivity() {
         ) {
             triggerTcpipTest()
         }
+    }
+
+    private fun updateSkipUiControlsVisibility() {
+        val skipUi = AdbConnectionManager.isInstallerSkipUi(this)
+        val allPackages = AdbConnectionManager.isInstallerSkipUiAllPackages(this)
+        llSkipUiScope.visibility = if (skipUi) View.VISIBLE else View.GONE
+        llSkipUiSelectedControls.visibility = if (skipUi && !allPackages) View.VISIBLE else View.GONE
+
+        val selected = AdbConnectionManager.getInstallerSkipUiPackages(this).sorted()
+        tvSkipUiSelectedSummary.text = if (selected.isEmpty()) {
+            "Selected packages: None (tap Select Packages to pick apps)"
+        } else {
+            val preview = selected.take(4).joinToString(", ")
+            val more = if (selected.size > 4) " +${selected.size - 4} more" else ""
+            "Selected packages (${selected.size}): $preview$more"
+        }
+        btnSelectSkipUiPackages.text = if (selected.isEmpty()) {
+            "Select Packages..."
+        } else {
+            "Select Packages (${selected.size} selected)"
+        }
+    }
+
+    private fun openSkipUiPackagePickerDialog() {
+        btnSelectSkipUiPackages.isEnabled = false
+        tvTestResult.text = "Status: Loading installed packages..."
+
+        uiScope.launch {
+            val selectedSet = AdbConnectionManager.getInstallerSkipUiPackages(this@MainActivity)
+                .toMutableSet()
+
+            val allApps = withContext(Dispatchers.IO) {
+                loadInstalledAppsForPicker(selectedSet)
+            }
+            btnSelectSkipUiPackages.isEnabled = true
+
+            if (isFinishing || isDestroyed) return@launch
+
+            val dp = resources.displayMetrics.density
+            fun dpPx(v: Int): Int = (v * dp).toInt()
+
+            val container = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dpPx(16), dpPx(10), dpPx(16), dpPx(4))
+            }
+
+            val etSearch = EditText(this@MainActivity).apply {
+                hint = "Search apps or type a package name"
+                isSingleLine = true
+            }
+            container.addView(etSearch)
+
+            val cbShowSystem = CheckBox(this@MainActivity).apply {
+                text = "Show system apps"
+                isChecked = false
+            }
+            container.addView(cbShowSystem)
+
+            val actionsRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            val btnSelectVisible = Button(this@MainActivity).apply {
+                text = "Select All"
+                textSize = 12f
+            }
+            val btnClearAll = Button(this@MainActivity).apply {
+                text = "Clear"
+                textSize = 12f
+            }
+            val btnAddCustom = Button(this@MainActivity).apply {
+                text = "Add Typed"
+                textSize = 12f
+            }
+            val btnLp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            actionsRow.addView(btnSelectVisible, btnLp)
+            actionsRow.addView(btnClearAll, btnLp)
+            actionsRow.addView(btnAddCustom, btnLp)
+            container.addView(actionsRow)
+
+            val tvCount = TextView(this@MainActivity).apply {
+                textSize = 12f
+                setPadding(0, dpPx(4), 0, dpPx(6))
+            }
+            container.addView(tvCount)
+
+            val listView = ListView(this@MainActivity).apply {
+                choiceMode = ListView.CHOICE_MODE_MULTIPLE
+            }
+            container.addView(
+                listView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dpPx(320))
+            )
+
+            val workingApps = allApps.toMutableList()
+            var displayedEntries: List<InstalledAppEntry> = emptyList()
+
+            fun updateCountLabel() {
+                tvCount.text = "Selected: ${selectedSet.size} package(s)"
+            }
+
+            fun refreshList() {
+                val query = etSearch.text.toString().trim().lowercase(Locale.getDefault())
+                val includeSystem = cbShowSystem.isChecked
+
+                displayedEntries = workingApps
+                    .filter { entry ->
+                        val visibleByType = includeSystem || !entry.isSystemApp || entry.packageName in selectedSet
+                        val visibleByQuery = query.isEmpty() ||
+                            entry.label.lowercase(Locale.getDefault()).contains(query) ||
+                            entry.packageName.lowercase(Locale.ROOT).contains(query)
+                        visibleByType && visibleByQuery
+                    }
+                    .sortedWith(
+                        compareByDescending<InstalledAppEntry> { it.packageName in selectedSet }
+                            .thenBy { it.label.lowercase(Locale.getDefault()) }
+                            .thenBy { it.packageName }
+                    )
+
+                val displayLabels = displayedEntries.map { "${it.label}\n${it.packageName}" }
+                listView.adapter = ArrayAdapter(
+                    this@MainActivity,
+                    android.R.layout.simple_list_item_multiple_choice,
+                    displayLabels
+                )
+                for (i in displayedEntries.indices) {
+                    listView.setItemChecked(i, displayedEntries[i].packageName in selectedSet)
+                }
+                updateCountLabel()
+            }
+
+            listView.setOnItemClickListener { _, _, position, _ ->
+                val item = displayedEntries.getOrNull(position) ?: return@setOnItemClickListener
+                if (listView.isItemChecked(position)) {
+                    selectedSet.add(item.packageName)
+                } else {
+                    selectedSet.remove(item.packageName)
+                }
+                updateCountLabel()
+            }
+
+            etSearch.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    refreshList()
+                }
+            })
+
+            cbShowSystem.setOnCheckedChangeListener { _, _ -> refreshList() }
+
+            btnSelectVisible.setOnClickListener {
+                for (i in displayedEntries.indices) {
+                    selectedSet.add(displayedEntries[i].packageName)
+                    listView.setItemChecked(i, true)
+                }
+                updateCountLabel()
+            }
+
+            btnClearAll.setOnClickListener {
+                selectedSet.clear()
+                for (i in displayedEntries.indices) {
+                    listView.setItemChecked(i, false)
+                }
+                updateCountLabel()
+            }
+
+            btnAddCustom.setOnClickListener {
+                val typed = etSearch.text.toString().trim()
+                val validPkg = Regex("""^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$""").matches(typed)
+                if (!validPkg) {
+                    showToast("Enter a valid package name (e.g. com.example.app)", longDuration = false)
+                    return@setOnClickListener
+                }
+                selectedSet.add(typed)
+                if (workingApps.none { it.packageName.equals(typed, ignoreCase = true) }) {
+                    workingApps.add(
+                        InstalledAppEntry(
+                            packageName = typed,
+                            label = "$typed (custom)",
+                            isSystemApp = false
+                        )
+                    )
+                }
+                etSearch.text.clear()
+                refreshList()
+            }
+
+            refreshList()
+
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Skip UI Packages")
+                .setView(container)
+                .setPositiveButton("Save") { _, _ ->
+                    AdbConnectionManager.setInstallerSkipUiPackages(this@MainActivity, selectedSet)
+                    updateSkipUiControlsVisibility()
+                    tvTestResult.text =
+                        "Status: Saved ${selectedSet.size} Skip-UI package(s)."
+                    refreshStatus()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun loadInstalledAppsForPicker(preselected: Set<String>): List<InstalledAppEntry> {
+        val pm = packageManager
+        val installed = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+        }.getOrDefault(emptyList())
+
+        val byPkg = LinkedHashMap<String, InstalledAppEntry>()
+        for (app in installed) {
+            val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+            val label = runCatching { pm.getApplicationLabel(app).toString() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+                ?: app.packageName
+            byPkg[app.packageName] = InstalledAppEntry(
+                packageName = app.packageName,
+                label = label,
+                isSystemApp = isSystem
+            )
+        }
+
+        for (pkg in preselected) {
+            if (!byPkg.containsKey(pkg)) {
+                byPkg[pkg] = InstalledAppEntry(
+                    packageName = pkg,
+                    label = "$pkg (not installed)",
+                    isSystemApp = false
+                )
+            }
+        }
+
+        return byPkg.values.toList()
     }
 
     private fun showToast(message: String, longDuration: Boolean = true) {
@@ -465,6 +750,12 @@ class MainActivity : AppCompatActivity() {
         cbNotifyWhenDone.isChecked = AdbConnectionManager.isNotifyWhenDoneEnabled(this)
         cbEnablePackageInstaller.isChecked = AdbConnectionManager.isPackageInstallerEnabled(this)
         cbInstallerSkipUi.isChecked = AdbConnectionManager.isInstallerSkipUi(this)
+        if (AdbConnectionManager.isInstallerSkipUiAllPackages(this)) {
+            rbSkipUiAllPackages.isChecked = true
+        } else {
+            rbSkipUiSelectedPackages.isChecked = true
+        }
+        updateSkipUiControlsVisibility()
         cbInstallerUsePlayStore.isChecked = AdbConnectionManager.isInstallerUsePlayStore(this)
         cbInstallerAllowDowngrade.isChecked = AdbConnectionManager.isInstallerAllowDowngrade(this)
         cbInstallerAllowTest.isChecked = AdbConnectionManager.isInstallerAllowTest(this)
@@ -773,6 +1064,8 @@ class MainActivity : AppCompatActivity() {
         val adbEnabled = AdbConnectionManager.isAdbEnabled(this)
         val installerEnabled = AdbConnectionManager.isPackageInstallerEnabled(this)
         val skipUi = AdbConnectionManager.isInstallerSkipUi(this)
+        val skipUiAll = AdbConnectionManager.isInstallerSkipUiAllPackages(this)
+        val skipUiPkgCount = AdbConnectionManager.getInstallerSkipUiPackages(this).size
 
         val timeoutMs = runCatching {
             Settings.Global.getLong(contentResolver, "adb_allowed_connection_time", -1L)
@@ -795,7 +1088,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val installerLabel = when {
-            installerEnabled && skipUi -> "Enabled (Skip UI)"
+            installerEnabled && skipUi && skipUiAll -> "Enabled (Skip UI: All)"
+            installerEnabled && skipUi -> "Enabled (Skip UI: $skipUiPkgCount selected)"
             installerEnabled -> "Enabled"
             else -> "Disabled"
         }

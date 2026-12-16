@@ -1,6 +1,7 @@
 package anu.autotcpip
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -55,6 +56,11 @@ data class PostPairingResult(
     val writeSecureGranted: Boolean,
     val timeoutDisabled: Boolean,
     val detail: String
+)
+
+data class SelfUpdateInfo(
+    val previousVersion: String?,
+    val targetVersion: String?
 )
 
 sealed class CurrentWifiSsidResult {
@@ -130,20 +136,28 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_LAST_A11Y_ACTION = "last_a11y_action"
         private const val KEY_AUTO_PAIRING_DEADLINE_MS = "auto_pairing_deadline_ms"
         private const val KEY_INSTALLER_SKIP_UI = "installer_skip_ui"
+        private const val KEY_INSTALLER_SKIP_UI_ALL_PACKAGES = "installer_skip_ui_all_packages"
+        private const val KEY_INSTALLER_SKIP_UI_PACKAGES = "installer_skip_ui_packages"
         private const val KEY_INSTALLER_USE_PLAY_STORE = "installer_use_play_store"
         private const val KEY_INSTALLER_ALLOW_DOWNGRADE = "installer_allow_downgrade"
         private const val KEY_INSTALLER_ALLOW_TEST = "installer_allow_test"
         private const val KEY_INSTALLER_GRANT_PERMS = "installer_grant_perms"
         private const val KEY_INSTALLER_BYPASS_LOW_SDK = "installer_bypass_low_sdk"
+        private const val KEY_SELF_UPDATE_PENDING_AT_MS = "self_update_pending_at_ms"
+        private const val KEY_SELF_UPDATE_PREV_VERSION = "self_update_prev_version"
+        private const val KEY_SELF_UPDATE_TARGET_VERSION = "self_update_target_version"
 
         private const val STATUS_CHANNEL_ID = "adb_tcpip_status_channel"
         private const val PROGRESS_CHANNEL_ID = "adb_background_work_channel"
         private const val AUTO_PAIRING_CHANNEL_ID = "adb_auto_pairing_channel"
+        private const val INSTALLER_RESULT_CHANNEL_ID = "adb_pkg_install_result_channel"
         private const val STATUS_NOTIFICATION_ID = 2001
         private const val PROGRESS_NOTIFICATION_ID = 2002
         private const val PROGRESS_STOP_REQ_CODE = 2003
         private const val AUTO_PAIRING_NOTIFICATION_ID = 2004
         private const val AUTO_PAIRING_STOP_REQ_CODE = 2005
+        private const val INSTALLER_PROGRESS_NOTIFICATION_ID = 3001
+        private const val SELF_UPDATE_NOTIFICATION_ID = 3099
 
         const val API_ANDROID_17 = 37
         const val PERMISSION_ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -161,14 +175,6 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
         }
 
-        /**
-         * Reads all output from a libadb-android AdbStream safely.
-         *
-         * In libadb-android 3.1.1, AdbStream.read() / AdbInputStream.read() throws
-         * IOException("Stream closed.") instead of returning -1 when adbd finishes a
-         * one-shot command and sends CLSE. Treat that condition as normal EOF and
-         * return everything read before CLSE.
-         */
         fun readStreamText(stream: AdbStream): String {
             val baos = ByteArrayOutputStream()
             val buf = ByteArray(4096)
@@ -312,6 +318,31 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             prefs(context).edit().putBoolean(KEY_INSTALLER_SKIP_UI, value).apply()
         }
 
+        fun isInstallerSkipUiAllPackages(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_SKIP_UI_ALL_PACKAGES, true)
+
+        fun setInstallerSkipUiAllPackages(context: Context, allPackages: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_SKIP_UI_ALL_PACKAGES, allPackages).apply()
+        }
+
+        fun getInstallerSkipUiPackages(context: Context): Set<String> {
+            val stored = prefs(context).getStringSet(KEY_INSTALLER_SKIP_UI_PACKAGES, null)
+                ?: return emptySet()
+            return stored.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        }
+
+        fun setInstallerSkipUiPackages(context: Context, packages: Set<String>) {
+            val clean = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            prefs(context).edit().putStringSet(KEY_INSTALLER_SKIP_UI_PACKAGES, clean).apply()
+        }
+
+        fun shouldSkipUiForPackage(context: Context, packageName: String?): Boolean {
+            if (!isInstallerSkipUi(context)) return false
+            if (isInstallerSkipUiAllPackages(context)) return true
+            val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+            return getInstallerSkipUiPackages(context).any { it.equals(pkg, ignoreCase = true) }
+        }
+
         fun isInstallerUsePlayStore(context: Context): Boolean =
             prefs(context).getBoolean(KEY_INSTALLER_USE_PLAY_STORE, true)
 
@@ -345,6 +376,97 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         fun setInstallerBypassLowSdk(context: Context, value: Boolean) {
             prefs(context).edit().putBoolean(KEY_INSTALLER_BYPASS_LOW_SDK, value).apply()
+        }
+
+        @SuppressLint("ApplySharedPref")
+        fun markSelfUpdatePending(
+            context: Context,
+            previousVersion: String?,
+            targetVersion: String?
+        ) {
+            prefs(context).edit()
+                .putLong(KEY_SELF_UPDATE_PENDING_AT_MS, System.currentTimeMillis())
+                .putString(KEY_SELF_UPDATE_PREV_VERSION, previousVersion)
+                .putString(KEY_SELF_UPDATE_TARGET_VERSION, targetVersion)
+                .commit()
+        }
+
+        fun clearSelfUpdatePending(context: Context) {
+            prefs(context).edit()
+                .remove(KEY_SELF_UPDATE_PENDING_AT_MS)
+                .remove(KEY_SELF_UPDATE_PREV_VERSION)
+                .remove(KEY_SELF_UPDATE_TARGET_VERSION)
+                .apply()
+        }
+
+        fun consumeSelfUpdateInfo(
+            context: Context,
+            maxAgeMs: Long = 10L * 60L * 1000L
+        ): SelfUpdateInfo? {
+            val sp = prefs(context)
+            val ts = sp.getLong(KEY_SELF_UPDATE_PENDING_AT_MS, 0L)
+            val prev = sp.getString(KEY_SELF_UPDATE_PREV_VERSION, null)
+            val target = sp.getString(KEY_SELF_UPDATE_TARGET_VERSION, null)
+            clearSelfUpdatePending(context)
+
+            if (ts <= 0L) return null
+            val age = System.currentTimeMillis() - ts
+            if (age < 0L || age > maxAgeMs) return null
+            return SelfUpdateInfo(previousVersion = prev, targetVersion = target)
+        }
+
+        fun postSelfUpdateNotification(context: Context, title: String, text: String) {
+            val appContext = context.applicationContext
+            runCatching {
+                val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
+                nm.cancel(INSTALLER_PROGRESS_NOTIFICATION_ID)
+
+                if (!hasNotificationPermission(appContext)) return
+
+                val resultChannel = NotificationChannel(
+                    INSTALLER_RESULT_CHANNEL_ID,
+                    "ADB Package Installer Results",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Notifies when background package installation or self-update succeeds or fails."
+                }
+                nm.createNotificationChannel(resultChannel)
+
+                val openIntent = Intent(appContext, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val contentPendingIntent = PendingIntent.getActivity(
+                    appContext,
+                    SELF_UPDATE_NOTIFICATION_ID,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                val openActionPendingIntent = PendingIntent.getActivity(
+                    appContext,
+                    SELF_UPDATE_NOTIFICATION_ID + 10_000,
+                    openIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val notification = NotificationCompat.Builder(appContext, INSTALLER_RESULT_CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_adb)
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setContentIntent(contentPendingIntent)
+                    .setAutoCancel(true)
+                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .addAction(
+                        android.R.drawable.ic_media_play,
+                        "Open",
+                        openActionPendingIntent
+                    )
+                    .build()
+
+                nm.notify(SELF_UPDATE_NOTIFICATION_ID, notification)
+            }.onFailure { err ->
+                Log.w(TAG, "Failed posting self-update notification: ${err.message}")
+            }
         }
 
         fun isAdbEnabled(context: Context): Boolean {

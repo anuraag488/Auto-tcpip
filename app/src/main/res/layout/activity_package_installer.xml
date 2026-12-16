@@ -102,13 +102,36 @@
                 android:layout_marginTop="8dp"
                 android:text="Close" />
 
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Installation Logs"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnCopyInstallLog"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Copy Logs" />
+            </LinearLayout>
+
             <TextView
                 android:id="@+id/tvInstallLog"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="14dp"
+                android:layout_marginTop="6dp"
                 android:fontFamily="monospace"
                 android:text="Log: Waiting..."
+                android:textIsSelectable="true"
                 android:textSize="12sp" />
 
         </LinearLayout>

@@ -1,6 +1,7 @@
 package anu.autotcpip
 
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -41,9 +42,11 @@ class PackageInstallerActivity : AppCompatActivity() {
     private lateinit var btnStartInstall: Button
     private lateinit var btnOpenInstalledApp: Button
     private lateinit var btnCloseInstaller: Button
+    private lateinit var btnCopyInstallLog: Button
     private lateinit var tvInstallLog: TextView
 
     private val logLines = ArrayList<String>()
+    private var uiInitialized: Boolean = false
     private var preparedBundle: PreparedPackageBundle? = null
     private var pendingSkipUiUris: List<Uri>? = null
     private var installedPackageName: String? = null
@@ -55,12 +58,12 @@ class PackageInstallerActivity : AppCompatActivity() {
         val pendingSkip = pendingSkipUiUris
         pendingSkipUiUris = null
         if (granted) {
-            if (pendingSkip != null && AdbConnectionManager.isInstallerSkipUi(this)) {
+            if (pendingSkip != null) {
                 launchHeadlessInstallAndFinish(pendingSkip)
             } else {
                 startInstall()
             }
-        } else {
+        } else if (uiInitialized) {
             appendLog("Local network permission (ACCESS_LOCAL_NETWORK) denied; cannot connect to local ADB.")
         }
     }
@@ -70,15 +73,65 @@ class PackageInstallerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val uris = extractUrisFromIntent(intent)
+        val skipUiEnabled = AdbConnectionManager.isInstallerSkipUi(this)
+        val skipAllPackages = AdbConnectionManager.isInstallerSkipUiAllPackages(this)
 
-        if (uris.isNotEmpty() &&
-            AdbConnectionManager.isInstallerSkipUi(this) &&
-            AdbConnectionManager.hasLocalNetworkPermission(this)
-        ) {
-            launchHeadlessInstallAndFinish(uris)
+        // Fast path 1: Skip UI for ALL packages
+        if (uris.isNotEmpty() && skipUiEnabled && skipAllPackages) {
+            if (AdbConnectionManager.hasLocalNetworkPermission(this)) {
+                launchHeadlessInstallAndFinish(uris)
+                return
+            }
+            initInstallerUi()
+            requestLocalNetworkForHeadless(uris)
             return
         }
 
+        // Fast path 2: Skip UI for SELECTED packages -> zero-copy peek packageName first
+        if (uris.isNotEmpty() &&
+            skipUiEnabled &&
+            !skipAllPackages &&
+            AdbConnectionManager.getInstallerSkipUiPackages(this).isNotEmpty()
+        ) {
+            uiScope.launch {
+                val peekedPkg = runCatching {
+                    AdbPackageInstaller.peekPackageName(applicationContext, uris)
+                }.getOrNull()
+
+                if (isFinishing || isDestroyed) return@launch
+
+                if (AdbConnectionManager.shouldSkipUiForPackage(this@PackageInstallerActivity, peekedPkg)) {
+                    if (AdbConnectionManager.hasLocalNetworkPermission(this@PackageInstallerActivity)) {
+                        launchHeadlessInstallAndFinish(uris)
+                    } else {
+                        initInstallerUi()
+                        requestLocalNetworkForHeadless(uris)
+                    }
+                    return@launch
+                }
+
+                initInstallerUi()
+                AdbPackageInstaller.cleanupStaleTempDirs(this@PackageInstallerActivity)
+                inspectUris(uris)
+            }
+            return
+        }
+
+        // Standard interactive UI path
+        initInstallerUi()
+        AdbPackageInstaller.cleanupStaleTempDirs(this)
+
+        if (uris.isEmpty()) {
+            tvInstallerSummary.text = "No package file received."
+            appendLog("Error: Intent did not include a readable package URI.")
+            return
+        }
+
+        inspectUris(uris)
+    }
+
+    private fun initInstallerUi() {
+        if (uiInitialized) return
         setContentView(R.layout.activity_package_installer)
 
         rootContainer = findViewById(R.id.installerRootContainer)
@@ -93,6 +146,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         btnStartInstall = findViewById(R.id.btnStartInstall)
         btnOpenInstalledApp = findViewById(R.id.btnOpenInstalledApp)
         btnCloseInstaller = findViewById(R.id.btnCloseInstaller)
+        btnCopyInstallLog = findViewById(R.id.btnCopyInstallLog)
         tvInstallLog = findViewById(R.id.tvInstallLog)
 
         applySystemBarInsets()
@@ -108,25 +162,15 @@ class PackageInstallerActivity : AppCompatActivity() {
         btnStartInstall.setOnClickListener { startInstall() }
         btnOpenInstalledApp.setOnClickListener { openInstalledApp() }
         btnCloseInstaller.setOnClickListener { finish() }
+        btnCopyInstallLog.setOnClickListener { copyLogsToClipboard() }
 
-        AdbPackageInstaller.cleanupStaleTempDirs(this)
+        uiInitialized = true
+    }
 
-        if (uris.isEmpty()) {
-            tvInstallerSummary.text = "No package file received."
-            appendLog("Error: Intent did not include a readable package URI.")
-            return
-        }
-
-        if (AdbConnectionManager.isInstallerSkipUi(this) &&
-            !AdbConnectionManager.hasLocalNetworkPermission(this)
-        ) {
-            pendingSkipUiUris = uris
-            tvInstallerSummary.text = "Local Network permission is required on Android 17+ for background ADB install."
-            requestLocalNetworkPerm.launch(AdbConnectionManager.PERMISSION_ACCESS_LOCAL_NETWORK)
-            return
-        }
-
-        inspectUris(uris)
+    private fun requestLocalNetworkForHeadless(uris: List<Uri>) {
+        pendingSkipUiUris = uris
+        tvInstallerSummary.text = "Local Network permission is required on Android 17+ for background ADB install."
+        requestLocalNetworkPerm.launch(AdbConnectionManager.PERMISSION_ACCESS_LOCAL_NETWORK)
     }
 
     private fun launchHeadlessInstallAndFinish(uris: List<Uri>) {
@@ -140,6 +184,38 @@ class PackageInstallerActivity : AppCompatActivity() {
             ).show()
         }
         finish()
+    }
+
+    private fun copyLogsToClipboard() {
+        val summaryText = tvInstallerSummary.text?.toString()?.trim().orEmpty()
+        val logsText = if (logLines.isNotEmpty()) {
+            logLines.joinToString("\n")
+        } else {
+            tvInstallLog.text?.toString()?.trim().orEmpty()
+        }
+
+        val fullText = buildString {
+            if (summaryText.isNotEmpty()) {
+                appendLine("=== Package Summary ===")
+                appendLine(summaryText)
+                appendLine()
+            }
+            appendLine("=== Installation Logs ===")
+            append(logsText)
+        }.trim()
+
+        if (fullText.isEmpty()) {
+            Toast.makeText(applicationContext, "No logs to copy yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val clipboard = getSystemService(ClipboardManager::class.java)
+        if (clipboard != null) {
+            clipboard.setPrimaryClip(ClipData.newPlainText("Installation Logs", fullText))
+            Toast.makeText(applicationContext, "Installation logs copied", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(applicationContext, "Clipboard service unavailable", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun applySystemBarInsets() {
@@ -294,6 +370,20 @@ class PackageInstallerActivity : AppCompatActivity() {
 
             isInstalling = false
             pbInstallProgress.progress = if (result.success) 100 else 0
+
+            if (result.success && result.selfUpdateDetached) {
+                btnStartInstall.text = "Updating app..."
+                btnStartInstall.isEnabled = false
+                btnOpenInstalledApp.visibility = View.GONE
+                appendLog(result.message)
+                Toast.makeText(
+                    applicationContext,
+                    "Updating app... Notification will appear when done.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+
             btnStartInstall.text = if (result.success) "Reinstall via Local ADB" else "Retry Install"
             btnStartInstall.isEnabled = true
 
@@ -323,10 +413,12 @@ class PackageInstallerActivity : AppCompatActivity() {
 
     private fun appendLog(line: String) {
         logLines.add(line)
-        if (logLines.size > 80) {
+        if (logLines.size > MAX_LOG_LINES) {
             logLines.removeAt(0)
         }
-        tvInstallLog.text = logLines.joinToString("\n")
+        if (uiInitialized) {
+            tvInstallLog.text = logLines.joinToString("\n")
+        }
     }
 
     override fun onDestroy() {
@@ -337,6 +429,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val MAX_LOG_LINES = 500
         const val EXTRA_PACKAGE_URIS = "extra_package_uris"
 
         fun createIntent(context: Context, uris: ArrayList<Uri>): Intent {

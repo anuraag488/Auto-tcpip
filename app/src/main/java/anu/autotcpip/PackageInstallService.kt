@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
@@ -167,7 +168,17 @@ class PackageInstallService : Service() {
                 onLog = { Log.d(TAG, it) }
             )
 
-            if (result.success) {
+            if (result.success && result.selfUpdateDetached) {
+                updateProgressNotification(
+                    title = "Updating $displayLabel...",
+                    text = "Finalizing self-update; notification will appear when Android finishes.",
+                    progress = 98,
+                    indeterminate = true,
+                    force = true
+                )
+                // Give detached install-commit time to replace the package (PackageReplacedReceiver posts final alert)
+                delay(5_000L)
+            } else if (result.success) {
                 val versionSuffix = bundle.versionName?.let { " v$it" }.orEmpty()
                 val detail = buildString {
                     append(bundle.packageName ?: bundle.displayTitle)

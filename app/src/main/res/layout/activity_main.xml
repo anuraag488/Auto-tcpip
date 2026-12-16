@@ -185,6 +185,58 @@
                 android:layout_height="wrap_content"
                 android:text="Skip installer UI and install immediately (via notification)" />
 
+            <LinearLayout
+                android:id="@+id/llSkipUiScope"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingStart="24dp"
+                android:paddingBottom="6dp"
+                android:visibility="gone">
+
+                <RadioGroup
+                    android:id="@+id/rgSkipUiMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <RadioButton
+                        android:id="@+id/rbSkipUiAllPackages"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="All packages" />
+
+                    <RadioButton
+                        android:id="@+id/rbSkipUiSelectedPackages"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Selected packages only" />
+                </RadioGroup>
+
+                <LinearLayout
+                    android:id="@+id/llSkipUiSelectedControls"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="4dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/tvSkipUiSelectedSummary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Selected packages: None"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/btnSelectSkipUiPackages"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:text="Select Packages..." />
+                </LinearLayout>
+            </LinearLayout>
+
             <CheckBox
                 android:id="@+id/cbInstallerUsePlayStore"
                 android:layout_width="match_parent"

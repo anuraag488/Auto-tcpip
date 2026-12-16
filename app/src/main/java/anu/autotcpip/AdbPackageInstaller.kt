@@ -91,7 +91,8 @@ data class PreparedPackageBundle(
 data class InstallResult(
     val success: Boolean,
     val packageName: String?,
-    val message: String
+    val message: String,
+    val selfUpdateDetached: Boolean = false
 )
 
 object AdbPackageInstaller {
@@ -145,6 +146,112 @@ object AdbPackageInstaller {
             if (dir.lastModified() < cutoff) {
                 runCatching { dir.deleteRecursively() }
             }
+        }
+    }
+
+    /**
+     * Lightweight zero-copy peek to read the target packageName from APK/bundle URIs
+     * so Skip-UI selected-package filtering can decide whether to run headless without copying.
+     */
+    suspend fun peekPackageName(
+        context: Context,
+        uris: List<Uri>
+    ): String? = withContext(Dispatchers.IO) {
+        if (uris.isEmpty()) return@withContext null
+        val appContext = context.applicationContext
+
+        if (uris.size > 1) {
+            val candidate = uris.firstOrNull { uri ->
+                val n = queryDisplayName(appContext, uri)?.lowercase(Locale.ROOT).orEmpty()
+                n == "base.apk" || n.contains("base-master")
+            } ?: uris.first()
+            val resolved = resolveReadableFileFromUri(appContext, candidate)
+            return@withContext readSingleApkMetadataZeroCopy(appContext, candidate, resolved)?.packageName
+        }
+
+        val uri = uris.first()
+        val originalName = queryDisplayName(appContext, uri) ?: "package.apk"
+        val mimeType = runCatching { appContext.contentResolver.getType(uri) }.getOrNull().orEmpty()
+        val resolvedFile = resolveReadableFileFromUri(appContext, uri)
+        val isDirectApk = originalName.endsWith(".apk", ignoreCase = true) ||
+            mimeType.equals("application/vnd.android.package-archive", ignoreCase = true)
+
+        if (isDirectApk) {
+            return@withContext readSingleApkMetadataZeroCopy(appContext, uri, resolvedFile)?.packageName
+        }
+
+        var archive: ZipArchiveSource? = null
+        try {
+            if (resolvedFile != null) {
+                archive = runCatching { FileZipSource(resolvedFile, "peek") }.getOrNull()
+            }
+            if (archive == null) {
+                val pfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+                if (pfd != null) {
+                    archive = runCatching { ChannelZipSource(pfd, "peek") }
+                        .onFailure { runCatching { pfd.close() } }
+                        .getOrNull()
+                }
+            }
+            val openArchive = archive ?: return@withContext null
+            val fileEntries = openArchive.entries.filter { !it.isDirectory }
+
+            // 1. bundletool toc.pb
+            fileEntries.firstOrNull {
+                it.name.equals("toc.pb", ignoreCase = true) || it.name.endsWith("/toc.pb", ignoreCase = true)
+            }?.let { tocEntry ->
+                val pkg = runCatching {
+                    val bytes = openArchive.openEntry(tocEntry).use { readBoundedBytes(it, 8 * 1024 * 1024) }
+                    BundleToolTocParser.parse(bytes)?.packageName
+                }.getOrNull()
+                if (!pkg.isNullOrBlank()) return@withContext pkg
+            }
+
+            // 2. XAPK manifest.json
+            fileEntries.firstOrNull {
+                it.name.equals("manifest.json", ignoreCase = true) || it.name.endsWith("/manifest.json", ignoreCase = true)
+            }?.let { entry ->
+                val pkg = runCatching {
+                    val txt = openArchive.openEntry(entry).bufferedReader().use { it.readText() }
+                    JSONObject(txt).optString("package_name").takeIf { it.isNotBlank() }
+                }.getOrNull()
+                if (!pkg.isNullOrBlank()) return@withContext pkg
+            }
+
+            // 3. APKM info.json
+            fileEntries.firstOrNull {
+                it.name.equals("info.json", ignoreCase = true) || it.name.endsWith("/info.json", ignoreCase = true)
+            }?.let { entry ->
+                val pkg = runCatching {
+                    val txt = openArchive.openEntry(entry).bufferedReader().use { it.readText() }
+                    JSONObject(txt).optString("pname").takeIf { it.isNotBlank() }
+                }.getOrNull()
+                if (!pkg.isNullOrBlank()) return@withContext pkg
+            }
+
+            // 4. Renamed single APK (root AndroidManifest.xml)
+            readManifestFromZipArchive(openArchive)?.packageName?.takeIf { it.isNotBlank() }?.let {
+                return@withContext it
+            }
+
+            // 5. Fallback: base/master APK inside bundle
+            val apkEntries = fileEntries.filter {
+                !it.name.startsWith("__MACOSX/") && !it.name.contains("/._") && it.name.endsWith(".apk", ignoreCase = true)
+            }
+            val baseEntry = apkEntries.firstOrNull { entry ->
+                val lower = entry.name.substringAfterLast('/').lowercase(Locale.ROOT)
+                lower == "base.apk" || lower == "base-master.apk" ||
+                    lower.matches(Regex("""base-master_\d+\.apk""")) || lower == "universal.apk"
+            } ?: apkEntries.maxByOrNull { it.uncompressedSize }
+
+            if (baseEntry != null) {
+                return@withContext runCatching {
+                    openArchive.openEntry(baseEntry).use { readManifestFromApkStream(it)?.packageName }
+                }.getOrNull()
+            }
+            null
+        } finally {
+            runCatching { archive?.close() }
         }
     }
 
@@ -898,8 +1005,9 @@ object AdbPackageInstaller {
             onLog(createOutput.ifEmpty { "(no output)" })
 
             val match = Regex("""\[(\d+)]""").find(createOutput)
-            sessionId = match?.groupValues?.getOrNull(1)
-            if (sessionId.isNullOrEmpty() || !createOutput.contains("Success", ignoreCase = true)) {
+            val parsedSessionId = match?.groupValues?.getOrNull(1)
+            sessionId = parsedSessionId
+            if (parsedSessionId.isNullOrEmpty() || !createOutput.contains("Success", ignoreCase = true)) {
                 return@withContext InstallResult(
                     success = false,
                     packageName = bundle.packageName,
@@ -914,7 +1022,7 @@ object AdbPackageInstaller {
                 val label = "${item.sourceLabel} (${formatBytes(item.sizeBytes)})"
                 onLog("Streaming [${idx + 1}/${apksToInstall.size}] $label...")
 
-                val writeCmd = "cmd package install-write -S ${item.sizeBytes} $sessionId ${item.splitName} -"
+                val writeCmd = "cmd package install-write -S ${item.sizeBytes} $parsedSessionId ${item.splitName} -"
                 val inputStream: InputStream = when {
                     item.localFile != null -> FileInputStream(item.localFile)
                     item.sourceUri != null -> {
@@ -944,7 +1052,8 @@ object AdbPackageInstaller {
                 onLog(writeResponse.ifEmpty { "(no output)" })
 
                 if (!writeResponse.contains("Success", ignoreCase = true)) {
-                    abandonSessionQuietly(activeShell, sessionId)
+                    abandonSessionQuietly(activeShell, parsedSessionId)
+                    sessionId = null
                     return@withContext InstallResult(
                         success = false,
                         packageName = bundle.packageName,
@@ -979,13 +1088,56 @@ object AdbPackageInstaller {
                 }
             }
 
+            // 4. Commit install session (detach when updating our own package so SIGHUP/SIGPIPE can't abort it)
+            val isSelfUpdate = !bundle.packageName.isNullOrBlank() &&
+                bundle.packageName.equals(appContext.packageName, ignoreCase = true)
+
+            if (isSelfUpdate) {
+                onProgress(95, "Detaching self-update commit...")
+                val prevVer = readCurrentSelfVersionLabel(appContext)
+                val targetVer = formatVersionLabel(bundle.versionName, bundle.versionCode)
+                AdbConnectionManager.markSelfUpdatePending(appContext, prevVer, targetVer)
+
+                val detachedCommitCmd =
+                    "if command -v setsid >/dev/null 2>&1; then " +
+                        "setsid sh -c 'trap \"\" HUP PIPE; sleep 1; cmd package install-commit $parsedSessionId' </dev/null >/dev/null 2>&1 & " +
+                        "else (trap '' HUP PIPE; sleep 1; cmd package install-commit $parsedSessionId) </dev/null >/dev/null 2>&1 & fi; " +
+                        "echo DETACHED"
+
+                onLog("Self-update detected (${appContext.packageName}); detaching install-commit $parsedSessionId...")
+                val detachOut = activeShell.runCommand(detachedCommitCmd, STEP_TIMEOUT_MS)
+                onLog(detachOut.ifEmpty { "(no output)" })
+
+                if (detachOut.contains("DETACHED", ignoreCase = true)) {
+                    // Prevent catch/finally from abandoning the detached session
+                    sessionId = null
+                    onProgress(100, "Finalizing self-update...")
+                    return@withContext InstallResult(
+                        success = true,
+                        packageName = bundle.packageName,
+                        message = "Self-update commit detached. App will close momentarily and notify once updated.",
+                        selfUpdateDetached = true
+                    )
+                } else {
+                    AdbConnectionManager.clearSelfUpdatePending(appContext)
+                    abandonSessionQuietly(activeShell, parsedSessionId)
+                    sessionId = null
+                    return@withContext InstallResult(
+                        success = false,
+                        packageName = bundle.packageName,
+                        message = "Failed to detach self-update commit: ${detachOut.ifEmpty { "empty response" }}"
+                    )
+                }
+            }
+
             onProgress(94, "Committing installation (${apksToInstall.size} APK(s))...")
-            val commitCmd = "cmd package install-commit $sessionId"
+            val commitCmd = "cmd package install-commit $parsedSessionId"
             onLog("> $commitCmd")
             val commitOutput = activeShell.runCommand(commitCmd, COMMIT_TIMEOUT_MS)
             onLog(commitOutput.ifEmpty { "(no output)" })
 
             if (commitOutput.contains("Success", ignoreCase = true)) {
+                sessionId = null
                 onProgress(100, "Installed successfully.")
                 InstallResult(
                     success = true,
@@ -997,7 +1149,8 @@ object AdbPackageInstaller {
                     }
                 )
             } else {
-                abandonSessionQuietly(activeShell, sessionId)
+                abandonSessionQuietly(activeShell, parsedSessionId)
+                sessionId = null
                 InstallResult(
                     success = false,
                     packageName = bundle.packageName,
@@ -1020,6 +1173,29 @@ object AdbPackageInstaller {
         } finally {
             runCatching { shell?.close() }
             runCatching { manager.disconnect() }
+        }
+    }
+
+    private fun readCurrentSelfVersionLabel(context: Context): String? {
+        return runCatching {
+            val pm = context.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, 0)
+            }
+            formatVersionLabel(info.versionName, info.longVersionCode)
+        }.getOrNull()
+    }
+
+    private fun formatVersionLabel(versionName: String?, versionCode: Long?): String? {
+        val cleanName = versionName?.takeIf { it.isNotBlank() }
+        return when {
+            cleanName != null && versionCode != null -> "v$cleanName ($versionCode)"
+            cleanName != null -> "v$cleanName"
+            versionCode != null -> "build $versionCode"
+            else -> null
         }
     }
 
