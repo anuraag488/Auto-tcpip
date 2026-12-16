@@ -67,7 +67,7 @@
                 android:id="@+id/cbPkgInstallAllSplits"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Install all splits (disable ABI/DPI auto-filter)" />
+                android:text="Install all splits in variant (disable ABI/DPI/language filter)" />
 
             <ProgressBar
                 android:id="@+id/pbInstallProgress"

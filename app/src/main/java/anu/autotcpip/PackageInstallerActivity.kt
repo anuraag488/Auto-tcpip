@@ -71,7 +71,6 @@ class PackageInstallerActivity : AppCompatActivity() {
 
         val uris = extractUrisFromIntent(intent)
 
-        // Headless fast path: skip showing the installer UI and run in PackageInstallService
         if (uris.isNotEmpty() &&
             AdbConnectionManager.isInstallerSkipUi(this) &&
             AdbConnectionManager.hasLocalNetworkPermission(this)
@@ -118,7 +117,6 @@ class PackageInstallerActivity : AppCompatActivity() {
             return
         }
 
-        // On Android 17+ with Skip UI enabled, request ACCESS_LOCAL_NETWORK first then hand off to service
         if (AdbConnectionManager.isInstallerSkipUi(this) &&
             !AdbConnectionManager.hasLocalNetworkPermission(this)
         ) {
@@ -230,6 +228,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         tvInstallerSummary.text = buildString {
             appendLine("File: ${bundle.displayTitle}")
             appendLine("Format: ${bundle.formatLabel}")
+            bundle.variantSummary?.let { appendLine("Variant: $it") }
             bundle.appLabel?.let { appendLine("App: $it") }
             bundle.packageName?.let { appendLine("Package: $it") }
             if (bundle.versionName != null || bundle.versionCode != null) {
@@ -244,7 +243,7 @@ class PackageInstallerActivity : AppCompatActivity() {
             }
             appendLine("APKs to install: ${activeApks.size} (${AdbPackageInstaller.formatBytes(totalSize)})")
             if (bundle.skippedSplitsCount > 0 && !useAll) {
-                appendLine("Auto-filtered: skipped ${bundle.skippedSplitsCount} incompatible ABI/DPI split(s)")
+                appendLine("Auto-filtered: skipped ${bundle.skippedSplitsCount} incompatible ABI/DPI/language split(s)")
             }
             if (bundle.obbFiles.isNotEmpty()) {
                 append("OBB expansion files: ${bundle.obbFiles.size}")
