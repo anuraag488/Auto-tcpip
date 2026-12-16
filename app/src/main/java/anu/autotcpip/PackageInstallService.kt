@@ -133,7 +133,7 @@ class PackageInstallService : Service() {
         var bundle: PreparedPackageBundle? = null
         try {
             updateProgressNotification(
-                title = "Installing package...",
+                title = "Preparing package...",
                 text = "Inspecting ${uris.size} file(s)...",
                 progress = 0,
                 indeterminate = true,
@@ -145,6 +145,16 @@ class PackageInstallService : Service() {
                 uris = uris,
                 onLog = { Log.d(TAG, it) }
             )
+
+            // Snapshot existing installed version BEFORE running install so we know whether this is an update
+            val existingBeforeInstall = AdbPackageInstaller.getInstalledPackageSnapshot(
+                applicationContext,
+                bundle.packageName
+            )
+            val isUpdate = existingBeforeInstall != null
+            val verbIng = if (isUpdate) "Updating" else "Installing"
+            val verbPast = if (isUpdate) "Updated" else "Installed"
+            val verbFail = if (isUpdate) "Update failed" else "Install failed"
 
             val preInstallLabel = bundle.appLabel
                 ?: AdbPackageInstaller.resolveInstalledAppLabel(applicationContext, bundle.packageName)
@@ -161,7 +171,7 @@ class PackageInstallService : Service() {
             )
 
             updateProgressNotification(
-                title = "Installing $preInstallLabel",
+                title = "$verbIng $preInstallLabel",
                 text = "Connecting to local ADB...",
                 progress = 2,
                 indeterminate = false,
@@ -174,7 +184,7 @@ class PackageInstallService : Service() {
                 options = options,
                 onProgress = { pct, step ->
                     updateProgressNotification(
-                        title = "Installing $preInstallLabel",
+                        title = "$verbIng $preInstallLabel",
                         text = step,
                         progress = pct,
                         indeterminate = false,
@@ -190,13 +200,13 @@ class PackageInstallService : Service() {
                 AdbConnectionManager.isInstallerSessionFallbackEnabled(applicationContext)
             ) {
                 if (!packageManager.canRequestPackageInstalls()) {
-                    postUnknownSourcesPermissionNotification(preInstallLabel)
+                    postUnknownSourcesPermissionNotification(preInstallLabel, isUpdate)
                     showToast("Allow 'Install unknown apps' to install without ADB")
                     return
                 }
 
                 updateProgressNotification(
-                    title = "Installing $preInstallLabel (No ADB)",
+                    title = "$verbIng $preInstallLabel (No ADB)",
                     text = "ADB unavailable; using Android PackageInstaller...",
                     progress = 5,
                     indeterminate = false,
@@ -209,7 +219,7 @@ class PackageInstallService : Service() {
                     options = options,
                     onProgress = { pct, step ->
                         updateProgressNotification(
-                            title = "Installing $preInstallLabel (No ADB)",
+                            title = "$verbIng $preInstallLabel (No ADB)",
                             text = step,
                             progress = pct,
                             indeterminate = false,
@@ -217,13 +227,14 @@ class PackageInstallService : Service() {
                         )
                     },
                     onLog = { Log.d(TAG, it) },
-                    onUserConfirmation = null // Receiver posts tap-to-confirm notification in headless mode
+                    onUserConfirmation = null,
+                    existingSnapshot = existingBeforeInstall
                 )
             }
 
             if (result.success && result.awaitingUserConfirmation) {
                 // Tap-to-confirm notification was already posted by SessionInstallResultReceiver;
-                // Receiver will also post the final Installed/Failed notification after user confirms.
+                // Receiver will also post the final Updated/Installed/Failed notification after user confirms.
                 return
             }
 
@@ -242,41 +253,49 @@ class PackageInstallService : Service() {
                     ?: bundle.appLabel?.takeIf { it.isNotBlank() }
                 val titleLabel = installedAppName ?: pkgName ?: bundle.displayTitle
 
-                val versionText = bundle.versionName?.takeIf { it.isNotBlank() }?.let { "v$it" }
+                val installedAfter = AdbPackageInstaller.getInstalledPackageSnapshot(applicationContext, pkgName)
+                val newVerName = installedAfter?.versionName ?: bundle.versionName
+                val newVerCode = installedAfter?.versionCode ?: bundle.versionCode
+                val versionText = AdbPackageInstaller.formatVersionTransition(
+                    previous = existingBeforeInstall,
+                    newVersionName = newVerName,
+                    newVersionCode = newVerCode
+                )
+
                 val detail = buildString {
                     if (!pkgName.isNullOrBlank() && !titleLabel.equals(pkgName, ignoreCase = true)) {
                         append(pkgName)
                     }
                     if (!versionText.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" ")
+                        if (isNotEmpty()) append(" \u2022 ")
                         append(versionText)
                     }
                     if (result.usedFallbackSession) {
-                        if (isNotEmpty()) append(" • ")
+                        if (isNotEmpty()) append(" \u2022 ")
                         append("Android PackageInstaller")
                     } else if (options.setPlayStoreInstaller) {
-                        if (isNotEmpty()) append(" • ")
+                        if (isNotEmpty()) append(" \u2022 ")
                         append("Play Store")
                     }
                     if (isEmpty()) {
-                        append("Installed successfully")
+                        append(if (isUpdate) "Updated successfully" else "Installed successfully")
                     }
                 }
                 postResultNotification(
-                    title = "Installed $titleLabel",
+                    title = "$verbPast $titleLabel",
                     text = detail,
                     launchPackageName = pkgName
                 )
                 if (!AdbConnectionManager.hasNotificationPermission(applicationContext)) {
-                    showToast("Installed $titleLabel")
+                    showToast("$verbPast $titleLabel")
                 }
             } else {
                 postResultNotification(
-                    title = "Install failed: $preInstallLabel",
+                    title = "$verbFail: $preInstallLabel",
                     text = result.message,
                     launchPackageName = null
                 )
-                showToast("Install failed: $preInstallLabel")
+                showToast("$verbFail: $preInstallLabel")
             }
         } catch (e: CancellationException) {
             throw e
@@ -294,7 +313,7 @@ class PackageInstallService : Service() {
         }
     }
 
-    private fun postUnknownSourcesPermissionNotification(displayLabel: String) {
+    private fun postUnknownSourcesPermissionNotification(displayLabel: String, isUpdate: Boolean) {
         if (!AdbConnectionManager.hasNotificationPermission(applicationContext)) return
         val permIntent = Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -309,13 +328,14 @@ class PackageInstallService : Service() {
             permIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val verbLower = if (isUpdate) "update" else "install"
         val notification = NotificationCompat.Builder(this, RESULT_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_adb)
-            .setContentTitle("Permission needed to install $displayLabel")
+            .setContentTitle("Permission needed to $verbLower $displayLabel")
             .setContentText("ADB unavailable. Tap to allow 'Install unknown apps' for Android PackageInstaller fallback.")
             .setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText("ADB unavailable. Tap to allow 'Install unknown apps' for Auto TCP/IP 5555, then retry installing $displayLabel.")
+                    .bigText("ADB unavailable. Tap to allow 'Install unknown apps' for Auto TCP/IP 5555, then retry.")
             )
             .setContentIntent(pi)
             .setAutoCancel(true)

@@ -91,6 +91,11 @@ data class PreparedPackageBundle(
     }
 }
 
+data class InstalledPackageSnapshot(
+    val versionName: String?,
+    val versionCode: Long
+)
+
 data class InstallResult(
     val success: Boolean,
     val packageName: String?,
@@ -143,6 +148,60 @@ object AdbPackageInstaller {
         Regex("""(?:^|[._-])(?:split_)?config[._-](?:b\+([a-z]{2,3})(?:\+[A-Za-z0-9]+)*|([a-z]{2,3})(?:[-_]r?[A-Z]{2})?)\.apk$"""),
         Regex("""^base-([a-z]{2,3})(?:[-_]r?[A-Z]{2})?(?:_\d+)?\.apk$""")
     )
+
+    fun getInstalledPackageSnapshot(context: Context, packageName: String?): InstalledPackageSnapshot? {
+        val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching {
+            val pm = context.applicationContext.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(pkg, 0)
+            }
+            InstalledPackageSnapshot(
+                versionName = info.versionName?.trim()?.takeIf { it.isNotEmpty() },
+                versionCode = info.longVersionCode
+            )
+        }.getOrNull()
+    }
+
+    fun formatVersionTransition(
+        previous: InstalledPackageSnapshot?,
+        newVersionName: String?,
+        newVersionCode: Long?
+    ): String? {
+        val cleanNewName = newVersionName?.trim()?.takeIf { it.isNotEmpty() }
+        if (previous == null) {
+            return when {
+                cleanNewName != null -> "v$cleanNewName"
+                newVersionCode != null -> "build $newVersionCode"
+                else -> null
+            }
+        }
+
+        val oldName = previous.versionName?.trim()?.takeIf { it.isNotEmpty() }
+        val oldCode = previous.versionCode
+
+        return when {
+            oldName != null && cleanNewName != null && oldName != cleanNewName ->
+                "v$oldName \u2192 v$cleanNewName"
+            oldName != null && cleanNewName != null && newVersionCode != null && oldCode != newVersionCode ->
+                "v$cleanNewName ($oldCode \u2192 $newVersionCode)"
+            cleanNewName != null ->
+                "v$cleanNewName"
+            oldName != null && newVersionCode != null && oldCode != newVersionCode ->
+                "v$oldName ($oldCode \u2192 $newVersionCode)"
+            newVersionCode != null && oldCode != newVersionCode ->
+                "build $oldCode \u2192 $newVersionCode"
+            oldName != null ->
+                "v$oldName"
+            newVersionCode != null ->
+                "build $newVersionCode"
+            else ->
+                "build $oldCode"
+        }
+    }
 
     fun resolveInstalledAppLabel(context: Context, packageName: String?): String? {
         val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null

@@ -28,6 +28,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
 
         val meta = SessionPackageInstaller.getSessionMeta(token)
         val resolvedPkg = extraPkg?.takeIf { it.isNotBlank() } ?: meta?.packageName
+        val isUpdate = meta?.isUpdate == true
 
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             if (confirmIntent == null) {
@@ -55,6 +56,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
                 context = appContext,
                 notifId = confirmNotifId,
                 displayLabel = meta?.displayLabel ?: resolvedPkg ?: "Package",
+                isUpdate = isUpdate,
                 confirmIntent = confirmIntent
             )
             SessionPackageInstaller.deliverFinalResult(
@@ -80,9 +82,37 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         }
 
         val finalPkg = extraPkg?.takeIf { it.isNotBlank() } ?: removedMeta?.packageName
+        val finalIsUpdate = removedMeta?.isUpdate == true
+        val prevSnapshot = if (finalIsUpdate && removedMeta != null) {
+            InstalledPackageSnapshot(
+                versionName = removedMeta.previousVersionName,
+                versionCode = removedMeta.previousVersionCode ?: 0L
+            )
+        } else {
+            null
+        }
+
         val isSuccess = status == PackageInstaller.STATUS_SUCCESS
+        val installedAfter = if (isSuccess) {
+            AdbPackageInstaller.getInstalledPackageSnapshot(appContext, finalPkg)
+        } else {
+            null
+        }
+        val newVerName = installedAfter?.versionName ?: removedMeta?.targetVersionName
+        val newVerCode = installedAfter?.versionCode ?: removedMeta?.targetVersionCode
+        val versionText = if (isSuccess) {
+            AdbPackageInstaller.formatVersionTransition(prevSnapshot, newVerName, newVerCode)
+        } else {
+            null
+        }
+
         val message = if (isSuccess) {
-            "Installed successfully via Android PackageInstaller."
+            val actionWord = if (finalIsUpdate) "Updated" else "Installed"
+            if (!versionText.isNullOrBlank()) {
+                "$actionWord successfully ($versionText) via Android PackageInstaller."
+            } else {
+                "$actionWord successfully via Android PackageInstaller."
+            }
         } else {
             formatFailureMessage(status, rawMessage)
         }
@@ -109,24 +139,26 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
                     if (!finalPkg.isNullOrBlank() && !appLabel.equals(finalPkg, ignoreCase = true)) {
                         append(finalPkg)
                     }
-                    removedMeta.versionName?.takeIf { it.isNotBlank() }?.let { ver ->
-                        if (isNotEmpty()) append(" ")
-                        append("v$ver")
+                    if (!versionText.isNullOrBlank()) {
+                        if (isNotEmpty()) append(" \u2022 ")
+                        append(versionText)
                     }
-                    if (isNotEmpty()) append(" • ")
+                    if (isNotEmpty()) append(" \u2022 ")
                     append("Android PackageInstaller")
                 }
+                val verbPast = if (finalIsUpdate) "Updated" else "Installed"
                 postFinalResultNotification(
                     context = appContext,
-                    title = "Installed $appLabel",
+                    title = "$verbPast $appLabel",
                     text = detail,
                     launchPackageName = finalPkg
                 )
             } else {
                 val failLabel = removedMeta.displayLabel.ifBlank { finalPkg ?: "Package" }
+                val verbFail = if (finalIsUpdate) "Update failed" else "Install failed"
                 postFinalResultNotification(
                     context = appContext,
-                    title = "Install failed: $failLabel",
+                    title = "$verbFail: $failLabel",
                     text = message,
                     launchPackageName = null
                 )
@@ -152,6 +184,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         context: Context,
         notifId: Int,
         displayLabel: String,
+        isUpdate: Boolean,
         confirmIntent: Intent
     ) {
         if (!AdbConnectionManager.hasNotificationPermission(context)) return
@@ -176,18 +209,28 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val title = if (isUpdate) "Confirm update: $displayLabel" else "Confirm install: $displayLabel"
+            val shortText = if (isUpdate) {
+                "ADB unavailable. Tap to confirm updating via Android PackageInstaller."
+            } else {
+                "ADB unavailable. Tap to confirm installation via Android PackageInstaller."
+            }
+            val bigText = if (isUpdate) {
+                "ADB unavailable. Tap to confirm updating $displayLabel via Android PackageInstaller."
+            } else {
+                "ADB unavailable. Tap to confirm installing $displayLabel via Android PackageInstaller."
+            }
+            val actionText = if (isUpdate) "Update" else "Install"
+
             val notification = NotificationCompat.Builder(context, CONFIRM_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_adb)
-                .setContentTitle("Confirm install: $displayLabel")
-                .setContentText("ADB unavailable. Tap to confirm installation via Android PackageInstaller.")
-                .setStyle(
-                    NotificationCompat.BigTextStyle()
-                        .bigText("ADB unavailable. Tap to confirm installing $displayLabel via Android PackageInstaller.")
-                )
+                .setContentTitle(title)
+                .setContentText(shortText)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(bigText))
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .addAction(android.R.drawable.ic_input_add, "Install", pi)
+                .addAction(android.R.drawable.ic_input_add, actionText, pi)
                 .build()
 
             nm.notify(notifId, notification)

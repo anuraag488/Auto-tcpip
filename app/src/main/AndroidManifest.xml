@@ -163,5 +163,20 @@
         <receiver
             android:name=".SessionInstallResultReceiver"
             android:exported="false" />
+
+        <activity
+            android:name=".PairingSettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
+        <activity
+            android:name=".InstallerSettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
+        <activity
+            android:name=".AutomationWifiSettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
     </application>
 </manifest>

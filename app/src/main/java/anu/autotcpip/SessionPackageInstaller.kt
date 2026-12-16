@@ -29,7 +29,11 @@ object SessionPackageInstaller {
     data class SessionMeta(
         val packageName: String?,
         val displayLabel: String,
-        val versionName: String?,
+        val isUpdate: Boolean,
+        val previousVersionName: String?,
+        val previousVersionCode: Long?,
+        val targetVersionName: String?,
+        val targetVersionCode: Long?,
         val confirmNotificationId: Int
     )
 
@@ -75,7 +79,8 @@ object SessionPackageInstaller {
         options: InstallOptions,
         onProgress: (percent: Int, step: String) -> Unit,
         onLog: (String) -> Unit,
-        onUserConfirmation: ((Intent) -> Unit)?
+        onUserConfirmation: ((Intent) -> Unit)?,
+        existingSnapshot: InstalledPackageSnapshot? = null
     ): InstallResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val apksToInstall = if (options.installAllSplits) bundle.allApks else bundle.filteredApks
@@ -107,6 +112,10 @@ object SessionPackageInstaller {
             onLog("Note: ${bundle.obbFiles.size} OBB expansion file(s) cannot be copied without ADB.")
         }
 
+        val preExisting = existingSnapshot
+            ?: AdbPackageInstaller.getInstalledPackageSnapshot(appContext, bundle.packageName)
+        val isUpdate = preExisting != null
+
         val packageInstaller = appContext.packageManager.packageInstaller
         val token = UUID.randomUUID().toString()
         val displayLabel = bundle.appLabel
@@ -119,7 +128,11 @@ object SessionPackageInstaller {
         sessionMetas[token] = SessionMeta(
             packageName = bundle.packageName,
             displayLabel = displayLabel,
-            versionName = bundle.versionName,
+            isUpdate = isUpdate,
+            previousVersionName = preExisting?.versionName,
+            previousVersionCode = preExisting?.versionCode,
+            targetVersionName = bundle.versionName,
+            targetVersionCode = bundle.versionCode,
             confirmNotificationId = confirmIdSeq.getAndIncrement()
         )
 
@@ -195,7 +208,6 @@ object SessionPackageInstaller {
             onProgress(94, "Committing session (confirm system prompt if shown)...")
             onLog("Committing Android PackageInstaller session [$sessionId]...")
 
-            // Explicit PendingIntent with FLAG_MUTABLE (required on Android 14+ / API 34-37)
             val callbackIntent = Intent(appContext, SessionInstallResultReceiver::class.java).apply {
                 action = SessionInstallResultReceiver.ACTION_INSTALL_RESULT
                 putExtra(SessionInstallResultReceiver.EXTRA_TOKEN, token)
@@ -233,7 +245,12 @@ object SessionPackageInstaller {
             }
 
             if (result.success) {
-                onProgress(100, if (result.awaitingUserConfirmation) "Awaiting confirmation..." else "Installed successfully.")
+                val doneStep = when {
+                    result.awaitingUserConfirmation -> "Awaiting confirmation..."
+                    isUpdate -> "Updated successfully."
+                    else -> "Installed successfully."
+                }
+                onProgress(100, doneStep)
                 onLog(result.message)
             } else {
                 onLog("FAILED: ${result.message}")

@@ -58,6 +58,8 @@ class PackageInstallerActivity : AppCompatActivity() {
     private var callingPkgName: String? = null
     private var callingAppLabel: String? = null
     private var preparedBundle: PreparedPackageBundle? = null
+    private var preInstallSnapshot: InstalledPackageSnapshot? = null
+    private var activeRunExistingSnapshot: InstalledPackageSnapshot? = null
     private var pendingSkipUiUris: List<Uri>? = null
     private var pendingSessionAfterPerm: Boolean = false
     private var installedPackageName: String? = null
@@ -254,10 +256,6 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Safely updates Material 3 LinearProgressIndicator without triggering
-     * BaseProgressIndicator's visible-mode switch IllegalStateException.
-     */
     private fun showIndeterminateProgress(stepText: String) {
         llProgressContainer.visibility = View.VISIBLE
         tvProgressStep.text = stepText
@@ -399,13 +397,24 @@ class PackageInstallerActivity : AppCompatActivity() {
                     onLog = { line -> runOnUiThread { appendLog(line) } }
                 )
                 preparedBundle = bundle
+                preInstallSnapshot = AdbPackageInstaller.getInstalledPackageSnapshot(
+                    this@PackageInstallerActivity,
+                    bundle.packageName
+                )
                 hideProgress()
                 cbPkgInstallAllSplits.visibility =
                     if (bundle.skippedSplitsCount > 0) View.VISIBLE else View.GONE
                 renderBundleSummary(bundle)
+                val isUpdate = preInstallSnapshot != null
+                btnStartInstall.text = if (isUpdate) "Update via Local ADB" else "Install via Local ADB"
+                btnInstallNoAdb.text = if (isUpdate) {
+                    "Update without ADB (Android PackageInstaller)"
+                } else {
+                    "Install without ADB (Android PackageInstaller)"
+                }
                 btnStartInstall.isEnabled = true
                 btnInstallNoAdb.isEnabled = true
-                appendLog("Ready to install.")
+                appendLog(if (isUpdate) "Ready to update existing app." else "Ready to install.")
             } catch (e: Exception) {
                 hideProgress()
                 tvPackageTitle.text = "Unable to inspect package"
@@ -419,6 +428,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         val useAll = cbPkgInstallAllSplits.isChecked
         val activeApks = if (useAll) bundle.allApks else bundle.filteredApks
         val totalSize = activeApks.sumOf { it.sizeBytes } + bundle.obbFiles.sumOf { it.sizeBytes }
+        val existing = preInstallSnapshot
 
         tvPackageTitle.text = bundle.appLabel
             ?: bundle.packageName
@@ -432,7 +442,18 @@ class PackageInstallerActivity : AppCompatActivity() {
             formatCallingPackageDisplay()?.let { appendLine("Calling package: $it") }
             bundle.variantSummary?.let { appendLine("Variant: $it") }
             bundle.packageName?.let { appendLine("Package: $it") }
-            if (bundle.versionName != null || bundle.versionCode != null) {
+            if (existing != null) {
+                val transition = AdbPackageInstaller.formatVersionTransition(
+                    previous = existing,
+                    newVersionName = bundle.versionName,
+                    newVersionCode = bundle.versionCode
+                )
+                if (!transition.isNullOrBlank()) {
+                    appendLine("Update: $transition")
+                } else {
+                    appendLine("Update: Existing app detected")
+                }
+            } else if (bundle.versionName != null || bundle.versionCode != null) {
                 val verText = buildString {
                     bundle.versionName?.let { append(it) }
                     bundle.versionCode?.let {
@@ -483,6 +504,10 @@ class PackageInstallerActivity : AppCompatActivity() {
             return
         }
 
+        val currentSnapshot = AdbPackageInstaller.getInstalledPackageSnapshot(this, bundle.packageName)
+        activeRunExistingSnapshot = currentSnapshot
+        preInstallSnapshot = currentSnapshot
+
         setButtonsBusy(true, "Connecting to local ADB...")
         val options = currentInstallOptions()
 
@@ -508,7 +533,7 @@ class PackageInstallerActivity : AppCompatActivity() {
             ) {
                 appendLog("Local ADB unavailable; falling back to Android PackageInstaller (no root/Shizuku)...")
                 setButtonsBusy(false)
-                startSessionInstall()
+                startSessionInstall(reuseSnapshot = currentSnapshot)
                 return@launch
             }
 
@@ -516,7 +541,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
     }
 
-    private fun startSessionInstall() {
+    private fun startSessionInstall(reuseSnapshot: InstalledPackageSnapshot? = null) {
         val bundle = preparedBundle ?: return
         if (isInstalling) return
 
@@ -539,6 +564,11 @@ class PackageInstallerActivity : AppCompatActivity() {
                 }
             return
         }
+
+        val currentSnapshot = reuseSnapshot
+            ?: AdbPackageInstaller.getInstalledPackageSnapshot(this, bundle.packageName)
+        activeRunExistingSnapshot = currentSnapshot
+        preInstallSnapshot = currentSnapshot
 
         setButtonsBusy(true, "Preparing Android PackageInstaller...")
         val options = currentInstallOptions()
@@ -565,7 +595,8 @@ class PackageInstallerActivity : AppCompatActivity() {
                                 appendLog("Could not launch confirmation dialog: ${err.message}")
                             }
                     }
-                }
+                },
+                existingSnapshot = currentSnapshot
             )
             handleFinalInstallResult(sessionResult)
         }
@@ -573,6 +604,7 @@ class PackageInstallerActivity : AppCompatActivity() {
 
     private fun handleFinalInstallResult(result: InstallResult) {
         isInstalling = false
+        val wasUpdate = activeRunExistingSnapshot != null
 
         if (result.success && result.selfUpdateDetached) {
             showIndeterminateProgress("Finalizing self-update...")
@@ -590,29 +622,54 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
 
         if (result.success) {
-            showDeterminateProgress(100, "Installed successfully")
+            val pkg = result.packageName ?: preparedBundle?.packageName
+            val installedAfter = AdbPackageInstaller.getInstalledPackageSnapshot(this, pkg)
+            val transition = AdbPackageInstaller.formatVersionTransition(
+                previous = activeRunExistingSnapshot,
+                newVersionName = installedAfter?.versionName ?: preparedBundle?.versionName,
+                newVersionCode = installedAfter?.versionCode ?: preparedBundle?.versionCode
+            )
+            val stepMsg = if (wasUpdate) {
+                if (!transition.isNullOrBlank()) "Updated ($transition)" else "Updated successfully"
+            } else {
+                if (!transition.isNullOrBlank()) "Installed ($transition)" else "Installed successfully"
+            }
+            showDeterminateProgress(100, stepMsg)
+            preInstallSnapshot = installedAfter
         } else {
             hideProgress()
         }
 
         btnStartInstall.text = if (result.success) "Reinstall via Local ADB" else "Retry via Local ADB"
+        btnInstallNoAdb.text = if (result.success || preInstallSnapshot != null) {
+            "Update without ADB (Android PackageInstaller)"
+        } else {
+            "Install without ADB (Android PackageInstaller)"
+        }
         btnStartInstall.isEnabled = true
         btnInstallNoAdb.isEnabled = true
 
         if (result.success) {
             installedPackageName = result.packageName
-            // Refresh app title with newly installed localized label if available
             AdbPackageInstaller.resolveInstalledAppLabel(this, installedPackageName)?.let {
                 tvPackageTitle.text = it
             }
-            Toast.makeText(applicationContext, "Package installed successfully", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                applicationContext,
+                if (wasUpdate) "Package updated successfully" else "Package installed successfully",
+                Toast.LENGTH_SHORT
+            ).show()
             val canLaunch = installedPackageName?.let {
                 packageManager.getLaunchIntentForPackage(it) != null
             } ?: false
             btnOpenInstalledApp.visibility = if (canLaunch) View.VISIBLE else View.GONE
         } else {
             appendLog("FAILED: ${result.message}")
-            Toast.makeText(applicationContext, "Install failed", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+                applicationContext,
+                if (wasUpdate) "Update failed" else "Install failed",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
