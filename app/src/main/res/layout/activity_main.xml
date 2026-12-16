@@ -244,6 +244,12 @@
                 android:text="Set installer package to Google Play Store (-i com.android.vending)" />
 
             <CheckBox
+                android:id="@+id/cbInstallerSessionFallback"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Fallback to Android PackageInstaller when ADB is unavailable (no root/Shizuku)" />
+
+            <CheckBox
                 android:id="@+id/cbInstallerAllowDowngrade"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

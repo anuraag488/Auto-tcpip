@@ -95,7 +95,10 @@ data class InstallResult(
     val success: Boolean,
     val packageName: String?,
     val message: String,
-    val selfUpdateDetached: Boolean = false
+    val selfUpdateDetached: Boolean = false,
+    val adbUnavailable: Boolean = false,
+    val awaitingUserConfirmation: Boolean = false,
+    val usedFallbackSession: Boolean = false
 )
 
 object AdbPackageInstaller {
@@ -1025,7 +1028,8 @@ object AdbPackageInstaller {
             ?: return@withContext InstallResult(
                 success = false,
                 packageName = bundle.packageName,
-                message = "Could not connect to local ADB (port 5555 or Wireless Debugging). Open the app and enable tcpip 5555 first."
+                message = "Could not connect to local ADB (port 5555 or Wireless Debugging). Open the app and enable tcpip 5555 first.",
+                adbUnavailable = true
             )
 
         var shell: PersistentAdbShell? = null
@@ -1507,6 +1511,19 @@ object AdbPackageInstaller {
                 AdbConnectionManager.ensureAdbEnabled(context, manager)
                 return tcp
             }
+        }
+
+        if (!AdbConnectionManager.isPaired(context)) {
+            onLog("Port 5555 is closed and Wireless ADB is not paired.")
+            return null
+        }
+        if (!AdbConnectionManager.isWifiConnected(context)) {
+            onLog("Port 5555 is closed and Wi-Fi is disconnected; Wireless ADB unavailable.")
+            return null
+        }
+        if (!AdbConnectionManager.hasLocalNetworkPermission(context)) {
+            onLog("Port 5555 is closed and Local Network permission is not granted.")
+            return null
         }
 
         if (AdbConnectionManager.hasWriteSecureSettings(context)) {

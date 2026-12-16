@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -167,7 +168,7 @@ class PackageInstallService : Service() {
                 force = true
             )
 
-            val result = AdbPackageInstaller.installBundle(
+            var result = AdbPackageInstaller.installBundle(
                 context = applicationContext,
                 bundle = bundle,
                 options = options,
@@ -183,6 +184,49 @@ class PackageInstallService : Service() {
                 onLog = { Log.d(TAG, it) }
             )
 
+            // Fallback to Android PackageInstaller (no root/Shizuku) when ADB isn't available
+            if (!result.success &&
+                result.adbUnavailable &&
+                AdbConnectionManager.isInstallerSessionFallbackEnabled(applicationContext)
+            ) {
+                if (!packageManager.canRequestPackageInstalls()) {
+                    postUnknownSourcesPermissionNotification(preInstallLabel)
+                    showToast("Allow 'Install unknown apps' to install without ADB")
+                    return
+                }
+
+                updateProgressNotification(
+                    title = "Installing $preInstallLabel (No ADB)",
+                    text = "ADB unavailable; using Android PackageInstaller...",
+                    progress = 5,
+                    indeterminate = false,
+                    force = true
+                )
+
+                result = SessionPackageInstaller.installBundle(
+                    context = applicationContext,
+                    bundle = bundle,
+                    options = options,
+                    onProgress = { pct, step ->
+                        updateProgressNotification(
+                            title = "Installing $preInstallLabel (No ADB)",
+                            text = step,
+                            progress = pct,
+                            indeterminate = false,
+                            force = pct >= 94
+                        )
+                    },
+                    onLog = { Log.d(TAG, it) },
+                    onUserConfirmation = null // Receiver posts tap-to-confirm notification in headless mode
+                )
+            }
+
+            if (result.success && result.awaitingUserConfirmation) {
+                // Tap-to-confirm notification was already posted by SessionInstallResultReceiver;
+                // Receiver will also post the final Installed/Failed notification after user confirms.
+                return
+            }
+
             if (result.success && result.selfUpdateDetached) {
                 updateProgressNotification(
                     title = "Updating $preInstallLabel...",
@@ -194,7 +238,6 @@ class PackageInstallService : Service() {
                 delay(5_000L)
             } else if (result.success) {
                 val pkgName = result.packageName ?: bundle.packageName
-                // Query PackageManager AFTER install so we always get the real localized App Name
                 val installedAppName = AdbPackageInstaller.resolveInstalledAppLabel(applicationContext, pkgName)
                     ?: bundle.appLabel?.takeIf { it.isNotBlank() }
                 val titleLabel = installedAppName ?: pkgName ?: bundle.displayTitle
@@ -208,7 +251,10 @@ class PackageInstallService : Service() {
                         if (isNotEmpty()) append(" ")
                         append(versionText)
                     }
-                    if (options.setPlayStoreInstaller) {
+                    if (result.usedFallbackSession) {
+                        if (isNotEmpty()) append(" • ")
+                        append("Android PackageInstaller")
+                    } else if (options.setPlayStoreInstaller) {
                         if (isNotEmpty()) append(" • ")
                         append("Play Store")
                     }
@@ -246,6 +292,37 @@ class PackageInstallService : Service() {
         } finally {
             bundle?.cleanup()
         }
+    }
+
+    private fun postUnknownSourcesPermissionNotification(displayLabel: String) {
+        if (!AdbConnectionManager.hasNotificationPermission(applicationContext)) return
+        val permIntent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:$packageName")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val notifId = nextResultNotificationId.getAndIncrement()
+        val pi = PendingIntent.getActivity(
+            this,
+            notifId,
+            permIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, RESULT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_adb)
+            .setContentTitle("Permission needed to install $displayLabel")
+            .setContentText("ADB unavailable. Tap to allow 'Install unknown apps' for Android PackageInstaller fallback.")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("ADB unavailable. Tap to allow 'Install unknown apps' for Auto TCP/IP 5555, then retry installing $displayLabel.")
+            )
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .addAction(android.R.drawable.ic_menu_preferences, "Allow", pi)
+            .build()
+        notificationManager.notify(notifId, notification)
     }
 
     private fun showToast(message: String) {

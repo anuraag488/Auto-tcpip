@@ -13,11 +13,6 @@ on:
         required: false
         type: string
         default: ""
-      version_code:
-        description: "App versionCode (optional integer; defaults to GitHub run number)"
-        required: false
-        type: string
-        default: ""
       create_github_release:
         description: "Publish a GitHub Release with the APK attached"
         required: false
@@ -40,7 +35,6 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag_name }}
           INPUT_VER_NAME: ${{ inputs.version_name }}
-          INPUT_VER_CODE: ${{ inputs.version_code }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           if [ -n "$INPUT_VER_NAME" ]; then
@@ -51,12 +45,6 @@ jobs:
             VER_NAME="1.0"
           fi
 
-          if [ -n "$INPUT_VER_CODE" ]; then
-            VER_CODE="$INPUT_VER_CODE"
-          else
-            VER_CODE="$RUN_NUMBER"
-          fi
-
           if [ -n "$INPUT_TAG" ]; then
             TAG_NAME="$INPUT_TAG"
           else
@@ -65,7 +53,6 @@ jobs:
 
           echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -92,7 +79,6 @@ jobs:
       - name: Build Release APK (signed with debug key)
         env:
           APP_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
-          APP_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
           # Optional overrides if your keystore does not use Android's default debug credentials
           DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
           DEBUG_KEY_ALIAS: ${{ secrets.DEBUG_KEY_ALIAS }}
@@ -130,10 +116,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ steps.meta.outputs.tag_name }}
           VER_NAME: ${{ steps.meta.outputs.version_name }}
-          VER_CODE: ${{ steps.meta.outputs.version_code }}
           APK_FILE: ${{ steps.apk.outputs.apk_file }}
         run: |
           gh release create "$TAG_NAME" "$APK_FILE" \
             --title "Auto TCP/IP 5555 ${TAG_NAME}" \
-            --notes "Release build (${VER_NAME}, versionCode ${VER_CODE}) signed with the project debug keystore." \
+            --notes "Release build (${VER_NAME}) signed with the project debug keystore." \
             --generate-notes

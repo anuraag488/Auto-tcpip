@@ -91,6 +91,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var llSkipUiSelectedControls: LinearLayout
     private lateinit var tvSkipUiSelectedSummary: TextView
     private lateinit var btnSelectSkipUiPackages: Button
+    private lateinit var cbInstallerSessionFallback: CheckBox
     private lateinit var cbInstallerUsePlayStore: CheckBox
     private lateinit var cbInstallerAllowDowngrade: CheckBox
     private lateinit var cbInstallerAllowTest: CheckBox
@@ -229,6 +230,7 @@ class MainActivity : AppCompatActivity() {
         llSkipUiSelectedControls = findViewById(R.id.llSkipUiSelectedControls)
         tvSkipUiSelectedSummary = findViewById(R.id.tvSkipUiSelectedSummary)
         btnSelectSkipUiPackages = findViewById(R.id.btnSelectSkipUiPackages)
+        cbInstallerSessionFallback = findViewById(R.id.cbInstallerSessionFallback)
         cbInstallerUsePlayStore = findViewById(R.id.cbInstallerUsePlayStore)
         cbInstallerAllowDowngrade = findViewById(R.id.cbInstallerAllowDowngrade)
         cbInstallerAllowTest = findViewById(R.id.cbInstallerAllowTest)
@@ -320,6 +322,11 @@ class MainActivity : AppCompatActivity() {
         }
         btnSelectSkipUiPackages.setOnClickListener { openSkipUiPackagePickerDialog() }
 
+        cbInstallerSessionFallback.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setInstallerSessionFallbackEnabled(this, isChecked)
+            tvTestResult.text =
+                "Status: Android PackageInstaller fallback ${if (isChecked) "enabled" else "disabled"}."
+        }
         cbInstallerUsePlayStore.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setInstallerUsePlayStore(this, isChecked)
             tvTestResult.text =
@@ -756,6 +763,7 @@ class MainActivity : AppCompatActivity() {
             rbSkipUiSelectedPackages.isChecked = true
         }
         updateSkipUiControlsVisibility()
+        cbInstallerSessionFallback.isChecked = AdbConnectionManager.isInstallerSessionFallbackEnabled(this)
         cbInstallerUsePlayStore.isChecked = AdbConnectionManager.isInstallerUsePlayStore(this)
         cbInstallerAllowDowngrade.isChecked = AdbConnectionManager.isInstallerAllowDowngrade(this)
         cbInstallerAllowTest.isChecked = AdbConnectionManager.isInstallerAllowTest(this)

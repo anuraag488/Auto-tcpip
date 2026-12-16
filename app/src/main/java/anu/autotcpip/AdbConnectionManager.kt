@@ -138,6 +138,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_INSTALLER_SKIP_UI = "installer_skip_ui"
         private const val KEY_INSTALLER_SKIP_UI_ALL_PACKAGES = "installer_skip_ui_all_packages"
         private const val KEY_INSTALLER_SKIP_UI_PACKAGES = "installer_skip_ui_packages"
+        private const val KEY_INSTALLER_SESSION_FALLBACK = "installer_session_fallback"
         private const val KEY_INSTALLER_USE_PLAY_STORE = "installer_use_play_store"
         private const val KEY_INSTALLER_ALLOW_DOWNGRADE = "installer_allow_downgrade"
         private const val KEY_INSTALLER_ALLOW_TEST = "installer_allow_test"
@@ -341,6 +342,13 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             if (isInstallerSkipUiAllPackages(context)) return true
             val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return false
             return getInstallerSkipUiPackages(context).any { it.equals(pkg, ignoreCase = true) }
+        }
+
+        fun isInstallerSessionFallbackEnabled(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_SESSION_FALLBACK, true)
+
+        fun setInstallerSessionFallbackEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_SESSION_FALLBACK, enabled).apply()
         }
 
         fun isInstallerUsePlayStore(context: Context): Boolean =

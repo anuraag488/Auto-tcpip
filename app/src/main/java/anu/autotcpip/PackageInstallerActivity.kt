@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
@@ -40,6 +41,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     private lateinit var cbPkgInstallAllSplits: CheckBox
     private lateinit var pbInstallProgress: ProgressBar
     private lateinit var btnStartInstall: Button
+    private lateinit var btnInstallNoAdb: Button
     private lateinit var btnOpenInstalledApp: Button
     private lateinit var btnCloseInstaller: Button
     private lateinit var btnCopyInstallLog: Button
@@ -51,6 +53,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     private var callingAppLabel: String? = null
     private var preparedBundle: PreparedPackageBundle? = null
     private var pendingSkipUiUris: List<Uri>? = null
+    private var pendingSessionAfterPerm: Boolean = false
     private var installedPackageName: String? = null
     private var isInstalling: Boolean = false
 
@@ -63,10 +66,34 @@ class PackageInstallerActivity : AppCompatActivity() {
             if (pendingSkip != null) {
                 launchHeadlessInstallAndFinish(pendingSkip)
             } else {
-                startInstall()
+                startAdbOrFallbackInstall()
             }
         } else if (uiInitialized) {
-            appendLog("Local network permission (ACCESS_LOCAL_NETWORK) denied; cannot connect to local ADB.")
+            if (pendingSkip != null && AdbConnectionManager.isInstallerSessionFallbackEnabled(this)) {
+                appendLog("Local network permission denied; handing off to Android PackageInstaller fallback...")
+                launchHeadlessInstallAndFinish(pendingSkip)
+            } else if (AdbConnectionManager.isInstallerSessionFallbackEnabled(this) && preparedBundle != null) {
+                appendLog("Local network permission denied; falling back to Android PackageInstaller (no ADB)...")
+                startSessionInstall()
+            } else {
+                appendLog("Local network permission (ACCESS_LOCAL_NETWORK) denied; cannot connect to local ADB.")
+            }
+        }
+    }
+
+    private val requestUnknownSourcesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val resumeSession = pendingSessionAfterPerm
+        pendingSessionAfterPerm = false
+        if (resumeSession) {
+            if (packageManager.canRequestPackageInstalls()) {
+                appendLog("'Install unknown apps' permission granted; continuing with Android PackageInstaller...")
+                startSessionInstall()
+            } else {
+                appendLog("'Install unknown apps' permission is still disabled; cannot run Android PackageInstaller.")
+                Toast.makeText(applicationContext, "Install unknown apps permission required", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -83,7 +110,9 @@ class PackageInstallerActivity : AppCompatActivity() {
 
         // Fast path 1: Skip UI for ALL packages
         if (uris.isNotEmpty() && skipUiEnabled && skipAllPackages) {
-            if (AdbConnectionManager.hasLocalNetworkPermission(this)) {
+            if (AdbConnectionManager.hasLocalNetworkPermission(this) ||
+                AdbConnectionManager.isInstallerSessionFallbackEnabled(this)
+            ) {
                 launchHeadlessInstallAndFinish(uris)
                 return
             }
@@ -98,9 +127,10 @@ class PackageInstallerActivity : AppCompatActivity() {
             !skipAllPackages &&
             AdbConnectionManager.getInstallerSkipUiPackages(this).isNotEmpty()
         ) {
-            // 2a. Instant match if the calling app itself is selected
             if (AdbConnectionManager.shouldSkipUiForPackage(this, callingPkgName)) {
-                if (AdbConnectionManager.hasLocalNetworkPermission(this)) {
+                if (AdbConnectionManager.hasLocalNetworkPermission(this) ||
+                    AdbConnectionManager.isInstallerSessionFallbackEnabled(this)
+                ) {
                     launchHeadlessInstallAndFinish(uris)
                     return
                 }
@@ -109,7 +139,6 @@ class PackageInstallerActivity : AppCompatActivity() {
                 return
             }
 
-            // 2b. Otherwise peek target APK's package name (zero-copy with ZipInputStream fallback)
             uiScope.launch {
                 val peekedPkg = runCatching {
                     AdbPackageInstaller.peekPackageName(applicationContext, uris)
@@ -118,7 +147,9 @@ class PackageInstallerActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@launch
 
                 if (AdbConnectionManager.shouldSkipUiForPackage(this@PackageInstallerActivity, peekedPkg)) {
-                    if (AdbConnectionManager.hasLocalNetworkPermission(this@PackageInstallerActivity)) {
+                    if (AdbConnectionManager.hasLocalNetworkPermission(this@PackageInstallerActivity) ||
+                        AdbConnectionManager.isInstallerSessionFallbackEnabled(this@PackageInstallerActivity)
+                    ) {
                         launchHeadlessInstallAndFinish(uris)
                     } else {
                         initInstallerUi()
@@ -138,7 +169,6 @@ class PackageInstallerActivity : AppCompatActivity() {
             return
         }
 
-        // Standard interactive UI path
         initInstallerUi()
         AdbPackageInstaller.cleanupStaleTempDirs(this)
 
@@ -183,6 +213,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         cbPkgInstallAllSplits = findViewById(R.id.cbPkgInstallAllSplits)
         pbInstallProgress = findViewById(R.id.pbInstallProgress)
         btnStartInstall = findViewById(R.id.btnStartInstall)
+        btnInstallNoAdb = findViewById(R.id.btnInstallNoAdb)
         btnOpenInstalledApp = findViewById(R.id.btnOpenInstalledApp)
         btnCloseInstaller = findViewById(R.id.btnCloseInstaller)
         btnCopyInstallLog = findViewById(R.id.btnCopyInstallLog)
@@ -198,7 +229,8 @@ class PackageInstallerActivity : AppCompatActivity() {
             preparedBundle?.let { renderBundleSummary(it) }
         }
 
-        btnStartInstall.setOnClickListener { startInstall() }
+        btnStartInstall.setOnClickListener { startAdbOrFallbackInstall() }
+        btnInstallNoAdb.setOnClickListener { startSessionInstall() }
         btnOpenInstalledApp.setOnClickListener { openInstalledApp() }
         btnCloseInstaller.setOnClickListener { finish() }
         btnCopyInstallLog.setOnClickListener { copyLogsToClipboard() }
@@ -317,6 +349,7 @@ class PackageInstallerActivity : AppCompatActivity() {
 
     private fun inspectUris(uris: List<Uri>) {
         btnStartInstall.isEnabled = false
+        btnInstallNoAdb.isEnabled = false
         pbInstallProgress.visibility = View.VISIBLE
         pbInstallProgress.isIndeterminate = true
         appendLog("Inspecting ${uris.size} file(s)...")
@@ -334,6 +367,7 @@ class PackageInstallerActivity : AppCompatActivity() {
                     if (bundle.skippedSplitsCount > 0) View.VISIBLE else View.GONE
                 renderBundleSummary(bundle)
                 btnStartInstall.isEnabled = true
+                btnInstallNoAdb.isEnabled = true
                 appendLog("Ready to install.")
             } catch (e: Exception) {
                 pbInstallProgress.visibility = View.GONE
@@ -375,7 +409,31 @@ class PackageInstallerActivity : AppCompatActivity() {
         }.trimEnd()
     }
 
-    private fun startInstall() {
+    private fun currentInstallOptions(): InstallOptions {
+        return InstallOptions(
+            setPlayStoreInstaller = cbPkgUsePlayStore.isChecked,
+            allowDowngrade = cbPkgAllowDowngrade.isChecked,
+            allowTestOnly = cbPkgAllowTest.isChecked,
+            grantRuntimePermissions = cbPkgGrantPerms.isChecked,
+            bypassLowTargetSdk = cbPkgBypassLowSdk.isChecked,
+            installAllSplits = cbPkgInstallAllSplits.isChecked
+        )
+    }
+
+    private fun setButtonsBusy(busy: Boolean, activeLabel: String? = null) {
+        isInstalling = busy
+        btnStartInstall.isEnabled = !busy
+        btnInstallNoAdb.isEnabled = !busy
+        if (busy) {
+            btnOpenInstalledApp.visibility = View.GONE
+            pbInstallProgress.visibility = View.VISIBLE
+            pbInstallProgress.isIndeterminate = false
+            pbInstallProgress.progress = 2
+            if (activeLabel != null) btnStartInstall.text = activeLabel
+        }
+    }
+
+    private fun startAdbOrFallbackInstall() {
         val bundle = preparedBundle ?: return
         if (isInstalling) return
 
@@ -384,24 +442,11 @@ class PackageInstallerActivity : AppCompatActivity() {
             return
         }
 
-        isInstalling = true
-        btnStartInstall.isEnabled = false
-        btnOpenInstalledApp.visibility = View.GONE
-        pbInstallProgress.visibility = View.VISIBLE
-        pbInstallProgress.isIndeterminate = false
-        pbInstallProgress.progress = 2
-
-        val options = InstallOptions(
-            setPlayStoreInstaller = cbPkgUsePlayStore.isChecked,
-            allowDowngrade = cbPkgAllowDowngrade.isChecked,
-            allowTestOnly = cbPkgAllowTest.isChecked,
-            grantRuntimePermissions = cbPkgGrantPerms.isChecked,
-            bypassLowTargetSdk = cbPkgBypassLowSdk.isChecked,
-            installAllSplits = cbPkgInstallAllSplits.isChecked
-        )
+        setButtonsBusy(true, "Connecting to local ADB...")
+        val options = currentInstallOptions()
 
         uiScope.launch {
-            val result = AdbPackageInstaller.installBundle(
+            val adbResult = AdbPackageInstaller.installBundle(
                 context = this@PackageInstallerActivity,
                 bundle = bundle,
                 options = options,
@@ -416,36 +461,108 @@ class PackageInstallerActivity : AppCompatActivity() {
                 }
             )
 
-            isInstalling = false
-            pbInstallProgress.progress = if (result.success) 100 else 0
-
-            if (result.success && result.selfUpdateDetached) {
-                btnStartInstall.text = "Updating app..."
-                btnStartInstall.isEnabled = false
-                btnOpenInstalledApp.visibility = View.GONE
-                appendLog(result.message)
-                Toast.makeText(
-                    applicationContext,
-                    "Updating app... Notification will appear when done.",
-                    Toast.LENGTH_SHORT
-                ).show()
+            // Automatic fallback to Android PackageInstaller (no root/Shizuku) when ADB isn't available
+            if (!adbResult.success &&
+                adbResult.adbUnavailable &&
+                AdbConnectionManager.isInstallerSessionFallbackEnabled(this@PackageInstallerActivity)
+            ) {
+                appendLog("Local ADB unavailable; falling back to Android PackageInstaller (no root/Shizuku)...")
+                setButtonsBusy(false)
+                startSessionInstall()
                 return@launch
             }
 
-            btnStartInstall.text = if (result.success) "Reinstall via Local ADB" else "Retry Install"
-            btnStartInstall.isEnabled = true
+            handleFinalInstallResult(adbResult)
+        }
+    }
 
-            if (result.success) {
-                installedPackageName = result.packageName
-                Toast.makeText(applicationContext, "Package installed successfully", Toast.LENGTH_SHORT).show()
-                val canLaunch = installedPackageName?.let {
-                    packageManager.getLaunchIntentForPackage(it) != null
-                } ?: false
-                btnOpenInstalledApp.visibility = if (canLaunch) View.VISIBLE else View.GONE
-            } else {
-                appendLog("FAILED: ${result.message}")
-                Toast.makeText(applicationContext, "Install failed", Toast.LENGTH_LONG).show()
-            }
+    private fun startSessionInstall() {
+        val bundle = preparedBundle ?: return
+        if (isInstalling) return
+
+        if (!packageManager.canRequestPackageInstalls()) {
+            pendingSessionAfterPerm = true
+            appendLog("Opening 'Install unknown apps' settings so Android PackageInstaller can install without ADB...")
+            Toast.makeText(
+                applicationContext,
+                "Allow 'Install unknown apps' for Auto TCP/IP 5555",
+                Toast.LENGTH_LONG
+            ).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            )
+            runCatching { requestUnknownSourcesLauncher.launch(intent) }
+                .onFailure {
+                    pendingSessionAfterPerm = false
+                    appendLog("Failed to open unknown-app-sources settings: ${it.message}")
+                }
+            return
+        }
+
+        setButtonsBusy(true, "Preparing Android PackageInstaller...")
+        val options = currentInstallOptions()
+
+        uiScope.launch {
+            val sessionResult = SessionPackageInstaller.installBundle(
+                context = this@PackageInstallerActivity,
+                bundle = bundle,
+                options = options,
+                onProgress = { pct, step ->
+                    runOnUiThread {
+                        pbInstallProgress.progress = pct
+                        btnStartInstall.text = step
+                    }
+                },
+                onLog = { line ->
+                    runOnUiThread { appendLog(line) }
+                },
+                onUserConfirmation = { confirmIntent ->
+                    runOnUiThread {
+                        appendLog("Opening Android system install confirmation dialog...")
+                        runCatching { startActivity(confirmIntent) }
+                            .onFailure { err ->
+                                appendLog("Could not launch confirmation dialog: ${err.message}")
+                            }
+                    }
+                }
+            )
+            handleFinalInstallResult(sessionResult)
+        }
+    }
+
+    private fun handleFinalInstallResult(result: InstallResult) {
+        isInstalling = false
+        pbInstallProgress.progress = if (result.success) 100 else 0
+
+        if (result.success && result.selfUpdateDetached) {
+            btnStartInstall.text = "Updating app..."
+            btnStartInstall.isEnabled = false
+            btnInstallNoAdb.isEnabled = false
+            btnOpenInstalledApp.visibility = View.GONE
+            appendLog(result.message)
+            Toast.makeText(
+                applicationContext,
+                "Updating app... Notification will appear when done.",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        btnStartInstall.text = if (result.success) "Reinstall via Local ADB" else "Retry via Local ADB"
+        btnStartInstall.isEnabled = true
+        btnInstallNoAdb.isEnabled = true
+
+        if (result.success) {
+            installedPackageName = result.packageName
+            Toast.makeText(applicationContext, "Package installed successfully", Toast.LENGTH_SHORT).show()
+            val canLaunch = installedPackageName?.let {
+                packageManager.getLaunchIntentForPackage(it) != null
+            } ?: false
+            btnOpenInstalledApp.visibility = if (canLaunch) View.VISIBLE else View.GONE
+        } else {
+            appendLog("FAILED: ${result.message}")
+            Toast.makeText(applicationContext, "Install failed", Toast.LENGTH_LONG).show()
         }
     }
 

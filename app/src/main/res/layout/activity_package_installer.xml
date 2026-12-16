@@ -88,6 +88,14 @@
                 android:text="Install via Local ADB" />
 
             <Button
+                android:id="@+id/btnInstallNoAdb"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:enabled="false"
+                android:text="Install without ADB (Android PackageInstaller)" />
+
+            <Button
                 android:id="@+id/btnOpenInstalledApp"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
