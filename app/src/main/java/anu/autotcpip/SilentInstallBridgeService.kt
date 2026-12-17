@@ -222,7 +222,7 @@ class SilentInstallBridgeService : Service() {
                     applicationContext,
                     LOG_SOURCE,
                     "INSTALL ${prepared.packageName ?: preLabel} (caller=$callerLabel)",
-                    "Prepared ${prepared.filteredApks.size} APK(s), format=${prepared.formatSummary}",
+                    "Prepared ${prepared.filteredApks.size} APK(s), format=${prepared.formatLabel}",
                     exitCode = 0
                 )
 
