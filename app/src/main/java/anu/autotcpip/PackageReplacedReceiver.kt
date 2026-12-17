@@ -46,6 +46,7 @@ class PackageReplacedReceiver : BroadcastReceiver() {
             }
         }
 
+        AdbLogStore.logInfo(appContext, "Installer", "MY_PACKAGE_REPLACED", "$title: $body", exitCode = 0)
         AdbConnectionManager.postSelfUpdateNotification(appContext, title, body)
     }
 

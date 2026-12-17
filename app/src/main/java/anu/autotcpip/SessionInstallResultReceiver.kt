@@ -31,6 +31,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         val isUpdate = meta?.isUpdate == true
 
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            AdbLogStore.logInfo(appContext, "Installer", "PackageInstaller ($resolvedPkg)", "Awaiting user confirmation (STATUS_PENDING_USER_ACTION).", exitCode = 0)
             if (confirmIntent == null) {
                 SessionPackageInstaller.deliverFinalResult(
                     token = token,
@@ -117,6 +118,11 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
             formatFailureMessage(status, rawMessage)
         }
 
+        if (isSuccess) {
+            AdbLogStore.logInfo(appContext, "Installer", "PackageInstaller ($finalPkg)", message, exitCode = 0)
+        } else {
+            AdbLogStore.logError(appContext, "Installer", "PackageInstaller ($finalPkg)", message, exitCode = status)
+        }
         val deliveredToActiveCaller = SessionPackageInstaller.deliverFinalResult(
             token = token,
             result = InstallResult(

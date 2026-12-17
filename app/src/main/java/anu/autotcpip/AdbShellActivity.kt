@@ -184,7 +184,7 @@ class AdbShellActivity : AppCompatActivity() {
                 appendOutput(body)
                 val crashTag = if (result.shellCrashed) " [SHELL CRASHED]" else ""
                 appendOutput("[exit: ${result.exitCode}]$crashTag${result.endpointLabel?.let { " ($it)" }.orEmpty()}\n")
-                refreshAdbBadge()
+                updateBadgeFromEndpoint(result.endpointLabel)
             } catch (_: CancellationException) {
                 // Already handled by Stop click
             } finally {
@@ -236,6 +236,16 @@ class AdbShellActivity : AppCompatActivity() {
         }
         tvShellOutput.text = outputBuilder.toString()
         svShellOutput.post { svShellOutput.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    private fun updateBadgeFromEndpoint(endpoint: String?) {
+        if (endpoint == "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}") {
+            tvShellAdbBadge.text = "PORT 5555 OPEN"
+            tvShellAdbBadge.setBackgroundResource(R.drawable.bg_status_pill_ok)
+            tvShellAdbBadge.setTextColor(ContextCompat.getColor(this, R.color.status_ok_fg))
+        } else {
+            refreshAdbBadge()
+        }
     }
 
     private fun refreshAdbBadge() {

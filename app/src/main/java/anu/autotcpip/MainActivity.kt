@@ -278,10 +278,11 @@ class MainActivity : AppCompatActivity() {
             "Boot ${if (startOnBoot) "ON" else "OFF"}  •  Battery ${if (batteryUnrestricted) "Unrestricted" else "Optimized"}  •  $wifiRuleSummary  •  $a11ySummary"
 
         val logStats = AdbLogStore.getStats(this)
+        val verboseLabel = if (AdbConnectionManager.isVerboseLoggingEnabled(this)) "Verbose ON" else "Errors & crashes only"
         tvNavAdbLogsSummary.text = if (logStats.total == 0) {
-            "No logs yet  •  Captures ADB output, errors & shell crashes"
+            "$verboseLabel  •  No entries yet"
         } else {
-            "${logStats.total} recent entries  •  ${logStats.errors} error(s)  •  ${logStats.crashes} crash(es)"
+            "$verboseLabel  •  ${logStats.total} entries (${logStats.errors} err, ${logStats.crashes} crash)"
         }
     }
 

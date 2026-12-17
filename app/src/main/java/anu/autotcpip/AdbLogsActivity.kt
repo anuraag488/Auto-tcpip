@@ -2,6 +2,7 @@ package anu.autotcpip
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -16,6 +17,7 @@ import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -25,6 +27,7 @@ import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,11 +42,14 @@ class AdbLogsActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarAdbLogs: MaterialToolbar
+    private lateinit var swVerboseLogging: MaterialSwitch
+    private lateinit var tvVerboseLoggingHint: TextView
     private lateinit var etLogSearch: EditText
     private lateinit var cgLogFilter: ChipGroup
     private lateinit var tvLogsCount: TextView
     private lateinit var btnRefreshLogs: Button
     private lateinit var btnCopyAllLogs: Button
+    private lateinit var btnExportLogs: Button
     private lateinit var btnClearAllLogs: Button
     private lateinit var tvLogsEmpty: TextView
     private lateinit var lvAdbLogs: ListView
@@ -51,6 +57,37 @@ class AdbLogsActivity : AppCompatActivity() {
     private val allEntries = ArrayList<AdbLogEntry>()
     private val filteredEntries = ArrayList<AdbLogEntry>()
     private lateinit var adapter: LogListAdapter
+    private var pendingExportEntries: List<AdbLogEntry> = emptyList()
+
+    private val exportLogsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri: Uri? ->
+        val entriesToExport = pendingExportEntries
+        pendingExportEntries = emptyList()
+        if (uri == null) return@registerForActivityResult
+
+        uiScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val content = AdbLogStore.formatExportDocument(applicationContext, entriesToExport)
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    } ?: error("Unable to open destination file.")
+                }
+            }
+            if (result.isSuccess) {
+                Toast.makeText(
+                    applicationContext,
+                    "Exported ${entriesToExport.size} log entry(s)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                val msg = result.exceptionOrNull()?.message ?: "Export failed"
+                Toast.makeText(applicationContext, "Export failed: $msg", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         DynamicColors.applyToActivityIfAvailable(this)
@@ -60,17 +97,37 @@ class AdbLogsActivity : AppCompatActivity() {
 
         rootContainer = findViewById(R.id.adbLogsRootContainer)
         toolbarAdbLogs = findViewById(R.id.toolbarAdbLogs)
+        swVerboseLogging = findViewById(R.id.swVerboseLogging)
+        tvVerboseLoggingHint = findViewById(R.id.tvVerboseLoggingHint)
         etLogSearch = findViewById(R.id.etLogSearch)
         cgLogFilter = findViewById(R.id.cgLogFilter)
         tvLogsCount = findViewById(R.id.tvLogsCount)
         btnRefreshLogs = findViewById(R.id.btnRefreshLogs)
         btnCopyAllLogs = findViewById(R.id.btnCopyAllLogs)
+        btnExportLogs = findViewById(R.id.btnExportLogs)
         btnClearAllLogs = findViewById(R.id.btnClearAllLogs)
         tvLogsEmpty = findViewById(R.id.tvLogsEmpty)
         lvAdbLogs = findViewById(R.id.lvAdbLogs)
 
         toolbarAdbLogs.setNavigationOnClickListener { finish() }
         applySystemBarInsets()
+
+        val initialVerbose = AdbConnectionManager.isVerboseLoggingEnabled(this)
+        swVerboseLogging.isChecked = initialVerbose
+        updateVerboseHint(initialVerbose)
+        swVerboseLogging.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setVerboseLoggingEnabled(this, isChecked)
+            updateVerboseHint(isChecked)
+            if (isChecked) {
+                AdbLogStore.logInfo(
+                    this,
+                    "Settings",
+                    "debug_logging=true",
+                    "Debug / verbose logging enabled."
+                )
+                loadLogs()
+            }
+        }
 
         adapter = LogListAdapter()
         lvAdbLogs.adapter = adapter
@@ -85,7 +142,16 @@ class AdbLogsActivity : AppCompatActivity() {
 
         btnRefreshLogs.setOnClickListener { loadLogs() }
         btnCopyAllLogs.setOnClickListener { copyFilteredLogs() }
+        btnExportLogs.setOnClickListener { startExportLogs() }
         btnClearAllLogs.setOnClickListener { confirmClearLogs() }
+    }
+
+    private fun updateVerboseHint(enabled: Boolean) {
+        tvVerboseLoggingHint.text = if (enabled) {
+            "Enabled: logging all ADB commands, steps, outputs, warnings, errors, and crashes."
+        } else {
+            "Disabled: only crashes and errors are logged."
+        }
     }
 
     private fun applySystemBarInsets() {
@@ -129,6 +195,7 @@ class AdbLogsActivity : AppCompatActivity() {
                 R.id.chipLogShell -> e.source.equals("Shell", ignoreCase = true)
                 R.id.chipLogInstaller -> e.source.equals("Installer", ignoreCase = true)
                 R.id.chipLogAppManager -> e.source in setOf("AppManager", "Permissions", "AppOps")
+                R.id.chipLogAdbSystem -> e.source in setOf("TcpipWorker", "Pairing", "Accessibility", "Boot")
                 else -> true
             }
             val matchesQuery = q.isEmpty() ||
@@ -156,8 +223,27 @@ class AdbLogsActivity : AppCompatActivity() {
             Toast.makeText(applicationContext, "No logs to copy", Toast.LENGTH_SHORT).show()
             return
         }
-        val text = AdbLogStore.formatAllForClipboard(filteredEntries)
+        val text = AdbLogStore.formatExportDocument(applicationContext, filteredEntries)
         copyToClipboard("ADB Logs", text)
+    }
+
+    private fun startExportLogs() {
+        val toExport = if (filteredEntries.isNotEmpty()) {
+            ArrayList(filteredEntries)
+        } else {
+            ArrayList(allEntries)
+        }
+        if (toExport.isEmpty()) {
+            Toast.makeText(applicationContext, "No logs to export yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingExportEntries = toExport
+        runCatching {
+            exportLogsLauncher.launch(AdbLogStore.suggestExportFileName())
+        }.onFailure { err ->
+            pendingExportEntries = emptyList()
+            Toast.makeText(applicationContext, "Cannot open file picker: ${err.message}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun copyToClipboard(label: String, text: String) {
@@ -175,7 +261,7 @@ class AdbLogsActivity : AppCompatActivity() {
         }
         MaterialAlertDialogBuilder(this)
             .setTitle("Clear ADB logs?")
-            .setMessage("Delete all ${allEntries.size} stored ADB log and crash entries?")
+            .setMessage("Delete all ${allEntries.size} stored log and crash entries?")
             .setPositiveButton("Clear") { _, _ ->
                 AdbLogStore.clear(applicationContext)
                 loadLogs()
@@ -266,6 +352,8 @@ class AdbLogsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        swVerboseLogging.isChecked = AdbConnectionManager.isVerboseLoggingEnabled(this)
+        updateVerboseHint(swVerboseLogging.isChecked)
         loadLogs()
     }
 

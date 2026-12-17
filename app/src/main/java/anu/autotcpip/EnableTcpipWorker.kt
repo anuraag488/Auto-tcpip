@@ -95,6 +95,7 @@ class EnableTcpipWorker(
         var enabledAccessibilityInThisRun = false
         var disabledA11yAfterSuccess = false
         var keepProgressNotificationOnExit = false
+        LocalAdbCommandRunner.releaseSession(applicationContext)
         val manager = AdbConnectionManager.getInstance(applicationContext)
 
         return try {
@@ -102,6 +103,7 @@ class EnableTcpipWorker(
 
             if (AdbConnectionManager.isTcpipPortOpen(applicationContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
                 Log.i(TAG, "TCP port 5555 is already open; skipping adbd tcpip restart.")
+                AdbLogStore.logInfo(applicationContext, "TcpipWorker", "check port 5555", "TCP port 5555 already open; skipped adbd restart.", exitCode = 0)
 
                 if (hasPerm) {
                     runCatching {
@@ -164,6 +166,7 @@ class EnableTcpipWorker(
             }
             if (!waitForWifi(timeoutMs = 60_000L)) {
                 Log.w(TAG, "Wi-Fi not connected within timeout; retrying.")
+                AdbLogStore.logWarn(applicationContext, "TcpipWorker", "waitForWifi", "Wi-Fi not connected within 60s; retrying.")
                 keepProgressNotificationOnExit = true
                 updateProgress(
                     stepText = "Still waiting for Wi-Fi connection (retrying)...",
@@ -221,6 +224,7 @@ class EnableTcpipWorker(
             if (!connected) {
                 if (isScreenOffOrLocked()) {
                     Log.w(TAG, "Wireless ADB connect failed while screen is off/locked; retrying.")
+                    AdbLogStore.logWarn(applicationContext, "TcpipWorker", "autoConnect (Wireless ADB)", "Screen is off/locked; waiting for unlock to allow Wireless Debugging prompt.")
                     keepProgressNotificationOnExit = true
                     updateProgress(
                         stepText = "Waiting for screen unlock to allow Wireless Debugging prompt...",

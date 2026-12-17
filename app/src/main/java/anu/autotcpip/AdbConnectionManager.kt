@@ -135,6 +135,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_TRUSTED_WIFI_LIST = "trusted_wifi_list"
         private const val KEY_LAST_A11Y_ACTION = "last_a11y_action"
         private const val KEY_ADB_SHELL_HISTORY = "adb_shell_history"
+        private const val KEY_VERBOSE_LOGGING = "adb_verbose_logging"
         private const val KEY_AUTO_PAIRING_DEADLINE_MS = "auto_pairing_deadline_ms"
         private const val KEY_INSTALLER_SKIP_UI = "installer_skip_ui"
         private const val KEY_INSTALLER_SKIP_UI_ALL_PACKAGES = "installer_skip_ui_all_packages"
@@ -173,6 +174,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private var instance: AbsAdbConnectionManager? = null
 
         fun getInstance(context: Context): AbsAdbConnectionManager {
+            AdbLogStore.installCrashHandler(context.applicationContext)
             return instance ?: synchronized(this) {
                 instance ?: AdbConnectionManager(context.applicationContext).also { instance = it }
             }
@@ -281,6 +283,13 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             prefs(context).edit().putString(KEY_TRUSTED_WIFI_LIST, normalized).apply()
         }
 
+        fun isVerboseLoggingEnabled(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_VERBOSE_LOGGING, false)
+
+        fun setVerboseLoggingEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_VERBOSE_LOGGING, enabled).apply()
+        }
+
         fun getShellCommandHistory(context: Context): List<String> {
             val raw = prefs(context).getString(KEY_ADB_SHELL_HISTORY, "") ?: ""
             if (raw.isBlank()) return emptyList()
@@ -309,6 +318,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         }
 
         fun setLastAccessibilityAction(context: Context, message: String) {
+            AdbLogStore.logDebug(context, "Accessibility", "a11y action", message)
             prefs(context).edit().putString(KEY_LAST_A11Y_ACTION, message).apply()
         }
 
@@ -901,6 +911,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             port: Int = DEFAULT_TCPIP_PORT,
             timeoutMs: Int = 400
         ): Boolean = withContext(Dispatchers.IO) {
+            if (port == DEFAULT_TCPIP_PORT && LocalAdbCommandRunner.isConnectedToTcpip5555()) {
+                return@withContext true
+            }
             val hosts = buildList {
                 add("127.0.0.1")
                 add("::1")
@@ -1075,12 +1088,14 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 runCatching {
                     manager.openStream("exec:$cmd").use { stream ->
                         val output = readStreamText(stream)
+                            AdbLogStore.logDebug(appContext, "Pairing", cmd, output.ifEmpty { "OK" }, exitCode = 0)
                         if (output.isNotEmpty()) {
                             Log.d(TAG, "Command [$cmd] output: $output")
                         }
                     }
                 }.onFailure { err ->
                     Log.w(TAG, "Command [$cmd] failed: ${err.message}")
+                    AdbLogStore.logError(appContext, "Pairing", cmd, err.message ?: err.javaClass.simpleName)
                 }
             }
 
@@ -1113,7 +1128,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     writeSecureGranted = hasWriteSecureSettings(appContext),
                     timeoutDisabled = isAdbTimeoutDisabled(appContext),
                     detail = "Paired, but auto-connect failed. Keep Wireless Debugging ON and tap Test tcpip 5555."
-                )
+                ).also { AdbLogStore.logError(appContext, "Pairing", "applyPostPairingSetup", it.detail) }
             }
 
             return try {
@@ -1128,6 +1143,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     append(if (timeoutDisabled) " adb_allowed_connection_time=0." else " Timeout setting pending.")
                 }
 
+                AdbLogStore.logInfo(appContext, "Pairing", "applyPostPairingSetup", detail, exitCode = 0)
                 PostPairingResult(
                     connected = true,
                     writeSecureGranted = granted,

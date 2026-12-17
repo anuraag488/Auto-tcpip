@@ -18,6 +18,7 @@ class BootReceiver : BroadcastReceiver() {
         if (!AdbConnectionManager.isStartOnBootEnabled(context)) return
 
         val appContext = context.applicationContext
+        AdbLogStore.logDebug(appContext, "Boot", "ACTION_BOOT_COMPLETED", "Enqueuing EnableTcpipWorker (wifiConnected=${AdbConnectionManager.isWifiConnected(appContext)}).")
 
         if (!AdbConnectionManager.isWifiConnected(appContext)) {
             AdbConnectionManager.showProgressNotification(

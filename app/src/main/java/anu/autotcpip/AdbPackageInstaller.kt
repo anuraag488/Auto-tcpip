@@ -1082,6 +1082,7 @@ object AdbPackageInstaller {
         var streamedSoFar = 0L
 
         onProgress(2, "Connecting to local ADB...")
+        LocalAdbCommandRunner.releaseSession(appContext)
         val manager = AdbConnectionManager.getInstance(appContext)
         var endpoint = ensureAdbReadyForInstall(appContext, manager, onLog)
             ?: return@withContext InstallResult(
@@ -1089,7 +1090,7 @@ object AdbPackageInstaller {
                 packageName = bundle.packageName,
                 message = "Could not connect to local ADB (port 5555 or Wireless Debugging). Open the app and enable tcpip 5555 first.",
                 adbUnavailable = true
-            )
+            ).also { AdbLogStore.logError(appContext, "Installer", "connect ADB (${bundle.packageName ?: bundle.displayTitle})", it.message) }
 
         var shell: PersistentAdbShell? = null
         var sessionId: String? = null
@@ -1132,6 +1133,7 @@ object AdbPackageInstaller {
             val parsedSessionId = match?.groupValues?.getOrNull(1)
             sessionId = parsedSessionId
             if (parsedSessionId.isNullOrEmpty() || !createOutput.contains("Success", ignoreCase = true)) {
+                AdbLogStore.logError(appContext, "Installer", createCmd, createOutput.ifEmpty { "empty response" }, exitCode = 1, endpoint = endpoint.describe())
                 return@withContext InstallResult(
                     success = false,
                     packageName = bundle.packageName,
@@ -1139,6 +1141,7 @@ object AdbPackageInstaller {
                 )
             }
 
+            AdbLogStore.logDebug(appContext, "Installer", createCmd, createOutput, exitCode = 0, endpoint = endpoint.describe())
             val activeShell = shell!!
 
             for ((idx, item) in apksToInstall.withIndex()) {
@@ -1176,6 +1179,7 @@ object AdbPackageInstaller {
                 onLog(writeResponse.ifEmpty { "(no output)" })
 
                 if (!writeResponse.contains("Success", ignoreCase = true)) {
+                    AdbLogStore.logError(appContext, "Installer", writeCmd, writeResponse.ifEmpty { "empty response" }, exitCode = 1, endpoint = endpoint.describe())
                     abandonSessionQuietly(activeShell, parsedSessionId)
                     sessionId = null
                     return@withContext InstallResult(
@@ -1209,6 +1213,7 @@ object AdbPackageInstaller {
                         onProgress(pct, "Copying OBB ${obb.fileName} ($pct%)...")
                     }
                     onLog("OBB result: ${obbResponse.ifEmpty { "(no output)" }}")
+                    AdbLogStore.logDebug(appContext, "Installer", "copy OBB ${obb.fileName}", obbResponse.ifEmpty { "(no output)" }, endpoint = endpoint.describe())
                 }
             }
 

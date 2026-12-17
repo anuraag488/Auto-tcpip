@@ -158,6 +158,7 @@ object SessionPackageInstaller {
 
             sessionId = packageInstaller.createSession(params)
             onLog("Created Android PackageInstaller session [$sessionId] (no ADB/root/Shizuku).")
+            AdbLogStore.logDebug(appContext, "Installer", "PackageInstaller.createSession ($displayLabel)", "Created session [$sessionId] (${apksToInstall.size} APK(s))", exitCode = 0)
             session = packageInstaller.openSession(sessionId)
 
             val buf = ByteArray(BUFFER_SIZE)
@@ -244,7 +245,7 @@ object SessionPackageInstaller {
                     packageName = bundle.packageName,
                     message = "Timed out waiting for Android PackageInstaller confirmation.",
                     usedFallbackSession = true
-                )
+                ).also { AdbLogStore.logError(appContext, "Installer", "PackageInstaller.commit ($displayLabel)", it.message, exitCode = 124) }
             }
 
             if (result.success) {
@@ -268,6 +269,7 @@ object SessionPackageInstaller {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Android PackageInstaller session error", e)
+            AdbLogStore.logError(appContext, "Installer", "PackageInstaller ($displayLabel)", e.message ?: e.javaClass.simpleName, exitCode = -1)
             waiters.remove(token)
             sessionMetas.remove(token)
             if (!committed && sessionId >= 0) {

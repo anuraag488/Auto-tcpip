@@ -353,6 +353,7 @@ class PackageInstallService : Service() {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Background install failed", e)
+            AdbLogStore.logError(applicationContext, "Installer", "background install", e.message ?: e.javaClass.simpleName, exitCode = -1)
             val errText = e.message ?: "Unknown installation error"
             if (showNotifications) {
                 postResultNotification(
@@ -548,6 +549,7 @@ class PackageInstallService : Service() {
     }
 
     override fun onTimeout(startId: Int) {
+        AdbLogStore.logError(applicationContext, "Installer", "PackageInstallService.onTimeout", "Background install exceeded Android short-service time limit.", exitCode = 124)
         val shouldNotify = currentJobShowNotifications
         pendingQueue.clear()
         workerJob?.cancel()

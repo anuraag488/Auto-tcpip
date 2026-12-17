@@ -1,6 +1,8 @@
 package anu.autotcpip
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,8 +16,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class AdbLogEntry(
     val timestampMs: Long,
-    val level: String,      // INFO, WARN, ERROR, CRASH
-    val source: String,     // Shell, Installer, AppManager, Permissions, AppOps, TcpipWorker, AppCrash
+    val level: String,      // DEBUG, INFO, WARN, ERROR, CRASH
+    val source: String,     // Shell, Installer, AppManager, Permissions, AppOps, TcpipWorker, Pairing, Accessibility, Boot, AppCrash
     val command: String?,
     val exitCode: Int?,
     val endpoint: String?,
@@ -30,6 +32,7 @@ data class AdbLogStats(
 
 object AdbLogStore {
 
+    const val LEVEL_DEBUG = "DEBUG"
     const val LEVEL_INFO = "INFO"
     const val LEVEL_WARN = "WARN"
     const val LEVEL_ERROR = "ERROR"
@@ -37,7 +40,7 @@ object AdbLogStore {
 
     private const val TAG = "AdbLogStore"
     private const val LOG_FILE_NAME = "adb_logs.json"
-    private const val MAX_ENTRIES = 100
+    private const val MAX_ENTRIES = 300
     private const val MAX_OUTPUT_CHARS = 8_000
 
     private val fileLock = Any()
@@ -52,12 +55,11 @@ object AdbLogStore {
                 val sw = StringWriter()
                 throwable.printStackTrace(PrintWriter(sw))
                 val stack = sw.toString()
-                val source = if (stack.contains("AdbShellActivity") || stack.contains("LocalAdbCommandRunner")) {
-                    "Shell"
-                } else if (stack.contains("AdbPackageInstaller") || stack.contains("PackageInstall")) {
-                    "Installer"
-                } else {
-                    "AppCrash"
+                val source = when {
+                    stack.contains("AdbShellActivity") || stack.contains("LocalAdbCommandRunner") -> "Shell"
+                    stack.contains("AdbPackageInstaller") || stack.contains("PackageInstall") || stack.contains("SessionPackageInstaller") -> "Installer"
+                    stack.contains("AppManagerActivity") || stack.contains("AppDetailActivity") -> "AppManager"
+                    else -> "AppCrash"
                 }
                 append(
                     context = appContext,
@@ -91,6 +93,17 @@ object AdbLogStore {
             15 -> "SIGTERM"
             else -> "SIG$sig"
         }
+    }
+
+    fun logDebug(
+        context: Context,
+        source: String,
+        command: String?,
+        output: String,
+        exitCode: Int? = null,
+        endpoint: String? = null
+    ) {
+        append(context, LEVEL_DEBUG, source, command, exitCode, endpoint, output)
     }
 
     fun logInfo(
@@ -163,6 +176,13 @@ object AdbLogStore {
         output: String
     ) {
         val appContext = context.applicationContext
+
+        // When debug/verbose logging is disabled (default), ONLY log crashes and errors
+        val alwaysRecord = level == LEVEL_CRASH || level == LEVEL_ERROR
+        if (!alwaysRecord && !AdbConnectionManager.isVerboseLoggingEnabled(appContext)) {
+            return
+        }
+
         val clippedOutput = if (output.length > MAX_OUTPUT_CHARS) {
             output.take(MAX_OUTPUT_CHARS) + "\n... [truncated]"
         } else {
@@ -218,8 +238,13 @@ object AdbLogStore {
     }
 
     fun formatTimestamp(tsMs: Long): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
         return sdf.format(Date(tsMs))
+    }
+
+    fun suggestExportFileName(): String {
+        val sdf = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+        return "auto-tcpip-logs-${sdf.format(Date())}.txt"
     }
 
     fun formatEntryText(entry: AdbLogEntry): String {
@@ -243,6 +268,38 @@ object AdbLogStore {
     fun formatAllForClipboard(entries: List<AdbLogEntry>): String {
         return entries.joinToString("\n\n----------------------------------------\n\n") {
             formatEntryText(it)
+        }
+    }
+
+    fun formatExportDocument(context: Context, entries: List<AdbLogEntry>): String {
+        val appContext = context.applicationContext
+        val versionStr = runCatching {
+            val pm = appContext.packageManager
+            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(appContext.packageName, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(appContext.packageName, 0)
+            }
+            "${pi.versionName ?: "?"} (${pi.longVersionCode})"
+        }.getOrDefault("unknown")
+
+        val verboseOn = AdbConnectionManager.isVerboseLoggingEnabled(appContext)
+        return buildString {
+            appendLine("=== Auto TCP/IP 5555 Diagnostic Logs ===")
+            appendLine("Exported: ${formatTimestamp(System.currentTimeMillis())}")
+            appendLine("App: ${appContext.packageName} v$versionStr")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (Android ${Build.VERSION.RELEASE}, API ${Build.VERSION.SDK_INT})")
+            appendLine("Debug/Verbose Logging: ${if (verboseOn) "ENABLED" else "DISABLED (errors & crashes only)"}")
+            appendLine("Entries Exported: ${entries.size}")
+            appendLine("========================================")
+            appendLine()
+            if (entries.isEmpty()) {
+                appendLine("(No log entries)")
+            } else {
+                append(formatAllForClipboard(entries))
+                appendLine()
+            }
         }
     }
 

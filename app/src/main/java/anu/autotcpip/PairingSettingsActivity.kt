@@ -331,12 +331,14 @@ class PairingSettingsActivity : AppCompatActivity() {
                 try {
                     val paired = manager.pair(host, port, code)
                     if (!paired) {
+                        AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", "Pairing failed (wrong code or pairing dialog closed).")
                         return@withContext "Status: Pairing failed (wrong code or pairing dialog closed)."
                     }
                     AdbConnectionManager.setPaired(applicationContext, true)
                     val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
                     "Status: ${setup.detail}"
                 } catch (e: Exception) {
+                    AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", e.message ?: e.javaClass.simpleName)
                     "Status: Pairing error - ${e.message ?: "Unknown error"}"
                 } finally {
                     runCatching { manager.disconnect() }
