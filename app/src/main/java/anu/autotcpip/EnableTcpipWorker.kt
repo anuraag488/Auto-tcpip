@@ -229,6 +229,7 @@ class EnableTcpipWorker(
                     )
                 } else {
                     Log.e(TAG, "Failed to discover or connect to local ADB daemon.")
+                    AdbLogStore.logError(applicationContext, "TcpipWorker", "autoConnect (Wireless ADB)", "Failed to discover or connect to local Wireless ADB daemon.", exitCode = -1)
                 }
                 return Result.retry()
             }
@@ -274,6 +275,11 @@ class EnableTcpipWorker(
                 AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
             }
 
+            if (portOpen) {
+                AdbLogStore.logInfo(applicationContext, "TcpipWorker", "tcpip:${AdbConnectionManager.DEFAULT_TCPIP_PORT}", adbdResponse.ifEmpty { "Switched adbd to TCP port 5555 (verified open)." }, exitCode = 0, endpoint = "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}")
+            } else {
+                AdbLogStore.logError(applicationContext, "TcpipWorker", "tcpip:${AdbConnectionManager.DEFAULT_TCPIP_PORT}", "Sent tcpip:5555 (${adbdResponse.ifEmpty { "no output" }}), but port 5555 did not open within 10s.", exitCode = 1)
+            }
             val resultMsg = if (portOpen) {
                 buildString {
                     append("Switched adbd to TCP port 5555 (verified open).")
@@ -291,6 +297,7 @@ class EnableTcpipWorker(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error switching ADB to tcpip 5555", e)
+            AdbLogStore.logShellCrash(applicationContext, "TcpipWorker", "tcpip:5555", e.message ?: e.javaClass.simpleName, throwable = e)
             Result.retry()
         } finally {
             runCatching { manager.disconnect() }

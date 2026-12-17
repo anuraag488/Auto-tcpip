@@ -1231,6 +1231,7 @@ object AdbPackageInstaller {
                 val detachOut = activeShell.runCommand(detachedCommitCmd, STEP_TIMEOUT_MS)
                 onLog(detachOut.ifEmpty { "(no output)" })
 
+                AdbLogStore.append(appContext, if (detachOut.contains("DETACHED", ignoreCase = true)) AdbLogStore.LEVEL_INFO else AdbLogStore.LEVEL_ERROR, "Installer", "detached install-commit $parsedSessionId (${bundle.packageName})", if (detachOut.contains("DETACHED", ignoreCase = true)) 0 else 1, endpoint.describe(), detachOut.ifEmpty { "(no output)" })
                 if (detachOut.contains("DETACHED", ignoreCase = true)) {
                     sessionId = null
                     onProgress(100, "Finalizing self-update...")
@@ -1256,6 +1257,8 @@ object AdbPackageInstaller {
             val commitCmd = "cmd package install-commit $parsedSessionId"
             onLog("> $commitCmd")
             val commitOutput = activeShell.runCommand(commitCmd, COMMIT_TIMEOUT_MS)
+            val commitOk = commitOutput.contains("Success", ignoreCase = true)
+            AdbLogStore.append(appContext, if (commitOk) AdbLogStore.LEVEL_INFO else AdbLogStore.LEVEL_ERROR, "Installer", "$commitCmd (${bundle.packageName ?: bundle.displayTitle})", if (commitOk) 0 else 1, endpoint.describe(), commitOutput.ifEmpty { "(no output)" })
             onLog(commitOutput.ifEmpty { "(no output)" })
 
             if (commitOutput.contains("Success", ignoreCase = true)) {
@@ -1285,6 +1288,12 @@ object AdbPackageInstaller {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Install error", e)
+            val errMsg = e.message.orEmpty()
+            if (errMsg.contains("ADB shell closed", ignoreCase = true) || errMsg.contains("Stream closed", ignoreCase = true) || errMsg.contains("Broken pipe", ignoreCase = true)) {
+                AdbLogStore.logShellCrash(appContext, "Installer", "install ${bundle.packageName ?: bundle.displayTitle}", errMsg.ifBlank { "ADB shell closed unexpectedly during install" }, endpoint = endpoint.describe(), throwable = e)
+            } else {
+                AdbLogStore.logError(appContext, "Installer", "install ${bundle.packageName ?: bundle.displayTitle}", errMsg.ifBlank { e.javaClass.simpleName }, exitCode = -1, endpoint = endpoint.describe())
+            }
             runCatching { shell?.close() }
             sessionId?.let { abandonSessionFresh(appContext, manager, endpoint, it) }
             InstallResult(

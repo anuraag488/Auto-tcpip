@@ -193,5 +193,10 @@
             android:name=".AppDetailActivity"
             android:exported="false"
             android:parentActivityName=".AppManagerActivity" />
+
+        <activity
+            android:name=".AdbLogsActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
     </application>
 </manifest>

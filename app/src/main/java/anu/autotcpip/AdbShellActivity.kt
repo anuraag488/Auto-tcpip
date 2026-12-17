@@ -2,6 +2,7 @@ package anu.autotcpip
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -34,6 +35,7 @@ class AdbShellActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarAdbShell: MaterialToolbar
+    private lateinit var btnOpenAdbLogs: Button
     private lateinit var tvShellAdbBadge: TextView
     private lateinit var etShellCommand: EditText
     private lateinit var btnPresetId: Button
@@ -69,10 +71,12 @@ class AdbShellActivity : AppCompatActivity() {
         DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        AdbLogStore.installCrashHandler(applicationContext)
         setContentView(R.layout.activity_adb_shell)
 
         rootContainer = findViewById(R.id.shellRootContainer)
         toolbarAdbShell = findViewById(R.id.toolbarAdbShell)
+        btnOpenAdbLogs = findViewById(R.id.btnOpenAdbLogs)
         tvShellAdbBadge = findViewById(R.id.tvShellAdbBadge)
         etShellCommand = findViewById(R.id.etShellCommand)
         btnPresetId = findViewById(R.id.btnPresetId)
@@ -88,6 +92,7 @@ class AdbShellActivity : AppCompatActivity() {
         tvShellOutput = findViewById(R.id.tvShellOutput)
 
         toolbarAdbShell.setNavigationOnClickListener { finish() }
+        btnOpenAdbLogs.setOnClickListener { startActivity(Intent(this, AdbLogsActivity::class.java)) }
         applySystemBarInsets()
 
         btnPresetId.setOnClickListener { runPreset("id") }
@@ -177,7 +182,8 @@ class AdbShellActivity : AppCompatActivity() {
                 )
                 val body = result.output.ifBlank { "(no output)" }
                 appendOutput(body)
-                appendOutput("[exit: ${result.exitCode}]${result.endpointLabel?.let { " ($it)" }.orEmpty()}\n")
+                val crashTag = if (result.shellCrashed) " [SHELL CRASHED]" else ""
+                appendOutput("[exit: ${result.exitCode}]$crashTag${result.endpointLabel?.let { " ($it)" }.orEmpty()}\n")
                 refreshAdbBadge()
             } catch (_: CancellationException) {
                 // Already handled by Stop click

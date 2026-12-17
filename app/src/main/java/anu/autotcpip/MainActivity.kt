@@ -51,6 +51,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvNavAutomationSummary: TextView
     private lateinit var cardNavAdbShell: MaterialCardView
     private lateinit var cardNavAppManager: MaterialCardView
+    private lateinit var cardNavAdbLogs: MaterialCardView
+    private lateinit var tvNavAdbLogsSummary: TextView
 
     private var statusJob: Job? = null
 
@@ -77,6 +79,7 @@ class MainActivity : AppCompatActivity() {
         DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        AdbLogStore.installCrashHandler(applicationContext)
         setContentView(R.layout.activity_main)
 
         rootContainer = findViewById(R.id.rootContainer)
@@ -95,6 +98,8 @@ class MainActivity : AppCompatActivity() {
         tvNavAutomationSummary = findViewById(R.id.tvNavAutomationSummary)
         cardNavAdbShell = findViewById(R.id.cardNavAdbShell)
         cardNavAppManager = findViewById(R.id.cardNavAppManager)
+        cardNavAdbLogs = findViewById(R.id.cardNavAdbLogs)
+        tvNavAdbLogsSummary = findViewById(R.id.tvNavAdbLogsSummary)
 
         applySystemBarInsets()
 
@@ -121,6 +126,9 @@ class MainActivity : AppCompatActivity() {
         }
         cardNavAppManager.setOnClickListener {
             startActivity(Intent(this, AppManagerActivity::class.java))
+        }
+        cardNavAdbLogs.setOnClickListener {
+            startActivity(Intent(this, AdbLogsActivity::class.java))
         }
 
         if (savedInstanceState == null &&
@@ -268,6 +276,13 @@ class MainActivity : AppCompatActivity() {
         }
         tvNavAutomationSummary.text =
             "Boot ${if (startOnBoot) "ON" else "OFF"}  •  Battery ${if (batteryUnrestricted) "Unrestricted" else "Optimized"}  •  $wifiRuleSummary  •  $a11ySummary"
+
+        val logStats = AdbLogStore.getStats(this)
+        tvNavAdbLogsSummary.text = if (logStats.total == 0) {
+            "No logs yet  •  Captures ADB output, errors & shell crashes"
+        } else {
+            "${logStats.total} recent entries  •  ${logStats.errors} error(s)  •  ${logStats.crashes} crash(es)"
+        }
     }
 
     private fun refreshStatus() {
