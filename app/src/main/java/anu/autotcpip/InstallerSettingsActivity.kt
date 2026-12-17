@@ -22,8 +22,6 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -112,7 +110,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
         tvInstallerSettingsStatus = findViewById(R.id.tvInstallerSettingsStatus)
 
         toolbarInstallerSettings.setNavigationOnClickListener { finish() }
-        applySystemBarInsets()
+        rootContainer.applyEdgeToEdgeInsets()
 
         cbInstallerBypassLowSdk.visibility =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) View.VISIBLE else View.GONE
@@ -192,22 +190,6 @@ class InstallerSettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(rootContainer)
-    }
 
     private fun loadPreferences() {
         cbEnablePackageInstaller.isChecked = AdbConnectionManager.isPackageInstallerEnabled(this)

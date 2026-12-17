@@ -52,7 +52,6 @@ data class TocApkDescription(
     val targeting: TocApkTargeting,
     val isMasterSplit: Boolean,
     val isSplitApk: Boolean,
-    val isStandaloneApk: Boolean,
     val isInstantOrArchived: Boolean
 )
 
@@ -172,7 +171,7 @@ object BundleToolTocParser {
                     .thenBy { !it.targeting.requiresSdkRuntime }
                     .thenBy { it.targeting.sdk?.values?.maxOrNull() ?: 0 }
                     .thenBy { it.variantNumber }
-            )!!
+            ) ?: return null
         } else {
             pool.maxWithOrNull(
                 compareBy<TocVariant> {
@@ -185,7 +184,7 @@ object BundleToolTocParser {
                     .thenBy { matchesMultiAbiTargeting(it.targeting.multiAbi, normalizedAbis) }
                     .thenBy { it.targeting.sdk?.values?.maxOrNull() ?: 0 }
                     .thenBy { it.variantNumber }
-            )!!
+            ) ?: return null
         }
 
         val installableDescriptions = extractInstallableApks(chosen)
@@ -462,7 +461,6 @@ object BundleToolTocParser {
         var path = ""
         var isMasterSplit = false
         var isSplitApk = false
-        var isStandaloneApk = false
         var isInstantOrArchived = false
 
         while (!r.isAtEnd()) {
@@ -479,7 +477,6 @@ object BundleToolTocParser {
                     r.skipField(wire)
                 }
                 4 -> {
-                    isStandaloneApk = true
                     isMasterSplit = true
                     r.skipField(wire)
                 }
@@ -495,7 +492,6 @@ object BundleToolTocParser {
             targeting = targeting,
             isMasterSplit = isMasterSplit,
             isSplitApk = isSplitApk,
-            isStandaloneApk = isStandaloneApk,
             isInstantOrArchived = isInstantOrArchived
         )
     }

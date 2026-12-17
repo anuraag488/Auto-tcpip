@@ -9,13 +9,10 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.color.DynamicColors
 import io.github.muntashirakon.adb.android.AdbMdns
@@ -70,7 +67,7 @@ class PairingSettingsActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (!granted) {
-            showToast("Notification permission denied; Stop button won't appear in notifications")
+            showAppToast("Notification permission denied; Stop button won't appear in notifications")
         }
         onAccessibilityPairClicked(skipNotificationPrompt = true)
     }
@@ -116,7 +113,7 @@ class PairingSettingsActivity : AppCompatActivity() {
         tvPairingResult = findViewById(R.id.tvPairingResult)
 
         toolbarPairing.setNavigationOnClickListener { finish() }
-        applySystemBarInsets()
+        rootContainer.applyEdgeToEdgeInsets()
 
         btnPairAccessibility.setOnClickListener { onAccessibilityPairClicked() }
         btnPairInApp.setOnClickListener { pairFromUi() }
@@ -124,22 +121,6 @@ class PairingSettingsActivity : AppCompatActivity() {
         btnPairNotification.setOnClickListener { onNotificationPairClicked() }
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(rootContainer)
-    }
 
     override fun onStart() {
         super.onStart()
@@ -243,7 +224,7 @@ class PairingSettingsActivity : AppCompatActivity() {
             WirelessAdbAccessibilityService.cancelActiveAutoPairing()
             AdbConnectionManager.cancelAutoPairingNotification(this)
             AdbConnectionManager.setLastAccessibilityAction(this, "Auto-pairing stopped by user")
-            showToast("Auto-pairing stopped", longDuration = false)
+            showAppToast("Auto-pairing stopped", longDuration = false)
             tvPairingResult.text = "Status: Auto-pairing stopped."
             updatePairingStatusUi()
             return
@@ -280,7 +261,7 @@ class PairingSettingsActivity : AppCompatActivity() {
             this,
             "Opening Developer Options to locate Wireless debugging..."
         )
-        showToast("Auto-pairing started (tap Stop in notification to cancel)", longDuration = false)
+        showAppToast("Auto-pairing started (tap Stop in notification to cancel)", longDuration = false)
         tvPairingResult.text =
             "Status: Auto-pairing armed. Opening Developer Options (tap Stop in notification to cancel)."
         updatePairingStatusUi()
@@ -289,7 +270,7 @@ class PairingSettingsActivity : AppCompatActivity() {
 
     private fun openAccessibilitySettingsForPairing() {
         val serviceLabel = getString(R.string.accessibility_service_label)
-        showToast("Enable \"$serviceLabel\" in Accessibility")
+        showAppToast("Enable \"$serviceLabel\" in Accessibility")
         tvPairingResult.text =
             "Status: Enable '$serviceLabel' in Accessibility settings " +
                 "(on Android 13+, allow 'Restricted settings' in App Info first if disabled), " +
@@ -316,17 +297,15 @@ class PairingSettingsActivity : AppCompatActivity() {
             return
         }
 
-        val host = if (port == discoveredPort && !discoveredHost.isNullOrEmpty()) {
-            discoveredHost!!
-        } else {
-            "127.0.0.1"
-        }
+        val detectedHost = discoveredHost
+        val host = if (port == discoveredPort && !detectedHost.isNullOrEmpty()) detectedHost else "127.0.0.1"
 
         btnPairInApp.isEnabled = false
         tvPairingResult.text = "Status: Pairing with $host:$port..."
 
         uiScope.launch {
             val resultMessage = withContext(Dispatchers.IO) {
+                LocalAdbCommandRunner.releaseSession(applicationContext)
                 val manager = AdbConnectionManager.getInstance(applicationContext)
                 try {
                     val paired = manager.pair(host, port, code)
@@ -378,11 +357,4 @@ class PairingSettingsActivity : AppCompatActivity() {
             .onFailure { startActivity(Intent(Settings.ACTION_SETTINGS)) }
     }
 
-    private fun showToast(message: String, longDuration: Boolean = true) {
-        Toast.makeText(
-            applicationContext,
-            message,
-            if (longDuration) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-        ).show()
-    }
 }

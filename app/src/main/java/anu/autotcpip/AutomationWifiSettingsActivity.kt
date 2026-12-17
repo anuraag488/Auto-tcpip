@@ -6,19 +6,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
-import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -71,7 +67,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
     private val batteryOptLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        val unrestricted = isIgnoringBatteryOptimizations()
+        val unrestricted = isIgnoringBatteryOptimizationsCompat()
         tvAutomationStatus.text = if (unrestricted) {
             "Status: Battery optimization disabled (Unrestricted)."
         } else {
@@ -102,7 +98,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         tvAutomationStatus = findViewById(R.id.tvAutomationStatus)
 
         toolbarAutomation.setNavigationOnClickListener { finish() }
-        applySystemBarInsets()
+        rootContainer.applyEdgeToEdgeInsets()
         loadPreferences()
 
         cbStartOnBoot.setOnCheckedChangeListener { _, isChecked ->
@@ -130,7 +126,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
                 !AdbConnectionManager.hasWriteSecureSettings(this) &&
                 !AdbConnectionManager.isAccessibilityServiceEnabled(this)
             ) {
-                showToast("Enable Accessibility service to auto-allow network prompts")
+                showAppToast("Enable Accessibility service to auto-allow network prompts")
             }
         }
         cbAllowAnyWifi.setOnCheckedChangeListener { _, isChecked ->
@@ -142,22 +138,6 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         btnToggleAccessibility.setOnClickListener { toggleAccessibilityService() }
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(rootContainer)
-    }
 
     private fun loadPreferences() {
         cbStartOnBoot.isChecked = AdbConnectionManager.isStartOnBootEnabled(this)
@@ -171,7 +151,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshDynamicLabels() {
-        val batteryUnrestricted = isIgnoringBatteryOptimizations()
+        val batteryUnrestricted = isIgnoringBatteryOptimizationsCompat()
         val a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
 
         btnBatteryOptimization.text = if (batteryUnrestricted) {
@@ -188,14 +168,10 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
             "Last accessibility action: ${AdbConnectionManager.getLastAccessibilityAction(this)}"
     }
 
-    private fun isIgnoringBatteryOptimizations(): Boolean {
-        val pm = getSystemService(PowerManager::class.java) ?: return false
-        return pm.isIgnoringBatteryOptimizations(packageName)
-    }
 
     @SuppressLint("BatteryLife")
     private fun onBatteryOptimizationClicked() {
-        if (!isIgnoringBatteryOptimizations()) {
+        if (!isIgnoringBatteryOptimizationsCompat()) {
             val requestIntent = Intent(
                 Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                 Uri.parse("package:$packageName")
@@ -310,7 +286,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
                 } else {
                     "Accessibility service disabled."
                 }
-                showToast(msg, longDuration = false)
+                showAppToast(msg, longDuration = false)
                 tvAutomationStatus.text = "Status: $msg"
                 refreshDynamicLabels()
                 return
@@ -318,7 +294,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         }
 
         val serviceLabel = getString(R.string.accessibility_service_label)
-        showToast(
+        showAppToast(
             if (currentlyEnabled) {
                 "Disable \"$serviceLabel\" in Accessibility"
             } else {
@@ -333,13 +309,6 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         }
     }
 
-    private fun showToast(message: String, longDuration: Boolean = true) {
-        Toast.makeText(
-            applicationContext,
-            message,
-            if (longDuration) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-        ).show()
-    }
 
     override fun onStart() {
         super.onStart()

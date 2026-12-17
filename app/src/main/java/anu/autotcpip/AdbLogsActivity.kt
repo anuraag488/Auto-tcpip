@@ -20,8 +20,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
@@ -110,7 +108,7 @@ class AdbLogsActivity : AppCompatActivity() {
         lvAdbLogs = findViewById(R.id.lvAdbLogs)
 
         toolbarAdbLogs.setNavigationOnClickListener { finish() }
-        applySystemBarInsets()
+        rootContainer.applyEdgeToEdgeInsets()
 
         val initialVerbose = AdbConnectionManager.isVerboseLoggingEnabled(this)
         swVerboseLogging.isChecked = initialVerbose
@@ -154,22 +152,6 @@ class AdbLogsActivity : AppCompatActivity() {
         }
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(rootContainer)
-    }
 
     private fun loadLogs() {
         uiScope.launch {

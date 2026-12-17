@@ -1,7 +1,6 @@
 package anu.autotcpip
 
 import android.content.Context
-import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import org.json.JSONArray
@@ -45,6 +44,7 @@ object AdbLogStore {
 
     private val fileLock = Any()
     private val crashHandlerInstalled = AtomicBoolean(false)
+    private var cachedEntries: MutableList<AdbLogEntry>? = null
 
     fun installCrashHandler(context: Context) {
         if (!crashHandlerInstalled.compareAndSet(false, true)) return
@@ -201,12 +201,12 @@ object AdbLogStore {
 
         synchronized(fileLock) {
             runCatching {
-                val current = readEntriesLocked(appContext).toMutableList()
-                current.add(0, entry)
-                while (current.size > MAX_ENTRIES) {
-                    current.removeAt(current.size - 1)
+                val list = getOrLoadEntriesLocked(appContext)
+                list.add(0, entry)
+                while (list.size > MAX_ENTRIES) {
+                    list.removeAt(list.size - 1)
                 }
-                writeEntriesLocked(appContext, current)
+                writeEntriesLocked(appContext, list)
             }.onFailure { err ->
                 Log.w(TAG, "Failed writing ADB log entry: ${err.message}")
             }
@@ -216,7 +216,7 @@ object AdbLogStore {
     fun getEntries(context: Context): List<AdbLogEntry> {
         val appContext = context.applicationContext
         return synchronized(fileLock) {
-            readEntriesLocked(appContext)
+            ArrayList(getOrLoadEntriesLocked(appContext))
         }
     }
 
@@ -230,6 +230,7 @@ object AdbLogStore {
     fun clear(context: Context) {
         val appContext = context.applicationContext
         synchronized(fileLock) {
+            cachedEntries = ArrayList()
             runCatching {
                 File(appContext.filesDir, LOG_FILE_NAME).delete()
                 File(appContext.filesDir, "$LOG_FILE_NAME.tmp").delete()
@@ -265,7 +266,7 @@ object AdbLogStore {
         }
     }
 
-    fun formatAllForClipboard(entries: List<AdbLogEntry>): String {
+    private fun formatAllForClipboard(entries: List<AdbLogEntry>): String {
         return entries.joinToString("\n\n----------------------------------------\n\n") {
             formatEntryText(it)
         }
@@ -274,13 +275,7 @@ object AdbLogStore {
     fun formatExportDocument(context: Context, entries: List<AdbLogEntry>): String {
         val appContext = context.applicationContext
         val versionStr = runCatching {
-            val pm = appContext.packageManager
-            val pi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(appContext.packageName, PackageManager.PackageInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(appContext.packageName, 0)
-            }
+            val pi = appContext.packageManager.getPackageInfoCompat(appContext.packageName, 0L)
             "${pi.versionName ?: "?"} (${pi.longVersionCode})"
         }.getOrDefault("unknown")
 
@@ -303,7 +298,14 @@ object AdbLogStore {
         }
     }
 
-    private fun readEntriesLocked(context: Context): List<AdbLogEntry> {
+    private fun getOrLoadEntriesLocked(context: Context): MutableList<AdbLogEntry> {
+        cachedEntries?.let { return it }
+        val loaded = readEntriesFromDiskLocked(context).toMutableList()
+        cachedEntries = loaded
+        return loaded
+    }
+
+    private fun readEntriesFromDiskLocked(context: Context): List<AdbLogEntry> {
         val file = File(context.filesDir, LOG_FILE_NAME)
         if (!file.exists()) return emptyList()
         return runCatching {

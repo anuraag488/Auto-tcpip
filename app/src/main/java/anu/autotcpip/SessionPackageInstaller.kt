@@ -4,7 +4,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
-import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import kotlinx.coroutines.CancellationException
@@ -13,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.io.FileInputStream
 import java.io.InputStream
 import java.util.UUID
@@ -25,6 +25,8 @@ object SessionPackageInstaller {
     private const val TAG = "SessionPackageInstaller"
     private const val BUFFER_SIZE = 32 * 1024
     private const val COMMIT_WAIT_TIMEOUT_MS = 180_000L
+    private const val META_PREFS_NAME = "session_installer_meta_prefs"
+    private const val META_TTL_MS = 24L * 60L * 60L * 1000L
 
     data class SessionMeta(
         val packageName: String?,
@@ -35,7 +37,8 @@ object SessionPackageInstaller {
         val targetVersionName: String?,
         val targetVersionCode: Long?,
         val confirmNotificationId: Int,
-        val showResultNotification: Boolean = true
+        val showResultNotification: Boolean = true,
+        val createdAtMs: Long = System.currentTimeMillis()
     )
 
     private data class ActiveWaiter(
@@ -47,9 +50,69 @@ object SessionPackageInstaller {
     private val sessionMetas = ConcurrentHashMap<String, SessionMeta>()
     private val confirmIdSeq = AtomicInteger(3400)
 
-    internal fun getSessionMeta(token: String): SessionMeta? = sessionMetas[token]
+    private fun metaPrefs(context: Context) =
+        context.applicationContext.getSharedPreferences(META_PREFS_NAME, Context.MODE_PRIVATE)
 
-    internal fun removeSessionMeta(token: String): SessionMeta? = sessionMetas.remove(token)
+    private fun saveMeta(context: Context, token: String, meta: SessionMeta) {
+        sessionMetas[token] = meta
+        runCatching {
+            val sp = metaPrefs(context)
+            val now = System.currentTimeMillis()
+            val editor = sp.edit()
+            // Prune stale entries older than 24 hours
+            for ((k, v) in sp.all) {
+                val raw = v as? String ?: continue
+                val ts = runCatching { JSONObject(raw).optLong("ts", 0L) }.getOrDefault(0L)
+                if (ts <= 0L || now - ts > META_TTL_MS) {
+                    editor.remove(k)
+                }
+            }
+            val json = JSONObject().apply {
+                put("pkg", meta.packageName ?: JSONObject.NULL)
+                put("label", meta.displayLabel)
+                put("upd", meta.isUpdate)
+                put("pvn", meta.previousVersionName ?: JSONObject.NULL)
+                put("pvc", meta.previousVersionCode ?: JSONObject.NULL)
+                put("tvn", meta.targetVersionName ?: JSONObject.NULL)
+                put("tvc", meta.targetVersionCode ?: JSONObject.NULL)
+                put("cid", meta.confirmNotificationId)
+                put("notify", meta.showResultNotification)
+                put("ts", meta.createdAtMs)
+            }
+            editor.putString(token, json.toString()).apply()
+        }
+    }
+
+    private fun loadPersistedMeta(context: Context, token: String): SessionMeta? {
+        if (token.isBlank()) return null
+        val raw = metaPrefs(context).getString(token, null) ?: return null
+        return runCatching {
+            val o = JSONObject(raw)
+            SessionMeta(
+                packageName = if (o.isNull("pkg")) null else o.optString("pkg").takeIf { it.isNotBlank() },
+                displayLabel = o.optString("label", "Package"),
+                isUpdate = o.optBoolean("upd", false),
+                previousVersionName = if (o.isNull("pvn")) null else o.optString("pvn").takeIf { it.isNotBlank() },
+                previousVersionCode = if (o.isNull("pvc")) null else o.optLong("pvc"),
+                targetVersionName = if (o.isNull("tvn")) null else o.optString("tvn").takeIf { it.isNotBlank() },
+                targetVersionCode = if (o.isNull("tvc")) null else o.optLong("tvc"),
+                confirmNotificationId = o.optInt("cid", confirmIdSeq.getAndIncrement()),
+                showResultNotification = o.optBoolean("notify", true),
+                createdAtMs = o.optLong("ts", System.currentTimeMillis())
+            )
+        }.getOrNull()
+    }
+
+    internal fun getSessionMeta(context: Context, token: String): SessionMeta? {
+        return sessionMetas[token] ?: loadPersistedMeta(context, token)?.also { sessionMetas[token] = it }
+    }
+
+    internal fun removeSessionMeta(context: Context, token: String): SessionMeta? {
+        val mem = sessionMetas.remove(token)
+        val persisted = if (mem == null) loadPersistedMeta(context, token) else null
+        runCatching { metaPrefs(context).edit().remove(token).apply() }
+        return mem ?: persisted
+    }
 
     internal fun dispatchUserConfirmation(token: String, confirmIntent: Intent): Boolean {
         val waiter = waiters[token] ?: return false
@@ -63,12 +126,13 @@ object SessionPackageInstaller {
     }
 
     internal fun deliverFinalResult(
+        context: Context,
         token: String,
         result: InstallResult,
         keepMetaForLaterCompletion: Boolean = false
     ): Boolean {
         if (!keepMetaForLaterCompletion) {
-            sessionMetas.remove(token)
+            removeSessionMeta(context, token)
         }
         val waiter = waiters.remove(token) ?: return false
         return waiter.deferred.complete(result)
@@ -127,16 +191,20 @@ object SessionPackageInstaller {
 
         val deferred = CompletableDeferred<InstallResult>()
         waiters[token] = ActiveWaiter(deferred, onUserConfirmation)
-        sessionMetas[token] = SessionMeta(
-            packageName = bundle.packageName,
-            displayLabel = displayLabel,
-            isUpdate = isUpdate,
-            previousVersionName = preExisting?.versionName,
-            previousVersionCode = preExisting?.versionCode,
-            targetVersionName = bundle.versionName,
-            targetVersionCode = bundle.versionCode,
-            confirmNotificationId = confirmIdSeq.getAndIncrement(),
-            showResultNotification = showResultNotification
+        saveMeta(
+            appContext,
+            token,
+            SessionMeta(
+                packageName = bundle.packageName,
+                displayLabel = displayLabel,
+                isUpdate = isUpdate,
+                previousVersionName = preExisting?.versionName,
+                previousVersionCode = preExisting?.versionCode,
+                targetVersionName = bundle.versionName,
+                targetVersionCode = bundle.versionCode,
+                confirmNotificationId = confirmIdSeq.getAndIncrement(),
+                showResultNotification = showResultNotification
+            )
         )
 
         var sessionId = -1
@@ -158,7 +226,13 @@ object SessionPackageInstaller {
 
             sessionId = packageInstaller.createSession(params)
             onLog("Created Android PackageInstaller session [$sessionId] (no ADB/root/Shizuku).")
-            AdbLogStore.logDebug(appContext, "Installer", "PackageInstaller.createSession ($displayLabel)", "Created session [$sessionId] (${apksToInstall.size} APK(s))", exitCode = 0)
+            AdbLogStore.logDebug(
+                appContext,
+                "Installer",
+                "PackageInstaller.createSession ($displayLabel)",
+                "Created session [$sessionId] (${apksToInstall.size} APK(s))",
+                exitCode = 0
+            )
             session = packageInstaller.openSession(sessionId)
 
             val buf = ByteArray(BUFFER_SIZE)
@@ -204,9 +278,7 @@ object SessionPackageInstaller {
             val isSelfUpdate = !bundle.packageName.isNullOrBlank() &&
                 bundle.packageName.equals(appContext.packageName, ignoreCase = true)
             if (isSelfUpdate) {
-                val prevVer = readCurrentSelfVersionLabel(appContext)
-                val targetVer = formatVersionLabel(bundle.versionName, bundle.versionCode)
-                AdbConnectionManager.markSelfUpdatePending(appContext, prevVer, targetVer)
+                AdbConnectionManager.markSelfUpdatePending(appContext, appContext.readSelfVersionLabel())
             }
 
             onProgress(94, "Committing session (confirm system prompt if shown)...")
@@ -239,13 +311,21 @@ object SessionPackageInstaller {
 
             if (result == null) {
                 waiters.remove(token)
-                sessionMetas.remove(token)
+                removeSessionMeta(appContext, token)
                 return@withContext InstallResult(
                     success = false,
                     packageName = bundle.packageName,
                     message = "Timed out waiting for Android PackageInstaller confirmation.",
                     usedFallbackSession = true
-                ).also { AdbLogStore.logError(appContext, "Installer", "PackageInstaller.commit ($displayLabel)", it.message, exitCode = 124) }
+                ).also {
+                    AdbLogStore.logError(
+                        appContext,
+                        "Installer",
+                        "PackageInstaller.commit ($displayLabel)",
+                        it.message,
+                        exitCode = 124
+                    )
+                }
             }
 
             if (result.success) {
@@ -262,16 +342,22 @@ object SessionPackageInstaller {
             result
         } catch (e: CancellationException) {
             waiters.remove(token)
-            sessionMetas.remove(token)
+            removeSessionMeta(appContext, token)
             if (!committed && sessionId >= 0) {
                 runCatching { packageInstaller.abandonSession(sessionId) }
             }
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Android PackageInstaller session error", e)
-            AdbLogStore.logError(appContext, "Installer", "PackageInstaller ($displayLabel)", e.message ?: e.javaClass.simpleName, exitCode = -1)
+            AdbLogStore.logError(
+                appContext,
+                "Installer",
+                "PackageInstaller ($displayLabel)",
+                e.message ?: e.javaClass.simpleName,
+                exitCode = -1
+            )
             waiters.remove(token)
-            sessionMetas.remove(token)
+            removeSessionMeta(appContext, token)
             if (!committed && sessionId >= 0) {
                 runCatching { packageInstaller.abandonSession(sessionId) }
             }
@@ -283,29 +369,6 @@ object SessionPackageInstaller {
             )
         } finally {
             runCatching { session?.close() }
-        }
-    }
-
-    private fun readCurrentSelfVersionLabel(context: Context): String? {
-        return runCatching {
-            val pm = context.packageManager
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(context.packageName, 0)
-            }
-            formatVersionLabel(info.versionName, info.longVersionCode)
-        }.getOrNull()
-    }
-
-    private fun formatVersionLabel(versionName: String?, versionCode: Long?): String? {
-        val cleanName = versionName?.takeIf { it.isNotBlank() }
-        return when {
-            cleanName != null && versionCode != null -> "v$cleanName ($versionCode)"
-            cleanName != null -> "v$cleanName"
-            versionCode != null -> "build $versionCode"
-            else -> null
         }
     }
 }

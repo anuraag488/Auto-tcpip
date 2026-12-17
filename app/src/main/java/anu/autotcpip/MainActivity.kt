@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Button
 import android.widget.FrameLayout
@@ -13,9 +12,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.widget.NestedScrollView
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
@@ -36,7 +34,6 @@ class MainActivity : AppCompatActivity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: FrameLayout
-    private lateinit var rootScrollView: NestedScrollView
     private lateinit var btnRefreshStatus: Button
     private lateinit var tvTcpipBadge: TextView
     private lateinit var btnTestTcpip: Button
@@ -55,6 +52,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvNavAdbLogsSummary: TextView
 
     private var statusJob: Job? = null
+    private var activeWorkLiveData: LiveData<WorkInfo?>? = null
+    private var activeWorkObserver: Observer<WorkInfo?>? = null
 
     private val requestLocalNetworkPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -79,11 +78,9 @@ class MainActivity : AppCompatActivity() {
         DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        AdbLogStore.installCrashHandler(applicationContext)
         setContentView(R.layout.activity_main)
 
         rootContainer = findViewById(R.id.rootContainer)
-        rootScrollView = findViewById(R.id.rootScrollView)
         btnRefreshStatus = findViewById(R.id.btnRefreshStatus)
         tvTcpipBadge = findViewById(R.id.tvTcpipBadge)
         btnTestTcpip = findViewById(R.id.btnTestTcpip)
@@ -101,7 +98,7 @@ class MainActivity : AppCompatActivity() {
         cardNavAdbLogs = findViewById(R.id.cardNavAdbLogs)
         tvNavAdbLogsSummary = findViewById(R.id.tvNavAdbLogsSummary)
 
-        applySystemBarInsets()
+        rootContainer.applyEdgeToEdgeInsets()
 
         btnRefreshStatus.setOnClickListener {
             tvTestResult.text = "Status: Refreshed."
@@ -139,23 +136,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(rootContainer)
-    }
-
     override fun onStart() {
         super.onStart()
         onUiActivityStarted()
@@ -172,14 +152,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        clearWorkObserver()
         statusJob?.cancel()
         uiScope.cancel()
         super.onDestroy()
     }
 
-    private fun isIgnoringBatteryOptimizations(): Boolean {
-        val pm = getSystemService(PowerManager::class.java) ?: return false
-        return pm.isIgnoringBatteryOptimizations(packageName)
+    private fun clearWorkObserver() {
+        val ld = activeWorkLiveData
+        val obs = activeWorkObserver
+        if (ld != null && obs != null) {
+            ld.removeObserver(obs)
+        }
+        activeWorkLiveData = null
+        activeWorkObserver = null
     }
 
     private fun updateTcpipBadge(openState: Boolean?) {
@@ -211,7 +197,7 @@ class MainActivity : AppCompatActivity() {
         val hasLocalNet = AdbConnectionManager.hasLocalNetworkPermission(this)
         val hasKeys = AdbConnectionManager.hasSavedKeys(this)
         val a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
-        val batteryUnrestricted = isIgnoringBatteryOptimizations()
+        val batteryUnrestricted = isIgnoringBatteryOptimizationsCompat()
         val adbEnabled = AdbConnectionManager.isAdbEnabled(this)
         val installerEnabled = AdbConnectionManager.isPackageInstallerEnabled(this)
         val skipUi = AdbConnectionManager.isInstallerSkipUi(this)
@@ -253,7 +239,6 @@ class MainActivity : AppCompatActivity() {
             append("libadb-android ${BuildConfig.LIBADB_VERSION} ($packageName)")
         }
 
-        // Dynamic summary subtitles for the 3 sub-screen cards
         tvNavPairingSummary.text = when {
             autoPairingActive -> "Auto-pairing session is currently active"
             paired -> "Paired  •  Keys ${if (hasKeys) "saved" else "missing"}  •  Tap to re-pair"
@@ -319,8 +304,10 @@ class MainActivity : AppCompatActivity() {
             request
         )
 
-        workManager.getWorkInfoByIdLiveData(request.id).observe(this) { info ->
-            if (info == null) return@observe
+        clearWorkObserver()
+        val liveData = workManager.getWorkInfoByIdLiveData(request.id)
+        val observer = Observer<WorkInfo?> { info ->
+            if (info == null) return@Observer
 
             when (info.state) {
                 WorkInfo.State.ENQUEUED -> {
@@ -338,11 +325,13 @@ class MainActivity : AppCompatActivity() {
                         ?: "Succeeded. Port 5555 should now accept ADB connections."
                     tvTestResult.text = "Status: $detail"
                     btnTestTcpip.isEnabled = true
+                    clearWorkObserver()
                     refreshStatus()
                 }
                 WorkInfo.State.FAILED, WorkInfo.State.CANCELLED -> {
                     tvTestResult.text = "Status: ${info.state.name}."
                     btnTestTcpip.isEnabled = true
+                    clearWorkObserver()
                     refreshStatus()
                 }
                 WorkInfo.State.BLOCKED -> {
@@ -350,6 +339,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        activeWorkLiveData = liveData
+        activeWorkObserver = observer
+        liveData.observe(this, observer)
     }
 
     companion object {

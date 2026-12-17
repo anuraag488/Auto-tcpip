@@ -7,7 +7,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
-import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -20,10 +19,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -639,7 +636,7 @@ object AdbPackageInstaller {
                         lower == "base-master.apk" ||
                         lower.matches(Regex("""base-master_\d+\.apk""")) ||
                         lower == "universal.apk" ||
-                        (jsonPackageName != null && lower == "${jsonPackageName!!.lowercase(Locale.ROOT)}.apk")
+                        (jsonPackageName?.let { lower == "${it.lowercase(Locale.ROOT)}.apk" } == true)
 
                     val shortSplitName = if (isBase && splitIndex == 0) "base.apk" else "s${splitIndex}.apk"
                     splitIndex++
@@ -1108,8 +1105,9 @@ object AdbPackageInstaller {
             onLog("> $createCmd")
 
             var createOutput = try {
-                shell = openPersistentShell()
-                shell!!.runCommand(createCmd, STEP_TIMEOUT_MS)
+                val opened = openPersistentShell()
+                shell = opened
+                opened.runCommand(createCmd, STEP_TIMEOUT_MS)
             } catch (firstErr: Exception) {
                 if (endpoint is AdbEndpoint.Tcp) {
                     onLog("Failed on ${endpoint.describe()} (${firstErr.message}); retrying via Wireless ADB (mDNS)...")
@@ -1120,8 +1118,9 @@ object AdbPackageInstaller {
                         throw firstErr
                     }
                     endpoint = AdbEndpoint.AutoMdns
-                    shell = openPersistentShell()
-                    shell!!.runCommand(createCmd, STEP_TIMEOUT_MS)
+                val opened = openPersistentShell()
+                shell = opened
+                opened.runCommand(createCmd, STEP_TIMEOUT_MS)
                 } else {
                     throw firstErr
                 }
@@ -1142,7 +1141,7 @@ object AdbPackageInstaller {
             }
 
             AdbLogStore.logDebug(appContext, "Installer", createCmd, createOutput, exitCode = 0, endpoint = endpoint.describe())
-            val activeShell = shell!!
+            val activeShell = shell ?: error("ADB shell unavailable")
 
             for ((idx, item) in apksToInstall.withIndex()) {
                 coroutineContext.ensureActive()
@@ -1222,9 +1221,8 @@ object AdbPackageInstaller {
 
             if (isSelfUpdate) {
                 onProgress(95, "Detaching self-update commit...")
-                val prevVer = readCurrentSelfVersionLabel(appContext)
-                val targetVer = formatVersionLabel(bundle.versionName, bundle.versionCode)
-                AdbConnectionManager.markSelfUpdatePending(appContext, prevVer, targetVer)
+                val prevVer = appContext.readSelfVersionLabel()
+                AdbConnectionManager.markSelfUpdatePending(appContext, prevVer)
 
                 val detachedCommitCmd =
                     "if command -v setsid >/dev/null 2>&1; then " +
@@ -1312,29 +1310,6 @@ object AdbPackageInstaller {
         }
     }
 
-    private fun readCurrentSelfVersionLabel(context: Context): String? {
-        return runCatching {
-            val pm = context.packageManager
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(context.packageName, 0)
-            }
-            formatVersionLabel(info.versionName, info.longVersionCode)
-        }.getOrNull()
-    }
-
-    private fun formatVersionLabel(versionName: String?, versionCode: Long?): String? {
-        val cleanName = versionName?.takeIf { it.isNotBlank() }
-        return when {
-            cleanName != null && versionCode != null -> "v$cleanName ($versionCode)"
-            cleanName != null -> "v$cleanName"
-            versionCode != null -> "build $versionCode"
-            else -> null
-        }
-    }
-
     private fun resolveReadableFileFromUri(context: Context, uri: Uri): File? {
         fun readable(path: String?): File? {
             if (path.isNullOrBlank()) return null
@@ -1370,13 +1345,6 @@ object AdbPackageInstaller {
                         queryMediaStoreDataPath(context, MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
                             ?.let { readable(it)?.let { f -> return f } }
                     }
-                }
-                docId.toLongOrNull()?.let { id ->
-                    val contentUri = ContentUris.withAppendedId(
-                        Uri.parse("content://downloads/public_downloads"),
-                        id
-                    )
-                    queryDataColumn(context, contentUri)?.let { readable(it)?.let { f -> return f } }
                 }
             } else if (authority == "com.android.providers.media.documents") {
                 val parts = docId.split(':', limit = 2)
@@ -1545,33 +1513,6 @@ object AdbPackageInstaller {
         }
     }
 
-    private suspend fun sendTcpipSafely(
-        context: Context,
-        manager: AbsAdbConnectionManager,
-        port: Int
-    ) = coroutineScope {
-        var streamRef: AdbStream? = null
-        val job = async(Dispatchers.IO) {
-            runCatching {
-                val stream = manager.openStream("tcpip:$port")
-                streamRef = stream
-                stream.use { s -> AdbConnectionManager.readStreamText(s) }
-            }
-        }
-        val deadline = SystemClock.elapsedRealtime() + 3_500L
-        while (job.isActive && SystemClock.elapsedRealtime() < deadline) {
-            delay(250L)
-            if (AdbConnectionManager.isTcpipPortOpen(context, port, timeoutMs = 200)) {
-                break
-            }
-        }
-        if (job.isActive) {
-            runCatching { streamRef?.close() }
-            runCatching { manager.disconnect() }
-            job.cancel()
-        }
-    }
-
     private suspend fun ensureAdbReadyForInstall(
         context: Context,
         manager: AbsAdbConnectionManager,
@@ -1616,7 +1557,7 @@ object AdbPackageInstaller {
         onLog("Connecting to Wireless Debugging via mDNS...")
         if (connectToEndpoint(context, manager, AdbEndpoint.AutoMdns)) {
             onLog("Connected via Wireless Debugging. Opening TCP port 5555...")
-            sendTcpipSafely(context, manager, AdbConnectionManager.DEFAULT_TCPIP_PORT)
+            AdbConnectionManager.sendTcpipSafely(context, manager, AdbConnectionManager.DEFAULT_TCPIP_PORT)
             runCatching { manager.disconnect() }
 
             if (AdbConnectionManager.waitForTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT, 8_000L)) {

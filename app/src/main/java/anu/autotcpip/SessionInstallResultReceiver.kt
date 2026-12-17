@@ -26,14 +26,14 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
 
         Log.i(TAG, "PackageInstaller callback: token=$token status=$status pkg=$extraPkg msg=$rawMessage")
 
-        val meta = SessionPackageInstaller.getSessionMeta(token)
+        val meta = SessionPackageInstaller.getSessionMeta(appContext, token)
         val resolvedPkg = extraPkg?.takeIf { it.isNotBlank() } ?: meta?.packageName
         val isUpdate = meta?.isUpdate == true
 
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             AdbLogStore.logInfo(appContext, "Installer", "PackageInstaller ($resolvedPkg)", "Awaiting user confirmation (STATUS_PENDING_USER_ACTION).", exitCode = 0)
             if (confirmIntent == null) {
-                SessionPackageInstaller.deliverFinalResult(
+                SessionPackageInstaller.deliverFinalResult(context = appContext, 
                     token = token,
                     result = InstallResult(
                         success = false,
@@ -60,7 +60,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
                 isUpdate = isUpdate,
                 confirmIntent = confirmIntent
             )
-            SessionPackageInstaller.deliverFinalResult(
+            SessionPackageInstaller.deliverFinalResult(context = appContext, 
                 token = token,
                 result = InstallResult(
                     success = true,
@@ -75,7 +75,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         }
 
         // Final status arrived (SUCCESS or FAILURE)
-        val removedMeta = SessionPackageInstaller.removeSessionMeta(token)
+        val removedMeta = SessionPackageInstaller.removeSessionMeta(appContext, token)
         removedMeta?.confirmNotificationId?.let { id ->
             runCatching {
                 appContext.getSystemService(NotificationManager::class.java)?.cancel(id)
@@ -123,7 +123,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         } else {
             AdbLogStore.logError(appContext, "Installer", "PackageInstaller ($finalPkg)", message, exitCode = status)
         }
-        val deliveredToActiveCaller = SessionPackageInstaller.deliverFinalResult(
+        val deliveredToActiveCaller = SessionPackageInstaller.deliverFinalResult(context = appContext, 
             token = token,
             result = InstallResult(
                 success = isSuccess,
@@ -307,7 +307,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "SessionInstallReceiver"
         private const val CONFIRM_CHANNEL_ID = "adb_pkg_install_confirm_channel"
-        private const val RESULT_CHANNEL_ID = "adb_pkg_install_result_channel"
+        private const val RESULT_CHANNEL_ID = AdbConnectionManager.INSTALLER_RESULT_CHANNEL_ID
 
         const val ACTION_INSTALL_RESULT = "anu.autotcpip.action.SESSION_INSTALL_RESULT"
         const val EXTRA_TOKEN = "extra_session_token"

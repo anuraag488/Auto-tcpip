@@ -15,8 +15,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.NestedScrollView
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.color.DynamicColors
@@ -93,7 +91,7 @@ class AdbShellActivity : AppCompatActivity() {
 
         toolbarAdbShell.setNavigationOnClickListener { finish() }
         btnOpenAdbLogs.setOnClickListener { startActivity(Intent(this, AdbLogsActivity::class.java)) }
-        applySystemBarInsets()
+        rootContainer.applyEdgeToEdgeInsets()
 
         btnPresetId.setOnClickListener { runPreset("id") }
         btnPresetDisabled.setOnClickListener { runPreset("pm list packages -d") }
@@ -121,22 +119,6 @@ class AdbShellActivity : AppCompatActivity() {
         }
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(rootContainer)
-    }
 
     private fun runPreset(cmd: String) {
         etShellCommand.setText(cmd)

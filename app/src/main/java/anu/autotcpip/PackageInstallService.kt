@@ -156,6 +156,7 @@ class PackageInstallService : Service() {
     private suspend fun processInstallJob(jobItem: QueuedInstall) {
         val uris = jobItem.uris
         val showNotifications = jobItem.showNotifications
+        val updateProgressUi = showNotifications || isForegroundActive
         currentJobShowNotifications = showNotifications
 
         if (!jobItem.callingPackageName.isNullOrBlank()) {
@@ -164,7 +165,7 @@ class PackageInstallService : Service() {
 
         var bundle: PreparedPackageBundle? = null
         try {
-            if (showNotifications) {
+            if (updateProgressUi) {
                 updateProgressNotification(
                     title = "Preparing package...",
                     text = "Inspecting ${uris.size} file(s)...",
@@ -204,7 +205,7 @@ class PackageInstallService : Service() {
                 installAllSplits = false
             )
 
-            if (showNotifications) {
+            if (updateProgressUi) {
                 updateProgressNotification(
                     title = "$verbIng $preInstallLabel",
                     text = "Connecting to local ADB...",
@@ -219,7 +220,7 @@ class PackageInstallService : Service() {
                 bundle = bundle,
                 options = options,
                 onProgress = { pct, step ->
-                    if (showNotifications) {
+            if (updateProgressUi) {
                         updateProgressNotification(
                             title = "$verbIng $preInstallLabel",
                             text = step,
@@ -243,7 +244,7 @@ class PackageInstallService : Service() {
                     return
                 }
 
-                if (showNotifications) {
+            if (updateProgressUi) {
                     updateProgressNotification(
                         title = "$verbIng $preInstallLabel (No ADB)",
                         text = "ADB unavailable; using Android PackageInstaller...",
@@ -258,7 +259,7 @@ class PackageInstallService : Service() {
                     bundle = bundle,
                     options = options,
                     onProgress = { pct, step ->
-                        if (showNotifications) {
+            if (updateProgressUi) {
                             updateProgressNotification(
                                 title = "$verbIng $preInstallLabel (No ADB)",
                                 text = step,
@@ -281,7 +282,7 @@ class PackageInstallService : Service() {
             }
 
             if (result.success && result.selfUpdateDetached) {
-                if (showNotifications) {
+            if (updateProgressUi) {
                     updateProgressNotification(
                         title = "Updating $preInstallLabel...",
                         text = "Finalizing self-update; notification will appear when Android finishes.",
@@ -579,7 +580,7 @@ class PackageInstallService : Service() {
     companion object {
         private const val TAG = "PackageInstallService"
         private const val PROGRESS_CHANNEL_ID = "adb_pkg_install_progress_channel"
-        private const val RESULT_CHANNEL_ID = "adb_pkg_install_result_channel"
+        private const val RESULT_CHANNEL_ID = AdbConnectionManager.INSTALLER_RESULT_CHANNEL_ID
         private const val PROGRESS_NOTIFICATION_ID = 3001
         private const val REQ_CANCEL = 3002
 

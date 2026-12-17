@@ -3,7 +3,6 @@ package anu.autotcpip
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
@@ -16,13 +15,10 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
@@ -31,6 +27,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -64,7 +61,9 @@ class AppManagerActivity : AppCompatActivity() {
     private val allApps = ArrayList<ManagedAppItem>()
     private val filteredApps = ArrayList<ManagedAppItem>()
     private lateinit var adapter: AppListAdapter
-    private var busyPackages = HashSet<String>()
+    private val busyPackages = HashSet<String>()
+    private var loadAppsJob: Job? = null
+    private var lastOpenedPackage: String? = null
     private var pendingToggleAfterPerm: Pair<ManagedAppItem, Boolean>? = null
 
     private val requestLocalNetworkPerm = registerForActivityResult(
@@ -96,7 +95,7 @@ class AppManagerActivity : AppCompatActivity() {
         tvAppManagerStatus = findViewById(R.id.tvAppManagerStatus)
 
         toolbarAppManager.setNavigationOnClickListener { finish() }
-        applySystemBarInsets()
+        rootContainer.applyEdgeToEdgeInsets()
 
         adapter = AppListAdapter()
         lvApps.adapter = adapter
@@ -114,29 +113,13 @@ class AppManagerActivity : AppCompatActivity() {
         btnRefreshApps.setOnClickListener { loadAllPackages() }
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(rootContainer)
-    }
-
     private fun loadAllPackages() {
+        loadAppsJob?.cancel()
         pbAppManagerLoading.visibility = View.VISIBLE
         btnRefreshApps.isEnabled = false
         tvAppManagerCount.text = "Loading all installed & disabled packages..."
 
-        uiScope.launch {
+        loadAppsJob = uiScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 queryAllInstalledApps()
             }
@@ -150,75 +133,79 @@ class AppManagerActivity : AppCompatActivity() {
         }
     }
 
+    private fun buildManagedAppItem(
+        app: ApplicationInfo,
+        isLaunchable: Boolean
+    ): ManagedAppItem {
+        val pm = packageManager
+        val isSys = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        val isUpdatedSys = (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        val label = runCatching { pm.getApplicationLabel(app).toString().trim() }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: app.packageName
+
+        val enabledSetting = runCatching { pm.getApplicationEnabledSetting(app.packageName) }
+            .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        val isEnabled = app.enabled &&
+            enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
+            enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER &&
+            enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+
+        val stateLabel = when {
+            enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER -> "Disabled (User)"
+            enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> "Disabled (Until used)"
+            enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED || !app.enabled -> "Disabled"
+            else -> "Enabled"
+        }
+
+        return ManagedAppItem(
+            packageName = app.packageName,
+            label = label,
+            isSystemApp = isSys,
+            isUpdatedSystemApp = isUpdatedSys,
+            isLaunchable = isLaunchable,
+            isEnabled = isEnabled,
+            enabledStateLabel = stateLabel
+        )
+    }
+
     private fun queryAllInstalledApps(): List<ManagedAppItem> {
         val pm = packageManager
-        val flags = PackageManager.MATCH_DISABLED_COMPONENTS or
-            PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+        val flags = (PackageManager.MATCH_DISABLED_COMPONENTS or
+            PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS).toLong()
 
-        val apps = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(flags.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstalledApplications(flags)
-            }
-        }.getOrDefault(emptyList())
-
+        val apps = runCatching { pm.getInstalledApplicationsCompat(flags) }.getOrDefault(emptyList())
         val launchablePkgs = runCatching {
             val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentActivities(
-                    mainIntent,
-                    PackageManager.ResolveInfoFlags.of(flags.toLong())
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(mainIntent, flags)
-            }
-            resolved.mapNotNull { it.activityInfo?.packageName }.toHashSet()
+            pm.queryIntentActivitiesCompat(mainIntent, flags)
+                .mapNotNull { it.activityInfo?.packageName }
+                .toHashSet()
         }.getOrDefault(HashSet())
 
         val list = ArrayList<ManagedAppItem>(apps.size)
         for (app in apps) {
-            val isSys = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-            val isUpdatedSys = (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-            val label = runCatching { pm.getApplicationLabel(app).toString().trim() }
-                .getOrNull()
-                ?.takeIf { it.isNotEmpty() }
-                ?: app.packageName
-
-            val enabledSetting = runCatching { pm.getApplicationEnabledSetting(app.packageName) }
-                .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-            val isEnabled = app.enabled &&
-                enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
-                enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER &&
-                enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
-
-            val stateLabel = when {
-                enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER -> "Disabled (User)"
-                enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> "Disabled (Until used)"
-                enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED || !app.enabled -> "Disabled"
-                else -> "Enabled"
-            }
-
-            list.add(
-                ManagedAppItem(
-                    packageName = app.packageName,
-                    label = label,
-                    isSystemApp = isSys,
-                    isUpdatedSystemApp = isUpdatedSys,
-                    isLaunchable = app.packageName in launchablePkgs,
-                    isEnabled = isEnabled,
-                    enabledStateLabel = stateLabel
-                )
-            )
+            list.add(buildManagedAppItem(app, app.packageName in launchablePkgs))
         }
-
         list.sortWith(
             compareBy<ManagedAppItem> { it.label.lowercase(Locale.getDefault()) }
                 .thenBy { it.packageName }
         )
         return list
+    }
+
+    private fun querySingleInstalledApp(pkgName: String): ManagedAppItem? {
+        val pm = packageManager
+        val flags = (PackageManager.MATCH_DISABLED_COMPONENTS or
+            PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS).toLong()
+        val app = runCatching { pm.getApplicationInfoCompat(pkgName, flags) }.getOrNull() ?: return null
+        val launchIntent = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .setPackage(pkgName)
+        val isLaunchable = runCatching {
+            pm.queryIntentActivitiesCompat(launchIntent, flags).isNotEmpty()
+        }.getOrDefault(false)
+        return buildManagedAppItem(app, isLaunchable)
     }
 
     private fun applyFilters() {
@@ -297,15 +284,11 @@ class AppManagerActivity : AppCompatActivity() {
                 tvAppManagerStatus.text = res.output.ifBlank {
                     "${if (enable) "Enabled" else "Disabled"} ${item.packageName}"
                 }
-                Toast.makeText(
-                    applicationContext,
-                    "${if (enable) "Enabled" else "Disabled"} ${item.label}",
-                    Toast.LENGTH_SHORT
-                ).show()
+                showAppToast("${if (enable) "Enabled" else "Disabled"} ${item.label}", longDuration = false)
                 refreshSinglePackage(item.packageName)
             } else {
                 tvAppManagerStatus.text = "Failed: ${res.output}"
-                Toast.makeText(applicationContext, "Action failed (check status)", Toast.LENGTH_LONG).show()
+                showAppToast("Action failed (check status)", longDuration = true)
                 adapter.notifyDataSetChanged()
             }
         }
@@ -314,15 +297,22 @@ class AppManagerActivity : AppCompatActivity() {
     private fun refreshSinglePackage(pkgName: String) {
         uiScope.launch {
             val refreshed = withContext(Dispatchers.IO) {
-                queryAllInstalledApps().firstOrNull { it.packageName == pkgName }
+                querySingleInstalledApp(pkgName)
             }
+            if (isFinishing || isDestroyed) return@launch
+            val idx = allApps.indexOfFirst { it.packageName == pkgName }
             if (refreshed != null) {
-                val idx = allApps.indexOfFirst { it.packageName == pkgName }
                 if (idx >= 0) {
                     allApps[idx] = refreshed
                 } else {
                     allApps.add(refreshed)
+                    allApps.sortWith(
+                        compareBy<ManagedAppItem> { it.label.lowercase(Locale.getDefault()) }
+                            .thenBy { it.packageName }
+                    )
                 }
+            } else if (idx >= 0) {
+                allApps.removeAt(idx)
             }
             applyFilters()
         }
@@ -376,6 +366,7 @@ class AppManagerActivity : AppCompatActivity() {
                 requestToggleAppEnabled(item)
             }
             holder.card.setOnClickListener {
+                lastOpenedPackage = item.packageName
                 startActivity(AppDetailActivity.createIntent(this@AppManagerActivity, item.packageName))
             }
             return view
@@ -397,7 +388,13 @@ class AppManagerActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        loadAllPackages()
+        val reopened = lastOpenedPackage
+        lastOpenedPackage = null
+        if (allApps.isEmpty()) {
+            loadAllPackages()
+        } else if (reopened != null) {
+            refreshSinglePackage(reopened)
+        }
     }
 
     override fun onStop() {
@@ -406,6 +403,7 @@ class AppManagerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        loadAppsJob?.cancel()
         uiScope.cancel()
         super.onDestroy()
     }

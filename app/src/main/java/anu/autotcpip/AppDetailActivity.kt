@@ -7,7 +7,6 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
@@ -28,8 +27,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.DynamicColors
@@ -38,6 +35,7 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.tabs.TabLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -91,6 +89,8 @@ class AppDetailActivity : AppCompatActivity() {
     private val allAppOps = ArrayList<AppOpItem>()
     private val filteredAppOps = ArrayList<AppOpItem>()
     private val busyKeys = HashSet<String>()
+    private var loadPkgJob: Job? = null
+    private var loadAppOpsJob: Job? = null
 
     private lateinit var listAdapter: DetailListAdapter
     private var pendingActionAfterPerm: (() -> Unit)? = null
@@ -137,7 +137,7 @@ class AppDetailActivity : AppCompatActivity() {
         tvDetailStatus = findViewById(R.id.tvDetailStatus)
 
         toolbarAppDetail.setNavigationOnClickListener { finish() }
-        applySystemBarInsets()
+        rootContainer.applyEdgeToEdgeInsets()
 
         listAdapter = DetailListAdapter()
         lvDetailItems.adapter = listAdapter
@@ -192,22 +192,6 @@ class AppDetailActivity : AppCompatActivity() {
         loadPackageAndPermissions()
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(rootContainer)
-    }
 
     private fun setStatus(text: String) {
         lastFullStatusText = text
@@ -234,8 +218,9 @@ class AppDetailActivity : AppCompatActivity() {
     }
 
     private fun loadPackageAndPermissions() {
+        loadPkgJob?.cancel()
         pbDetailLoading.visibility = View.VISIBLE
-        uiScope.launch {
+        loadPkgJob = uiScope.launch {
             val result = withContext(Dispatchers.IO) { readPackageDetails() }
             if (isFinishing || isDestroyed) return@launch
             pbDetailLoading.visibility = View.GONE
@@ -288,12 +273,7 @@ class AppDetailActivity : AppCompatActivity() {
             PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
 
         val pkgInfo = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(targetPackageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(targetPackageName, flags)
-            }
+            pm.getPackageInfoCompat(targetPackageName, flags.toLong())
         }.getOrNull() ?: return null
 
         val appInfo = pkgInfo.applicationInfo
@@ -391,9 +371,10 @@ class AppDetailActivity : AppCompatActivity() {
 
     private fun loadAppOpsFromAdb() {
         ensureLocalNetAndRun {
+            loadAppOpsJob?.cancel()
             pbDetailLoading.visibility = View.VISIBLE
             setStatus("Loading AppOps via local ADB...")
-            uiScope.launch {
+            loadAppOpsJob = uiScope.launch {
                 val (res, liveOps) = LocalAdbCommandRunner.getAppOps(
                     context = this@AppDetailActivity,
                     packageName = targetPackageName
@@ -743,6 +724,8 @@ class AppDetailActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        loadPkgJob?.cancel()
+        loadAppOpsJob?.cancel()
         uiScope.cancel()
         super.onDestroy()
     }

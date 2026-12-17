@@ -18,8 +18,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.IntentCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
@@ -233,7 +231,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         btnCopyInstallLog = findViewById(R.id.btnCopyInstallLog)
         tvInstallLog = findViewById(R.id.tvInstallLog)
 
-        applySystemBarInsets()
+        rootContainer.applyEdgeToEdgeInsets()
         loadInstallOptionDefaults()
 
         cbPkgBypassLowSdk.visibility =
@@ -343,22 +341,6 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
     }
 
-    private fun applySystemBarInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
-            val systemBars = windowInsets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
-            view.setPadding(
-                systemBars.left,
-                systemBars.top,
-                systemBars.right,
-                maxOf(systemBars.bottom, ime.bottom)
-            )
-            windowInsets
-        }
-        ViewCompat.requestApplyInsets(rootContainer)
-    }
 
     private fun loadInstallOptionDefaults() {
         cbPkgUsePlayStore.isChecked = AdbConnectionManager.isInstallerUsePlayStore(this)

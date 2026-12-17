@@ -13,12 +13,7 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
-import io.github.muntashirakon.adb.AbsAdbConnectionManager
-import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -59,36 +54,6 @@ class EnableTcpipWorker(
      * before sending a clean CLSE packet. Returns early as soon as adbd replies, port 5555 opens,
      * or 3.5 seconds elapse.
      */
-    private suspend fun sendTcpipCommandSafely(
-        manager: AbsAdbConnectionManager,
-        port: Int
-    ): String = coroutineScope {
-        var streamRef: AdbStream? = null
-        val sendJob = async(Dispatchers.IO) {
-            runCatching {
-                val stream = manager.openStream("tcpip:$port")
-                streamRef = stream
-                stream.use { s -> AdbConnectionManager.readStreamText(s) }
-            }.getOrDefault("")
-        }
-
-        val deadline = SystemClock.elapsedRealtime() + 3_500L
-        while (sendJob.isActive && SystemClock.elapsedRealtime() < deadline) {
-            delay(250L)
-            if (AdbConnectionManager.isTcpipPortOpen(applicationContext, port, timeoutMs = 200)) {
-                break
-            }
-        }
-
-        if (sendJob.isActive) {
-            runCatching { streamRef?.close() }
-            runCatching { manager.disconnect() }
-            sendJob.cancel()
-            ""
-        } else {
-            runCatching { sendJob.await() }.getOrDefault("")
-        }
-    }
 
     override suspend fun doWork(): Result {
         var hasPerm = AdbConnectionManager.hasWriteSecureSettings(applicationContext)
@@ -246,7 +211,7 @@ class EnableTcpipWorker(
             }
 
             updateProgress("Switching adbd to TCP port 5555...")
-            val adbdResponse = sendTcpipCommandSafely(manager, AdbConnectionManager.DEFAULT_TCPIP_PORT)
+            val adbdResponse = AdbConnectionManager.sendTcpipSafely(applicationContext, manager, AdbConnectionManager.DEFAULT_TCPIP_PORT)
             Log.i(TAG, "adbd tcpip response: ${adbdResponse.ifEmpty { "(restarted)" }}")
 
             runCatching { manager.disconnect() }

@@ -1,7 +1,6 @@
 package anu.autotcpip
 
 import android.content.Context
-import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
@@ -14,7 +13,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -72,19 +70,21 @@ object LocalAdbCommandRunner {
     }
 
     /**
-     * Releases the cached persistent shell cleanly before another component
-     * (such as AdbPackageInstaller or EnableTcpipWorker) uses the shared AdbConnectionManager.
+     * Mutex-guarded release of the cached persistent shell before another component
+     * (AdbPackageInstaller, EnableTcpipWorker, PairingSettingsActivity, etc.) uses AdbConnectionManager.
      */
-    fun releaseSession(context: Context? = null) {
-        idleCloseJob?.cancel()
-        idleCloseJob = null
-        val prev = cachedShell
-        cachedShell = null
-        cachedEndpoint = null
-        if (prev != null) {
-            runCatching { prev.close() }
-            if (context != null) {
-                runCatching { AdbConnectionManager.getInstance(context.applicationContext).disconnect() }
+    suspend fun releaseSession(context: Context? = null) {
+        adbMutex.withLock {
+            idleCloseJob?.cancel()
+            idleCloseJob = null
+            val prev = cachedShell
+            cachedShell = null
+            cachedEndpoint = null
+            if (prev != null) {
+                runCatching { prev.close() }
+                if (context != null) {
+                    runCatching { AdbConnectionManager.getInstance(context.applicationContext).disconnect() }
+                }
             }
         }
     }
@@ -95,14 +95,19 @@ object LocalAdbCommandRunner {
             delay(IDLE_CLOSE_MS)
             if (adbMutex.tryLock()) {
                 try {
-                    if (cachedShell != null) {
+                    val prev = cachedShell
+                    if (prev != null) {
+                        val ep = cachedEndpoint
+                        cachedShell = null
+                        cachedEndpoint = null
+                        runCatching { prev.close() }
+                        runCatching { AdbConnectionManager.getInstance(appContext).disconnect() }
                         AdbLogStore.logDebug(
                             appContext,
                             "Shell",
                             "idle-close",
-                            "Closed idle persistent ADB shell (${cachedEndpoint ?: "ADB"})."
+                            "Closed idle persistent ADB shell (${ep ?: "ADB"})."
                         )
-                        releaseSession(appContext)
                     }
                 } finally {
                     adbMutex.unlock()
@@ -171,9 +176,8 @@ object LocalAdbCommandRunner {
             val eofTag = "__ADB_EOF_${id}_${nonce}__"
             val donePrefix = "__ADB_DONE_${id}__:"
 
-            // Drain any stray buffered lines from an earlier interrupted step
             while (linesChannel.tryReceive().getOrNull() != null) {
-                // discard
+                // drain any stray buffered lines
             }
 
             val payload = buildString {
@@ -190,7 +194,6 @@ object LocalAdbCommandRunner {
                 append("__:%d\\n' \"\$__rc\"\n")
             }
 
-            // Write on IO dispatcher; if pipe is broken, throw immediately so caller can reconnect & retry
             withContext(Dispatchers.IO) {
                 out.write(payload.toByteArray(Charsets.UTF_8))
                 out.flush()
@@ -286,9 +289,10 @@ object LocalAdbCommandRunner {
                 var attempt = 0
                 while (attempt < 2) {
                     attempt++
-                    val reused = cachedShell?.isAlive() == true && manager.isConnected()
+                    val existingShell = cachedShell
+                    val reused = existingShell != null && existingShell.isAlive() && manager.isConnected()
                     val shell = if (reused) {
-                        cachedShell!!
+                        existingShell
                     } else {
                         tearDownSessionLocked(manager)
                         val opened = openFreshShellLocked(appContext, manager, source)
@@ -374,7 +378,6 @@ object LocalAdbCommandRunner {
                         }
                         is ShellExecOutcome.ShellDied -> {
                             tearDownSessionLocked(manager)
-                            // If a previously cached idle shell closed before emitting anything, retry once cleanly
                             if (reused && attempt == 1 && outcome.partialOutput.isBlank()) {
                                 AdbLogStore.logDebug(
                                     appContext,
@@ -469,7 +472,6 @@ object LocalAdbCommandRunner {
                     }
                 }
 
-                // Unreachable fallback
                 AdbCommandResult(false, -1, "ADB command failed after retry.", endpointLabel = activeEndpoint)
             } catch (e: CancellationException) {
                 tearDownSessionLocked(manager)
@@ -562,7 +564,6 @@ object LocalAdbCommandRunner {
         }
         val ok = withTimeoutOrNull(timeoutMs) { job.await() }
         if (ok == true) return true
-        // Unblock any hung socket connect/handshake immediately
         runCatching { manager.disconnect() }
         job.cancel()
         return false
@@ -578,7 +579,10 @@ object LocalAdbCommandRunner {
             val ok = connectWithWatchdog(manager, CONNECT_TIMEOUT_MS) {
                 manager.connect("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
             }
-            if (ok) return "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
+            if (ok) {
+                AdbConnectionManager.ensureAdbEnabled(context, manager)
+                return "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
+            }
             AdbLogStore.logDebug(
                 context,
                 source,
@@ -614,44 +618,22 @@ object LocalAdbCommandRunner {
         }
         if (!mdnsOk) return null
 
-        sendTcpipSafely(context, manager, AdbConnectionManager.DEFAULT_TCPIP_PORT)
+        AdbConnectionManager.sendTcpipSafely(context, manager, AdbConnectionManager.DEFAULT_TCPIP_PORT, 3_000L)
         runCatching { manager.disconnect() }
         if (AdbConnectionManager.waitForTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT, 6_000L)) {
             val tcpOk = connectWithWatchdog(manager, CONNECT_TIMEOUT_MS) {
                 manager.connect("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
             }
-            if (tcpOk) return "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
+            if (tcpOk) {
+                AdbConnectionManager.ensureAdbEnabled(context, manager)
+                return "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
+            }
         }
 
         val retryMdns = connectWithWatchdog(manager, CONNECT_TIMEOUT_MS) {
             manager.autoConnect(context, 8_000L)
         }
         return if (retryMdns) "Wireless ADB (mDNS)" else null
-    }
-
-    private suspend fun sendTcpipSafely(
-        context: Context,
-        manager: AbsAdbConnectionManager,
-        port: Int
-    ) = coroutineScope {
-        var streamRef: AdbStream? = null
-        val job = async(Dispatchers.IO) {
-            runCatching {
-                val s = manager.openStream("tcpip:$port")
-                streamRef = s
-                s.use { AdbConnectionManager.readStreamText(it) }
-            }
-        }
-        val deadline = SystemClock.elapsedRealtime() + 3_000L
-        while (job.isActive && SystemClock.elapsedRealtime() < deadline) {
-            delay(250L)
-            if (AdbConnectionManager.isTcpipPortOpen(context, port, timeoutMs = 200)) break
-        }
-        if (job.isActive) {
-            runCatching { streamRef?.close() }
-            runCatching { manager.disconnect() }
-            job.cancel()
-        }
     }
 
     suspend fun setPackageEnabled(
@@ -663,18 +645,8 @@ object LocalAdbCommandRunner {
         if (!SAFE_TOKEN_REGEX.matches(pkg)) {
             return AdbCommandResult(false, -1, "Invalid package name: $pkg")
         }
-        return if (enable) {
-            val res = runShellCommand(context, "pm enable --user 0 $pkg", 15_000L, source = "AppManager")
-            if (!res.success && !res.adbUnavailable &&
-                res.output.contains("unknown option", ignoreCase = true)
-            ) {
-                runShellCommand(context, "pm enable $pkg", 15_000L, source = "AppManager")
-            } else {
-                res
-            }
-        } else {
-            runShellCommand(context, "pm disable-user --user 0 $pkg", 15_000L, source = "AppManager")
-        }
+        val cmd = if (enable) "pm enable --user 0 $pkg" else "pm disable-user --user 0 $pkg"
+        return runShellCommand(context, cmd, 15_000L, source = "AppManager")
     }
 
     suspend fun setRuntimePermission(
@@ -689,14 +661,7 @@ object LocalAdbCommandRunner {
             return AdbCommandResult(false, -1, "Invalid package or permission name.")
         }
         val action = if (grant) "grant" else "revoke"
-        val res = runShellCommand(context, "pm $action --user 0 $pkg $perm", 15_000L, source = "Permissions")
-        return if (!res.success && !res.adbUnavailable &&
-            res.output.contains("unknown option", ignoreCase = true)
-        ) {
-            runShellCommand(context, "pm $action $pkg $perm", 15_000L, source = "Permissions")
-        } else {
-            res
-        }
+        return runShellCommand(context, "pm $action --user 0 $pkg $perm", 15_000L, source = "Permissions")
     }
 
     suspend fun getAppOps(
@@ -707,13 +672,7 @@ object LocalAdbCommandRunner {
         if (!SAFE_TOKEN_REGEX.matches(pkg)) {
             return AdbCommandResult(false, -1, "Invalid package name: $pkg") to emptyMap()
         }
-        var res = runShellCommand(context, "cmd appops get --user 0 $pkg", 15_000L, source = "AppOps")
-        if (!res.success && !res.adbUnavailable && !res.shellCrashed) {
-            res = runShellCommand(context, "cmd appops get $pkg", 15_000L, source = "AppOps")
-        }
-        if (!res.success && !res.adbUnavailable && !res.shellCrashed) {
-            res = runShellCommand(context, "appops get $pkg", 15_000L, source = "AppOps")
-        }
+        val res = runShellCommand(context, "cmd appops get --user 0 $pkg", 15_000L, source = "AppOps")
         val parsed = if (res.success) parseAppOpsOutput(res.output) else emptyMap()
         return res to parsed
     }
@@ -733,13 +692,7 @@ object LocalAdbCommandRunner {
         if (!SAFE_MODE_REGEX.matches(cleanMode)) {
             return AdbCommandResult(false, -1, "Invalid AppOp mode: $mode")
         }
-        var res = runShellCommand(context, "cmd appops set --user 0 $pkg $op $cleanMode", 15_000L, source = "AppOps")
-        if (!res.success && !res.adbUnavailable && !res.shellCrashed &&
-            res.output.contains("unknown", ignoreCase = true)
-        ) {
-            res = runShellCommand(context, "appops set $pkg $op $cleanMode", 15_000L, source = "AppOps")
-        }
-        return res
+        return runShellCommand(context, "cmd appops set --user 0 $pkg $op $cleanMode", 15_000L, source = "AppOps")
     }
 
     suspend fun resetAppOps(
@@ -750,11 +703,7 @@ object LocalAdbCommandRunner {
         if (!SAFE_TOKEN_REGEX.matches(pkg)) {
             return AdbCommandResult(false, -1, "Invalid package name: $pkg")
         }
-        var res = runShellCommand(context, "cmd appops reset --user 0 $pkg", 15_000L, source = "AppOps")
-        if (!res.success && !res.adbUnavailable && !res.shellCrashed) {
-            res = runShellCommand(context, "appops reset $pkg", 15_000L, source = "AppOps")
-        }
-        return res
+        return runShellCommand(context, "cmd appops reset --user 0 $pkg", 15_000L, source = "AppOps")
     }
 
     fun parseAppOpsOutput(output: String): Map<String, String> {

@@ -25,6 +25,8 @@ import androidx.core.content.ContextCompat
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -59,8 +61,7 @@ data class PostPairingResult(
 )
 
 data class SelfUpdateInfo(
-    val previousVersion: String?,
-    val targetVersion: String?
+    val previousVersion: String?
 )
 
 sealed class CurrentWifiSsidResult {
@@ -149,12 +150,11 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_INSTALLER_BYPASS_LOW_SDK = "installer_bypass_low_sdk"
         private const val KEY_SELF_UPDATE_PENDING_AT_MS = "self_update_pending_at_ms"
         private const val KEY_SELF_UPDATE_PREV_VERSION = "self_update_prev_version"
-        private const val KEY_SELF_UPDATE_TARGET_VERSION = "self_update_target_version"
 
         private const val STATUS_CHANNEL_ID = "adb_tcpip_status_channel"
         private const val PROGRESS_CHANNEL_ID = "adb_background_work_channel"
         private const val AUTO_PAIRING_CHANNEL_ID = "adb_auto_pairing_channel"
-        private const val INSTALLER_RESULT_CHANNEL_ID = "adb_pkg_install_result_channel"
+        const val INSTALLER_RESULT_CHANNEL_ID = "adb_pkg_install_result_channel"
         private const val STATUS_NOTIFICATION_ID = 2001
         private const val PROGRESS_NOTIFICATION_ID = 2002
         private const val PROGRESS_STOP_REQ_CODE = 2003
@@ -431,13 +431,11 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         @SuppressLint("ApplySharedPref")
         fun markSelfUpdatePending(
             context: Context,
-            previousVersion: String?,
-            targetVersion: String?
+            previousVersion: String?
         ) {
             prefs(context).edit()
                 .putLong(KEY_SELF_UPDATE_PENDING_AT_MS, System.currentTimeMillis())
                 .putString(KEY_SELF_UPDATE_PREV_VERSION, previousVersion)
-                .putString(KEY_SELF_UPDATE_TARGET_VERSION, targetVersion)
                 .commit()
         }
 
@@ -445,7 +443,6 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             prefs(context).edit()
                 .remove(KEY_SELF_UPDATE_PENDING_AT_MS)
                 .remove(KEY_SELF_UPDATE_PREV_VERSION)
-                .remove(KEY_SELF_UPDATE_TARGET_VERSION)
                 .apply()
         }
 
@@ -456,13 +453,12 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             val sp = prefs(context)
             val ts = sp.getLong(KEY_SELF_UPDATE_PENDING_AT_MS, 0L)
             val prev = sp.getString(KEY_SELF_UPDATE_PREV_VERSION, null)
-            val target = sp.getString(KEY_SELF_UPDATE_TARGET_VERSION, null)
             clearSelfUpdatePending(context)
 
             if (ts <= 0L) return null
             val age = System.currentTimeMillis() - ts
             if (age < 0L || age > maxAgeMs) return null
-            return SelfUpdateInfo(previousVersion = prev, targetVersion = target)
+            return SelfUpdateInfo(previousVersion = prev)
         }
 
         fun postSelfUpdateNotification(context: Context, title: String, text: String) {
@@ -565,6 +561,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
 
             if (isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
+                LocalAdbCommandRunner.releaseSession(appContext)
                 val manager = getInstance(appContext)
                 try {
                     runCatching { manager.disconnect() }
@@ -595,7 +592,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             prefs(context).edit().putLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L).apply()
         }
 
-        fun getAutoPairingDeadlineMs(context: Context): Long {
+        private fun getAutoPairingDeadlineMs(context: Context): Long {
             return prefs(context).getLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L)
         }
 
@@ -932,6 +929,38 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             false
         }
 
+        suspend fun sendTcpipSafely(
+            context: Context,
+            manager: AbsAdbConnectionManager,
+            port: Int = DEFAULT_TCPIP_PORT,
+            timeoutMs: Long = 3_500L
+        ): String = coroutineScope {
+            val appContext = context.applicationContext
+            var streamRef: AdbStream? = null
+            val sendJob = async(Dispatchers.IO) {
+                runCatching {
+                    val stream = manager.openStream("tcpip:$port")
+                    streamRef = stream
+                    stream.use { s -> readStreamText(s) }
+                }.getOrDefault("")
+            }
+
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
+            while (sendJob.isActive && SystemClock.elapsedRealtime() < deadline) {
+                delay(250L)
+                if (isTcpipPortOpen(appContext, port, timeoutMs = 200)) break
+            }
+
+            if (sendJob.isActive) {
+                runCatching { streamRef?.close() }
+                runCatching { manager.disconnect() }
+                sendJob.cancel()
+                ""
+            } else {
+                runCatching { sendJob.await() }.getOrDefault("")
+            }
+        }
+
         suspend fun waitForTcpipPortOpen(
             context: Context,
             port: Int = DEFAULT_TCPIP_PORT,
@@ -1005,6 +1034,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private suspend fun readSsidViaLocalAdb5555(context: Context): String? =
             withContext(Dispatchers.IO) {
                 if (!isTcpipPortOpen(context, DEFAULT_TCPIP_PORT)) return@withContext null
+                LocalAdbCommandRunner.releaseSession(context.applicationContext)
                 val manager = getInstance(context.applicationContext)
                 try {
                     runCatching { manager.disconnect() }
@@ -1112,6 +1142,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         suspend fun applyPostPairingSetup(context: Context): PostPairingResult {
             val appContext = context.applicationContext
+            LocalAdbCommandRunner.releaseSession(appContext)
             val manager = getInstance(appContext)
             var connected = false
 
