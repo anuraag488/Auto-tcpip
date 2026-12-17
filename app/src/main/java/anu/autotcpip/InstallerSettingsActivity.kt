@@ -62,6 +62,8 @@ class InstallerSettingsActivity : AppCompatActivity() {
     private lateinit var tvSkipUiSelectedSummary: TextView
     private lateinit var btnSelectSkipUiPackages: Button
     private lateinit var cbInstallerSessionFallback: MaterialSwitch
+    private lateinit var cbInstallerIpcBridge: MaterialSwitch
+    private lateinit var tvInstallerIpcHint: TextView
     private lateinit var cbInstallerUsePlayStore: MaterialSwitch
     private lateinit var cbInstallerAllowDowngrade: MaterialSwitch
     private lateinit var cbInstallerAllowTest: MaterialSwitch
@@ -106,6 +108,8 @@ class InstallerSettingsActivity : AppCompatActivity() {
         tvSkipUiSelectedSummary = findViewById(R.id.tvSkipUiSelectedSummary)
         btnSelectSkipUiPackages = findViewById(R.id.btnSelectSkipUiPackages)
         cbInstallerSessionFallback = findViewById(R.id.cbInstallerSessionFallback)
+        cbInstallerIpcBridge = findViewById(R.id.cbInstallerIpcBridge)
+        tvInstallerIpcHint = findViewById(R.id.tvInstallerIpcHint)
         cbInstallerUsePlayStore = findViewById(R.id.cbInstallerUsePlayStore)
         cbInstallerAllowDowngrade = findViewById(R.id.cbInstallerAllowDowngrade)
         cbInstallerAllowTest = findViewById(R.id.cbInstallerAllowTest)
@@ -173,6 +177,15 @@ class InstallerSettingsActivity : AppCompatActivity() {
             tvInstallerSettingsStatus.text =
                 "Status: Android PackageInstaller fallback ${if (isChecked) "enabled" else "disabled"}."
         }
+        cbInstallerIpcBridge.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setInstallerIpcBridgeEnabled(this, isChecked)
+            updateIpcBridgeHint()
+            tvInstallerSettingsStatus.text = if (isChecked) {
+                "Status: Background IPC bridge enabled (anu.autotcpip.action.BIND_SILENT_INSTALLER)."
+            } else {
+                "Status: Background IPC bridge disabled."
+            }
+        }
         cbInstallerUsePlayStore.setOnCheckedChangeListener { _, isChecked ->
             AdbConnectionManager.setInstallerUsePlayStore(this, isChecked)
             tvInstallerSettingsStatus.text =
@@ -207,11 +220,26 @@ class InstallerSettingsActivity : AppCompatActivity() {
         }
         updateSkipUiControlsVisibility()
         cbInstallerSessionFallback.isChecked = AdbConnectionManager.isInstallerSessionFallbackEnabled(this)
+        cbInstallerIpcBridge.isChecked = AdbConnectionManager.isInstallerIpcBridgeEnabled(this)
+        updateIpcBridgeHint()
         cbInstallerUsePlayStore.isChecked = AdbConnectionManager.isInstallerUsePlayStore(this)
         cbInstallerAllowDowngrade.isChecked = AdbConnectionManager.isInstallerAllowDowngrade(this)
         cbInstallerAllowTest.isChecked = AdbConnectionManager.isInstallerAllowTest(this)
         cbInstallerGrantPerms.isChecked = AdbConnectionManager.isInstallerGrantPerms(this)
         cbInstallerBypassLowSdk.isChecked = AdbConnectionManager.isInstallerBypassLowSdk(this)
+    }
+
+    private fun updateIpcBridgeHint() {
+        val enabled = AdbConnectionManager.isInstallerIpcBridgeEnabled(this)
+        tvInstallerIpcHint.visibility = if (enabled) View.VISIBLE else View.GONE
+        if (!enabled) return
+        val restricted = AdbConnectionManager.isInstallerSkipUi(this) &&
+            !AdbConnectionManager.isInstallerSkipUiAllPackages(this)
+        tvInstallerIpcHint.text = if (restricted) {
+            "Action: ${SilentInstallBridgeService.ACTION_BIND_SILENT_INSTALLER}\nAllowed callers: Skip UI selected packages only."
+        } else {
+            "Action: ${SilentInstallBridgeService.ACTION_BIND_SILENT_INSTALLER}\nAllowed callers: Any bound app (restrict via Skip UI → Selected packages)."
+        }
     }
 
     private fun updateSkipUiControlsVisibility() {
@@ -221,6 +249,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
         llSkipUiSelectedControls.visibility = if (skipUi && !allPackages) View.VISIBLE else View.GONE
 
         val selected = AdbConnectionManager.getInstallerSkipUiPackages(this).sorted()
+        updateIpcBridgeHint()
         tvSkipUiSelectedSummary.text = if (selected.isEmpty()) {
             "Selected packages: None (tap Select Packages to pick apps)"
         } else {

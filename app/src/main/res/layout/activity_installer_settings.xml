@@ -147,6 +147,23 @@
                         android:paddingVertical="4dp"
                         android:text="Fallback to Android PackageInstaller (no ADB/root)" />
 
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/cbInstallerIpcBridge"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingVertical="4dp"
+                        android:text="Allow background IPC bridge (Obtainium / 3rd-party)" />
+
+                    <TextView
+                        android:id="@+id/tvInstallerIpcHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingBottom="6dp"
+                        android:text="Bind action: anu.autotcpip.action.BIND_SILENT_INSTALLER"
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant"
+                        android:visibility="gone" />
+
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnInstallPackageFile"
                         style="@style/Widget.Material3.Button.TonalButton"

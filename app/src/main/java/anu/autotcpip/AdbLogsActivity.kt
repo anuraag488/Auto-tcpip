@@ -175,7 +175,7 @@ class AdbLogsActivity : AppCompatActivity() {
                 R.id.chipLogErrors -> e.level == AdbLogStore.LEVEL_ERROR || e.level == AdbLogStore.LEVEL_CRASH
                 R.id.chipLogCrashes -> e.level == AdbLogStore.LEVEL_CRASH
                 R.id.chipLogShell -> e.source.equals("Shell", ignoreCase = true)
-                R.id.chipLogInstaller -> e.source.equals("Installer", ignoreCase = true)
+                R.id.chipLogInstaller -> e.source in setOf("Installer", "IPCBridge")
                 R.id.chipLogAppManager -> e.source in setOf("AppManager", "Permissions", "AppOps")
                 R.id.chipLogAdbSystem -> e.source in setOf("TcpipWorker", "Pairing", "Accessibility", "Boot")
                 else -> true

@@ -199,5 +199,13 @@
             android:name=".AdbLogsActivity"
             android:exported="false"
             android:parentActivityName=".MainActivity" />
+
+        <service
+            android:name=".SilentInstallBridgeService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="anu.autotcpip.action.BIND_SILENT_INSTALLER" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

@@ -142,6 +142,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_INSTALLER_SKIP_UI_ALL_PACKAGES = "installer_skip_ui_all_packages"
         private const val KEY_INSTALLER_SKIP_UI_PACKAGES = "installer_skip_ui_packages"
         private const val KEY_INSTALLER_SKIP_UI_SHOW_NOTIFICATIONS = "installer_skip_ui_show_notifications"
+        private const val KEY_INSTALLER_IPC_ENABLED = "installer_ipc_bridge_enabled"
         private const val KEY_INSTALLER_SESSION_FALLBACK = "installer_session_fallback"
         private const val KEY_INSTALLER_USE_PLAY_STORE = "installer_use_play_store"
         private const val KEY_INSTALLER_ALLOW_DOWNGRADE = "installer_allow_downgrade"
@@ -377,6 +378,30 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         fun setInstallerSkipUiShowNotifications(context: Context, show: Boolean) {
             prefs(context).edit().putBoolean(KEY_INSTALLER_SKIP_UI_SHOW_NOTIFICATIONS, show).apply()
+        }
+
+        fun isInstallerIpcBridgeEnabled(context: Context): Boolean =
+            prefs(context).getBoolean(KEY_INSTALLER_IPC_ENABLED, false)
+
+        fun setInstallerIpcBridgeEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_INSTALLER_IPC_ENABLED, enabled).apply()
+        }
+
+        fun isIpcBridgeCallerAllowed(
+            context: Context,
+            callerPackages: Collection<String>,
+            targetPackageName: String? = null
+        ): Boolean {
+            if (!isInstallerIpcBridgeEnabled(context)) return false
+            if (callerPackages.any { it.equals(context.packageName, ignoreCase = true) }) return true
+            if (isInstallerSkipUi(context) && !isInstallerSkipUiAllPackages(context)) {
+                val allowed = getInstallerSkipUiPackages(context)
+                if (callerPackages.any { it in allowed }) return true
+                val target = targetPackageName?.trim()
+                if (!target.isNullOrEmpty() && target in allowed) return true
+                return false
+            }
+            return true
         }
 
         fun shouldSkipUiForPackage(context: Context, packageName: String?): Boolean {
