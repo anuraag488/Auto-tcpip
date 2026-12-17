@@ -592,7 +592,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             prefs(context).edit().putLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L).apply()
         }
 
-        private fun getAutoPairingDeadlineMs(context: Context): Long {
+        fun getAutoPairingDeadlineMs(context: Context): Long {
             return prefs(context).getLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L)
         }
 

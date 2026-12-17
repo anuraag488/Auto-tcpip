@@ -90,22 +90,20 @@ jobs:
 
       - name: Prepare Release APK file
         id: apk
-        env:
-          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
         run: |
           APK_SRC="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
           if [ ! -f "$APK_SRC" ]; then
             echo "Error: Release APK not found." >&2
             exit 1
           fi
-          OUT_NAME="auto-tcpip-${TAG_NAME}-release.apk"
+          OUT_NAME="auto-tcpip-release.apk"
           cp "$APK_SRC" "$OUT_NAME"
           echo "apk_file=${OUT_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v7
         with:
-          name: auto-tcpip-release-apk-${{ steps.meta.outputs.tag_name }}
+          name: auto-tcpip-release-apk
           path: ${{ steps.apk.outputs.apk_file }}
           if-no-files-found: error
 
