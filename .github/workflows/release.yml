@@ -3,18 +3,13 @@ name: Build Release APK
 on:
   workflow_dispatch:
     inputs:
-      tag_name:
-        description: "Release tag (optional, e.g. v1.0.0; defaults to v<version_name>)"
-        required: false
-        type: string
-        default: ""
       version_name:
-        description: "App versionName (optional; defaults to tag without leading 'v', or 1.0)"
+        description: "App versionName (optional; defaults to 1.0)"
         required: false
         type: string
-        default: ""
+        default: "1.0"
       create_github_release:
-        description: "Publish or update a GitHub Release with the APK attached"
+        description: "Publish or update the GitHub Release with the APK attached"
         required: false
         type: boolean
         default: true
@@ -29,29 +24,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-
-      - name: Resolve version metadata
-        id: meta
-        env:
-          INPUT_TAG: ${{ inputs.tag_name }}
-          INPUT_VER_NAME: ${{ inputs.version_name }}
-        run: |
-          if [ -n "$INPUT_VER_NAME" ]; then
-            VER_NAME="$INPUT_VER_NAME"
-          elif [ -n "$INPUT_TAG" ]; then
-            VER_NAME="${INPUT_TAG#v}"
-          else
-            VER_NAME="1.0"
-          fi
-
-          if [ -n "$INPUT_TAG" ]; then
-            TAG_NAME="$INPUT_TAG"
-          else
-            TAG_NAME="v${VER_NAME}"
-          fi
-
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_name=${VER_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -77,8 +49,7 @@ jobs:
 
       - name: Build Release APK (signed with debug key)
         env:
-          APP_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
-          # Optional overrides if your keystore does not use Android's default debug credentials
+          APP_VERSION_NAME: ${{ inputs.version_name || '1.0' }}
           DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
           DEBUG_KEY_ALIAS: ${{ secrets.DEBUG_KEY_ALIAS }}
           DEBUG_KEY_PASSWORD: ${{ secrets.DEBUG_KEY_PASSWORD }}
@@ -107,22 +78,19 @@ jobs:
           path: ${{ steps.apk.outputs.apk_file }}
           if-no-files-found: error
 
-      - name: Create or Update GitHub Release
+      - name: Publish Release APK to GitHub Release
         if: ${{ inputs.create_github_release }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
-          VER_NAME: ${{ steps.meta.outputs.version_name }}
           APK_FILE: ${{ steps.apk.outputs.apk_file }}
         run: |
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "$APK_FILE" --clobber
-            gh release edit "$TAG_NAME" \
-              --title "Auto TCP/IP 5555 ${TAG_NAME}" \
-              --notes "Release build (${VER_NAME}) signed with the project debug keystore."
+          RELEASE_TAG="latest"
+          RELEASE_TITLE="Auto TCP/IP 5555"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$APK_FILE" --clobber
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE"
           else
-            gh release create "$TAG_NAME" "$APK_FILE" \
-              --title "Auto TCP/IP 5555 ${TAG_NAME}" \
-              --notes "Release build (${VER_NAME}) signed with the project debug keystore." \
-              --generate-notes
+            gh release create "$RELEASE_TAG" "$APK_FILE" \
+              --title "$RELEASE_TITLE" \
+              --notes "Debug and Release APKs for Auto TCP/IP 5555 (signed with the project debug keystore)."
           fi

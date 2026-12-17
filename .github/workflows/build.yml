@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,15 +33,14 @@ jobs:
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "Error: DEBUG_KEYSTORE_BASE64 repository secret is not set." >&2
-            exit 1
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > debug.keystore
+          else
+            echo "DEBUG_KEYSTORE_BASE64 not set; using default Gradle debug signing."
           fi
-          printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > debug.keystore
 
       - name: Build Debug APK
         env:
-          # Optional overrides if your keystore does not use Android's default debug credentials
           DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
           DEBUG_KEY_ALIAS: ${{ secrets.DEBUG_KEY_ALIAS }}
           DEBUG_KEY_PASSWORD: ${{ secrets.DEBUG_KEY_PASSWORD }}
@@ -48,9 +50,38 @@ jobs:
         if: always()
         run: rm -f debug.keystore
 
-      - name: Upload Debug APK
+      - name: Prepare Debug APK file
+        id: apk
+        run: |
+          APK_SRC="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "Error: Debug APK not found." >&2
+            exit 1
+          fi
+          OUT_NAME="auto-tcpip-debug.apk"
+          cp "$APK_SRC" "$OUT_NAME"
+          echo "apk_file=${OUT_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v7
         with:
           name: auto-tcpip-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: ${{ steps.apk.outputs.apk_file }}
           if-no-files-found: error
+
+      - name: Publish Debug APK to GitHub Release
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_FILE: ${{ steps.apk.outputs.apk_file }}
+        run: |
+          RELEASE_TAG="latest"
+          RELEASE_TITLE="Auto TCP/IP 5555"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$APK_FILE" --clobber
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE"
+          else
+            gh release create "$RELEASE_TAG" "$APK_FILE" \
+              --title "$RELEASE_TITLE" \
+              --notes "Debug and Release APKs for Auto TCP/IP 5555 (signed with the project debug keystore)."
+          fi
