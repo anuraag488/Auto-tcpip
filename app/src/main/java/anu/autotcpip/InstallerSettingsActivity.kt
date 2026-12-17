@@ -8,6 +8,9 @@ import android.os.Build
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -22,7 +25,9 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.TextViewCompat
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -267,24 +272,52 @@ class InstallerSettingsActivity : AppCompatActivity() {
 
             val actionsRow = LinearLayout(this@InstallerSettingsActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
+                isBaselineAligned = false
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dpPx(4), 0, dpPx(4))
             }
-            val btnSelectVisible = Button(this@InstallerSettingsActivity).apply {
-                text = "Select All"
-                textSize = 12f
+            fun makeRowButton(label: String): MaterialButton {
+                return MaterialButton(
+                    this@InstallerSettingsActivity,
+                    null,
+                    com.google.android.material.R.attr.materialButtonOutlinedStyle
+                ).apply {
+                    text = label
+                    isAllCaps = false
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    minWidth = 0
+                    minimumWidth = 0
+                    minHeight = dpPx(40)
+                    minimumHeight = dpPx(40)
+                    insetTop = 0
+                    insetBottom = 0
+                    cornerRadius = dpPx(12)
+                    setPadding(dpPx(6), dpPx(4), dpPx(6), dpPx(4))
+                    TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                        this,
+                        10,
+                        12,
+                        1,
+                        TypedValue.COMPLEX_UNIT_SP
+                    )
+                }
             }
-            val btnClearAll = Button(this@InstallerSettingsActivity).apply {
-                text = "Clear"
-                textSize = 12f
+            val btnSelectVisible = makeRowButton("Select All")
+            val btnClearAll = makeRowButton("Clear")
+            val btnAddCustom = makeRowButton("Add Typed")
+            fun rowLp(addEndMargin: Boolean): LinearLayout.LayoutParams {
+                return LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (addEndMargin) marginEnd = dpPx(6)
+                }
             }
-            val btnAddCustom = Button(this@InstallerSettingsActivity).apply {
-                text = "Add Typed"
-                textSize = 12f
-            }
-            val btnLp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            actionsRow.addView(btnSelectVisible, btnLp)
-            actionsRow.addView(btnClearAll, btnLp)
-            actionsRow.addView(btnAddCustom, btnLp)
-            container.addView(actionsRow)
+            actionsRow.addView(btnSelectVisible, rowLp(addEndMargin = true))
+            actionsRow.addView(btnClearAll, rowLp(addEndMargin = true))
+            actionsRow.addView(btnAddCustom, rowLp(addEndMargin = false))
+            container.addView(
+                actionsRow,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            )
 
             val tvCount = TextView(this@InstallerSettingsActivity).apply {
                 textSize = 12f
