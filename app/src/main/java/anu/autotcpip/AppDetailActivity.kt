@@ -1,0 +1,759 @@
+package anu.autotcpip
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.tabs.TabLayout
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+class AppDetailActivity : AppCompatActivity() {
+
+    private data class PermItem(
+        val name: String,
+        val shortName: String,
+        val protectionLabel: String,
+        val isRuntimeOrDev: Boolean,
+        val isGranted: Boolean
+    )
+
+    private data class AppOpItem(
+        val opName: String,
+        val mode: String,
+        val isExplicitlySet: Boolean
+    )
+
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var toolbarAppDetail: MaterialToolbar
+    private lateinit var tvDetailAppName: TextView
+    private lateinit var tvDetailEnabledBadge: TextView
+    private lateinit var tvDetailAppMeta: TextView
+    private lateinit var btnDetailToggleEnable: Button
+    private lateinit var btnDetailSystemInfo: Button
+    private lateinit var tabDetailMode: TabLayout
+    private lateinit var etDetailSearch: EditText
+    private lateinit var btnDetailCustomAction: Button
+    private lateinit var btnDetailResetAppOps: Button
+    private lateinit var btnDetailRefresh: Button
+    private lateinit var pbDetailLoading: LinearProgressIndicator
+    private lateinit var lvDetailItems: ListView
+    private lateinit var tvDetailStatus: TextView
+
+    private var targetPackageName: String = ""
+    private var appLabel: String = ""
+    private var isSystemApp: Boolean = false
+    private var isAppEnabled: Boolean = true
+    private var showingAppOps: Boolean = false
+    private var appOpsLoadedOnce: Boolean = false
+    private var lastFullStatusText: String = "Status: Ready"
+
+    private val allPerms = ArrayList<PermItem>()
+    private val filteredPerms = ArrayList<PermItem>()
+    private val allAppOps = ArrayList<AppOpItem>()
+    private val filteredAppOps = ArrayList<AppOpItem>()
+    private val busyKeys = HashSet<String>()
+
+    private lateinit var listAdapter: DetailListAdapter
+    private var pendingActionAfterPerm: (() -> Unit)? = null
+
+    private val requestLocalNetworkPerm = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingActionAfterPerm
+        pendingActionAfterPerm = null
+        if (granted && action != null) {
+            action()
+        } else if (!granted) {
+            setStatus("Error: ACCESS_LOCAL_NETWORK permission denied.")
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        DynamicColors.applyToActivityIfAvailable(this)
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_app_detail)
+
+        targetPackageName = intent.getStringExtra(EXTRA_PACKAGE_NAME).orEmpty().trim()
+        if (targetPackageName.isEmpty()) {
+            Toast.makeText(applicationContext, "Missing package name", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+
+        rootContainer = findViewById(R.id.appDetailRootContainer)
+        toolbarAppDetail = findViewById(R.id.toolbarAppDetail)
+        tvDetailAppName = findViewById(R.id.tvDetailAppName)
+        tvDetailEnabledBadge = findViewById(R.id.tvDetailEnabledBadge)
+        tvDetailAppMeta = findViewById(R.id.tvDetailAppMeta)
+        btnDetailToggleEnable = findViewById(R.id.btnDetailToggleEnable)
+        btnDetailSystemInfo = findViewById(R.id.btnDetailSystemInfo)
+        tabDetailMode = findViewById(R.id.tabDetailMode)
+        etDetailSearch = findViewById(R.id.etDetailSearch)
+        btnDetailCustomAction = findViewById(R.id.btnDetailCustomAction)
+        btnDetailResetAppOps = findViewById(R.id.btnDetailResetAppOps)
+        btnDetailRefresh = findViewById(R.id.btnDetailRefresh)
+        pbDetailLoading = findViewById(R.id.pbDetailLoading)
+        lvDetailItems = findViewById(R.id.lvDetailItems)
+        tvDetailStatus = findViewById(R.id.tvDetailStatus)
+
+        toolbarAppDetail.setNavigationOnClickListener { finish() }
+        applySystemBarInsets()
+
+        listAdapter = DetailListAdapter()
+        lvDetailItems.adapter = listAdapter
+
+        btnDetailToggleEnable.setOnClickListener { onToggleEnableClicked() }
+        btnDetailSystemInfo.setOnClickListener {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$targetPackageName")
+            )
+            runCatching { startActivity(intent) }
+        }
+
+        tabDetailMode.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab) {
+                showingAppOps = tab.position == 1
+                updateTabControls()
+                if (showingAppOps && !appOpsLoadedOnce) {
+                    loadAppOpsFromAdb()
+                } else {
+                    applyFilter()
+                }
+            }
+
+            override fun onTabUnselected(tab: TabLayout.Tab) = Unit
+            override fun onTabReselected(tab: TabLayout.Tab) = Unit
+        })
+
+        etDetailSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = applyFilter()
+        })
+
+        btnDetailCustomAction.setOnClickListener {
+            if (showingAppOps) showCustomAppOpDialog() else showCustomPermissionDialog()
+        }
+        btnDetailResetAppOps.setOnClickListener { confirmResetAllAppOps() }
+        btnDetailRefresh.setOnClickListener {
+            loadPackageAndPermissions()
+            if (showingAppOps) loadAppOpsFromAdb()
+        }
+        tvDetailStatus.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Last ADB Output")
+                .setMessage(lastFullStatusText)
+                .setPositiveButton("Close", null)
+                .show()
+        }
+
+        updateTabControls()
+        loadPackageAndPermissions()
+    }
+
+    private fun applySystemBarInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val systemBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                maxOf(systemBars.bottom, ime.bottom)
+            )
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(rootContainer)
+    }
+
+    private fun setStatus(text: String) {
+        lastFullStatusText = text
+        tvDetailStatus.text = text
+    }
+
+    private fun updateTabControls() {
+        if (showingAppOps) {
+            btnDetailCustomAction.text = "Custom AppOp"
+            btnDetailResetAppOps.visibility = View.VISIBLE
+        } else {
+            btnDetailCustomAction.text = "Custom Permission"
+            btnDetailResetAppOps.visibility = View.GONE
+        }
+    }
+
+    private fun ensureLocalNetAndRun(action: () -> Unit) {
+        if (AdbConnectionManager.hasLocalNetworkPermission(this)) {
+            action()
+        } else {
+            pendingActionAfterPerm = action
+            requestLocalNetworkPerm.launch(AdbConnectionManager.PERMISSION_ACCESS_LOCAL_NETWORK)
+        }
+    }
+
+    private fun loadPackageAndPermissions() {
+        pbDetailLoading.visibility = View.VISIBLE
+        uiScope.launch {
+            val result = withContext(Dispatchers.IO) { readPackageDetails() }
+            if (isFinishing || isDestroyed) return@launch
+            pbDetailLoading.visibility = View.GONE
+
+            if (result == null) {
+                setStatus("Error: Package $targetPackageName not found.")
+                return@launch
+            }
+
+            appLabel = result.label
+            isSystemApp = result.isSystem
+            isAppEnabled = result.isEnabled
+
+            toolbarAppDetail.title = appLabel
+            toolbarAppDetail.subtitle = targetPackageName
+            tvDetailAppName.text = appLabel
+            tvDetailAppMeta.text = result.metaSummary
+
+            if (isAppEnabled) {
+                tvDetailEnabledBadge.text = "ENABLED"
+                tvDetailEnabledBadge.setBackgroundResource(R.drawable.bg_status_pill_ok)
+                tvDetailEnabledBadge.setTextColor(ContextCompat.getColor(this@AppDetailActivity, R.color.status_ok_fg))
+                btnDetailToggleEnable.text = "Disable App"
+            } else {
+                tvDetailEnabledBadge.text = result.stateLabel.uppercase(Locale.ROOT)
+                tvDetailEnabledBadge.setBackgroundResource(R.drawable.bg_status_pill_off)
+                tvDetailEnabledBadge.setTextColor(ContextCompat.getColor(this@AppDetailActivity, R.color.status_off_fg))
+                btnDetailToggleEnable.text = "Enable App"
+            }
+
+            allPerms.clear()
+            allPerms.addAll(result.permissions)
+            applyFilter()
+        }
+    }
+
+    private data class LoadedPkgDetails(
+        val label: String,
+        val isSystem: Boolean,
+        val isEnabled: Boolean,
+        val stateLabel: String,
+        val metaSummary: String,
+        val permissions: List<PermItem>
+    )
+
+    private fun readPackageDetails(): LoadedPkgDetails? {
+        val pm = packageManager
+        val flags = PackageManager.GET_PERMISSIONS or
+            PackageManager.MATCH_DISABLED_COMPONENTS or
+            PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+
+        val pkgInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(targetPackageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(targetPackageName, flags)
+            }
+        }.getOrNull() ?: return null
+
+        val appInfo = pkgInfo.applicationInfo
+        val label = appInfo?.let {
+            runCatching { pm.getApplicationLabel(it).toString().trim() }.getOrNull()
+        }?.takeIf { it.isNotEmpty() } ?: targetPackageName
+
+        val isSys = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        val isUpdatedSys = appInfo != null && (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+        val enabledSetting = runCatching { pm.getApplicationEnabledSetting(targetPackageName) }
+            .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        val enabled = (appInfo?.enabled != false) &&
+            enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
+            enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER &&
+            enabledSetting != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
+
+        val stateLabel = when {
+            enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER -> "Disabled (User)"
+            enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> "Disabled (Until used)"
+            enabledSetting == PackageManager.COMPONENT_ENABLED_STATE_DISABLED || !enabled -> "Disabled"
+            else -> "Enabled"
+        }
+
+        val launchable = pm.getLaunchIntentForPackage(targetPackageName) != null
+        val typeText = when {
+            isUpdatedSys -> "Updated system app"
+            isSys -> "System app"
+            else -> "User app"
+        }
+        val verText = buildString {
+            pkgInfo.versionName?.takeIf { it.isNotBlank() }?.let { append("v$it ") }
+            append("(${pkgInfo.longVersionCode})")
+        }
+        val metaSummary = buildString {
+            appendLine(targetPackageName)
+            append("$typeText • $verText • ${if (launchable) "Launchable" else "No launcher"}")
+        }
+
+        val requested = pkgInfo.requestedPermissions ?: emptyArray()
+        val reqFlags = pkgInfo.requestedPermissionsFlags ?: IntArray(0)
+        val perms = ArrayList<PermItem>(requested.size)
+
+        for (i in requested.indices) {
+            val permName = requested[i] ?: continue
+            val granted = i < reqFlags.size &&
+                (reqFlags[i] and PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
+
+            var protectionLabel = "Other"
+            var isRuntimeOrDev = false
+            runCatching {
+                val pInfo = pm.getPermissionInfo(permName, 0)
+                val baseProt = pInfo.protection
+                val pFlags = pInfo.protectionFlags
+                val isRuntime = baseProt == PermissionInfo.PROTECTION_DANGEROUS
+                val isDev = (pFlags and PermissionInfo.PROTECTION_FLAG_DEVELOPMENT) != 0
+                val isAppOp = (pFlags and PermissionInfo.PROTECTION_FLAG_APPOP) != 0
+                isRuntimeOrDev = isRuntime || isDev
+                protectionLabel = when {
+                    isRuntime -> "Runtime"
+                    isDev && isAppOp -> "Development / AppOp"
+                    isDev -> "Development"
+                    isAppOp -> "AppOp"
+                    baseProt == PermissionInfo.PROTECTION_SIGNATURE -> "Signature"
+                    baseProt == PermissionInfo.PROTECTION_NORMAL -> "Normal"
+                    else -> "Other"
+                }
+            }
+
+            perms.add(
+                PermItem(
+                    name = permName,
+                    shortName = permName.substringAfterLast('.'),
+                    protectionLabel = protectionLabel,
+                    isRuntimeOrDev = isRuntimeOrDev,
+                    isGranted = granted
+                )
+            )
+        }
+
+        perms.sortWith(
+            compareByDescending<PermItem> { it.isRuntimeOrDev }
+                .thenByDescending { it.isGranted }
+                .thenBy { it.shortName.lowercase(Locale.ROOT) }
+        )
+
+        return LoadedPkgDetails(
+            label = label,
+            isSystem = isSys,
+            isEnabled = enabled,
+            stateLabel = stateLabel,
+            metaSummary = metaSummary,
+            permissions = perms
+        )
+    }
+
+    private fun loadAppOpsFromAdb() {
+        ensureLocalNetAndRun {
+            pbDetailLoading.visibility = View.VISIBLE
+            setStatus("Loading AppOps via local ADB...")
+            uiScope.launch {
+                val (res, liveOps) = LocalAdbCommandRunner.getAppOps(
+                    context = this@AppDetailActivity,
+                    packageName = targetPackageName
+                )
+                if (isFinishing || isDestroyed) return@launch
+                pbDetailLoading.visibility = View.GONE
+
+                if (!res.success) {
+                    setStatus("AppOps load failed: ${res.output}")
+                } else {
+                    appOpsLoadedOnce = true
+                    setStatus("Loaded ${liveOps.size} active AppOp(s) (${res.endpointLabel ?: "ADB"}). Tap any op to change mode.")
+                }
+
+                val merged = LinkedHashMap<String, AppOpItem>()
+                for ((op, mode) in liveOps) {
+                    merged[op] = AppOpItem(opName = op, mode = mode, isExplicitlySet = true)
+                }
+                for (common in LocalAdbCommandRunner.COMMON_APPOPS) {
+                    if (!merged.containsKey(common)) {
+                        merged[common] = AppOpItem(opName = common, mode = "default", isExplicitlySet = false)
+                    }
+                }
+
+                allAppOps.clear()
+                allAppOps.addAll(
+                    merged.values.sortedWith(
+                        compareByDescending<AppOpItem> { it.isExplicitlySet && it.mode != "default" }
+                            .thenByDescending { it.isExplicitlySet }
+                            .thenBy { it.opName }
+                    )
+                )
+                applyFilter()
+            }
+        }
+    }
+
+    private fun applyFilter() {
+        val q = etDetailSearch.text.toString().trim().lowercase(Locale.ROOT)
+        if (showingAppOps) {
+            filteredAppOps.clear()
+            for (item in allAppOps) {
+                if (q.isEmpty() ||
+                    item.opName.lowercase(Locale.ROOT).contains(q) ||
+                    item.mode.lowercase(Locale.ROOT).contains(q)
+                ) {
+                    filteredAppOps.add(item)
+                }
+            }
+        } else {
+            filteredPerms.clear()
+            for (item in allPerms) {
+                if (q.isEmpty() ||
+                    item.name.lowercase(Locale.ROOT).contains(q) ||
+                    item.shortName.lowercase(Locale.ROOT).contains(q) ||
+                    item.protectionLabel.lowercase(Locale.ROOT).contains(q)
+                ) {
+                    filteredPerms.add(item)
+                }
+            }
+        }
+        listAdapter.notifyDataSetChanged()
+    }
+
+    private fun onToggleEnableClicked() {
+        val targetEnable = !isAppEnabled
+        if (!targetEnable && targetPackageName == packageName) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Disable Auto TCP/IP 5555?")
+                .setMessage("Disabling this app will stop it immediately.")
+                .setPositiveButton("Disable Anyway") { _, _ -> runToggleEnable(false) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        if (!targetEnable && isSystemApp) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Disable system app?")
+                .setMessage("Disable \"$appLabel\" ($targetPackageName) for user 0?")
+                .setPositiveButton("Disable") { _, _ -> runToggleEnable(false) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        runToggleEnable(targetEnable)
+    }
+
+    private fun runToggleEnable(enable: Boolean) {
+        ensureLocalNetAndRun {
+            btnDetailToggleEnable.isEnabled = false
+            setStatus("${if (enable) "Enabling" else "Disabling"} $targetPackageName...")
+            uiScope.launch {
+                val res = LocalAdbCommandRunner.setPackageEnabled(
+                    context = this@AppDetailActivity,
+                    packageName = targetPackageName,
+                    enable = enable
+                )
+                btnDetailToggleEnable.isEnabled = true
+                if (res.success) {
+                    setStatus(res.output.ifBlank { "${if (enable) "Enabled" else "Disabled"} $targetPackageName" })
+                    loadPackageAndPermissions()
+                } else {
+                    setStatus("Failed: ${res.output}")
+                }
+            }
+        }
+    }
+
+    private fun runTogglePermission(permName: String, grant: Boolean) {
+        ensureLocalNetAndRun {
+            busyKeys.add(permName)
+            listAdapter.notifyDataSetChanged()
+            setStatus("${if (grant) "Granting" else "Revoking"} $permName...")
+            uiScope.launch {
+                val res = LocalAdbCommandRunner.setRuntimePermission(
+                    context = this@AppDetailActivity,
+                    packageName = targetPackageName,
+                    permission = permName,
+                    grant = grant
+                )
+                busyKeys.remove(permName)
+                if (res.success) {
+                    setStatus("${if (grant) "Granted" else "Revoked"} $permName.")
+                    loadPackageAndPermissions()
+                } else {
+                    setStatus("Failed ($permName): ${res.output}")
+                    listAdapter.notifyDataSetChanged()
+                }
+            }
+        }
+    }
+
+    private fun showAppOpModeDialog(opItem: AppOpItem) {
+        val modes = arrayOf("allow", "ignore", "deny", "default", "foreground")
+        val currentIdx = modes.indexOf(opItem.mode.lowercase(Locale.ROOT)).coerceAtLeast(0)
+        var selectedIdx = currentIdx
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(opItem.opName)
+            .setSingleChoiceItems(modes, currentIdx) { _, which ->
+                selectedIdx = which
+            }
+            .setPositiveButton("Apply") { _, _ ->
+                runSetAppOp(opItem.opName, modes[selectedIdx])
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun runSetAppOp(opName: String, mode: String) {
+        ensureLocalNetAndRun {
+            busyKeys.add(opName)
+            listAdapter.notifyDataSetChanged()
+            setStatus("Setting $opName -> $mode...")
+            uiScope.launch {
+                val res = LocalAdbCommandRunner.setAppOpMode(
+                    context = this@AppDetailActivity,
+                    packageName = targetPackageName,
+                    opName = opName,
+                    mode = mode
+                )
+                busyKeys.remove(opName)
+                if (res.success) {
+                    setStatus("Set $opName = $mode.")
+                    loadAppOpsFromAdb()
+                } else {
+                    setStatus("Failed ($opName -> $mode): ${res.output}")
+                    listAdapter.notifyDataSetChanged()
+                }
+            }
+        }
+    }
+
+    private fun confirmResetAllAppOps() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Reset all AppOps?")
+            .setMessage("Reset all AppOps modes for $targetPackageName back to system defaults?")
+            .setPositiveButton("Reset") { _, _ ->
+                ensureLocalNetAndRun {
+                    setStatus("Resetting AppOps for $targetPackageName...")
+                    uiScope.launch {
+                        val res = LocalAdbCommandRunner.resetAppOps(this@AppDetailActivity, targetPackageName)
+                        if (res.success) {
+                            setStatus("Reset all AppOps for $targetPackageName.")
+                            loadAppOpsFromAdb()
+                        } else {
+                            setStatus("Reset failed: ${res.output}")
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showCustomPermissionDialog() {
+        val dp = resources.displayMetrics.density
+        val pad = (18 * dp).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (12 * dp).toInt(), pad, 0)
+        }
+        val etPerm = EditText(this).apply {
+            hint = "android.permission.WRITE_SECURE_SETTINGS"
+            isSingleLine = true
+        }
+        container.addView(etPerm)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Custom Permission")
+            .setView(container)
+            .setPositiveButton("Grant") { _, _ ->
+                val p = etPerm.text.toString().trim()
+                if (p.isNotEmpty()) runTogglePermission(p, true)
+            }
+            .setNeutralButton("Revoke") { _, _ ->
+                val p = etPerm.text.toString().trim()
+                if (p.isNotEmpty()) runTogglePermission(p, false)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showCustomAppOpDialog() {
+        val dp = resources.displayMetrics.density
+        val pad = (18 * dp).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (12 * dp).toInt(), pad, 0)
+        }
+        val etOp = EditText(this).apply {
+            hint = "AppOp name (e.g. RUN_IN_BACKGROUND)"
+            isSingleLine = true
+        }
+        container.addView(etOp)
+
+        val modes = listOf("allow", "ignore", "deny", "default", "foreground")
+        val rg = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+        }
+        modes.forEachIndexed { idx, mode ->
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = mode
+                tag = mode
+                isChecked = idx == 0
+            }
+            rg.addView(rb)
+        }
+        container.addView(rg)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Custom AppOp")
+            .setView(container)
+            .setPositiveButton("Apply") { _, _ ->
+                val op = etOp.text.toString().trim()
+                val checkedView = rg.findViewById<RadioButton>(rg.checkedRadioButtonId)
+                val mode = checkedView?.tag?.toString() ?: "allow"
+                if (op.isNotEmpty()) {
+                    runSetAppOp(op, mode)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private inner class DetailListAdapter : BaseAdapter() {
+        private val inflater = LayoutInflater.from(this@AppDetailActivity)
+
+        override fun getCount(): Int = if (showingAppOps) filteredAppOps.size else filteredPerms.size
+        override fun getItem(position: Int): Any =
+            if (showingAppOps) filteredAppOps[position] else filteredPerms[position]
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val view = convertView ?: inflater.inflate(R.layout.item_permission_row, parent, false)
+            val holder = (view.tag as? RowHolder) ?: RowHolder(
+                card = view.findViewById(R.id.cardPermRow),
+                tvTitle = view.findViewById(R.id.tvPermTitle),
+                tvSubtitle = view.findViewById(R.id.tvPermSubtitle),
+                tvState = view.findViewById(R.id.tvPermState),
+                btnAction = view.findViewById(R.id.btnPermAction)
+            ).also { view.tag = it }
+
+            if (showingAppOps) {
+                val item = filteredAppOps[position]
+                val busy = item.opName in busyKeys
+                holder.tvTitle.text = item.opName
+                holder.tvSubtitle.text = if (item.isExplicitlySet) "Reported by cmd appops get" else "Standard AppOp"
+                holder.tvState.text = "MODE: ${item.mode.uppercase(Locale.ROOT)}"
+                holder.tvState.setTextColor(
+                    when (item.mode.lowercase(Locale.ROOT)) {
+                        "allow", "foreground" -> ContextCompat.getColor(this@AppDetailActivity, R.color.status_ok_fg)
+                        "ignore", "deny" -> ContextCompat.getColor(this@AppDetailActivity, R.color.status_off_fg)
+                        else -> ContextCompat.getColor(this@AppDetailActivity, R.color.status_neutral_fg)
+                    }
+                )
+                holder.btnAction.isEnabled = !busy
+                holder.btnAction.text = if (busy) "..." else "Mode"
+                holder.btnAction.setOnClickListener { showAppOpModeDialog(item) }
+                holder.card.setOnClickListener { showAppOpModeDialog(item) }
+            } else {
+                val item = filteredPerms[position]
+                val busy = item.name in busyKeys
+                holder.tvTitle.text = item.shortName
+                holder.tvSubtitle.text = item.name
+                holder.tvState.text = "${item.protectionLabel} • ${if (item.isGranted) "GRANTED" else "NOT GRANTED"}"
+                holder.tvState.setTextColor(
+                    if (item.isGranted) {
+                        ContextCompat.getColor(this@AppDetailActivity, R.color.status_ok_fg)
+                    } else {
+                        ContextCompat.getColor(this@AppDetailActivity, R.color.status_off_fg)
+                    }
+                )
+                holder.btnAction.isEnabled = !busy
+                holder.btnAction.text = when {
+                    busy -> "..."
+                    item.isGranted -> "Revoke"
+                    else -> "Grant"
+                }
+                val clickAction = View.OnClickListener {
+                    runTogglePermission(item.name, !item.isGranted)
+                }
+                holder.btnAction.setOnClickListener(clickAction)
+                holder.card.setOnClickListener(clickAction)
+            }
+            return view
+        }
+    }
+
+    private data class RowHolder(
+        val card: MaterialCardView,
+        val tvTitle: TextView,
+        val tvSubtitle: TextView,
+        val tvState: TextView,
+        val btnAction: Button
+    )
+
+    override fun onStart() {
+        super.onStart()
+        MainActivity.onUiActivityStarted()
+    }
+
+    override fun onStop() {
+        MainActivity.onUiActivityStopped()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        uiScope.cancel()
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_PACKAGE_NAME = "extra_package_name"
+
+        fun createIntent(context: Context, packageName: String): Intent {
+            return Intent(context, AppDetailActivity::class.java).apply {
+                putExtra(EXTRA_PACKAGE_NAME, packageName)
+            }
+        }
+    }
+}

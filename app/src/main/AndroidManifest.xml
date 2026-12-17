@@ -178,5 +178,20 @@
             android:name=".AutomationWifiSettingsActivity"
             android:exported="false"
             android:parentActivityName=".MainActivity" />
+
+        <activity
+            android:name=".AdbShellActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
+        <activity
+            android:name=".AppManagerActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
+        <activity
+            android:name=".AppDetailActivity"
+            android:exported="false"
+            android:parentActivityName=".AppManagerActivity" />
     </application>
 </manifest>

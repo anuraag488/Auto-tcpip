@@ -134,6 +134,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_ALLOW_ANY_WIFI = "allow_any_wifi"
         private const val KEY_TRUSTED_WIFI_LIST = "trusted_wifi_list"
         private const val KEY_LAST_A11Y_ACTION = "last_a11y_action"
+        private const val KEY_ADB_SHELL_HISTORY = "adb_shell_history"
         private const val KEY_AUTO_PAIRING_DEADLINE_MS = "auto_pairing_deadline_ms"
         private const val KEY_INSTALLER_SKIP_UI = "installer_skip_ui"
         private const val KEY_INSTALLER_SKIP_UI_ALL_PACKAGES = "installer_skip_ui_all_packages"
@@ -278,6 +279,29 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 .filter { it.isNotEmpty() }
                 .joinToString("\n")
             prefs(context).edit().putString(KEY_TRUSTED_WIFI_LIST, normalized).apply()
+        }
+
+        fun getShellCommandHistory(context: Context): List<String> {
+            val raw = prefs(context).getString(KEY_ADB_SHELL_HISTORY, "") ?: ""
+            if (raw.isBlank()) return emptyList()
+            return raw.split("\u001F").map { it.trim() }.filter { it.isNotEmpty() }
+        }
+
+        fun addShellCommandHistory(context: Context, command: String, maxItems: Int = 20) {
+            val clean = command.trim()
+            if (clean.isEmpty()) return
+            val updated = buildList {
+                add(clean)
+                for (item in getShellCommandHistory(context)) {
+                    if (item != clean) add(item)
+                    if (size >= maxItems) break
+                }
+            }
+            prefs(context).edit().putString(KEY_ADB_SHELL_HISTORY, updated.joinToString("\u001F")).apply()
+        }
+
+        fun clearShellCommandHistory(context: Context) {
+            prefs(context).edit().remove(KEY_ADB_SHELL_HISTORY).apply()
         }
 
         fun getLastAccessibilityAction(context: Context): String {

@@ -49,6 +49,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvNavInstallerSummary: TextView
     private lateinit var cardNavAutomationWifi: MaterialCardView
     private lateinit var tvNavAutomationSummary: TextView
+    private lateinit var cardNavAdbShell: MaterialCardView
+    private lateinit var cardNavAppManager: MaterialCardView
 
     private var statusJob: Job? = null
 
@@ -91,6 +93,8 @@ class MainActivity : AppCompatActivity() {
         tvNavInstallerSummary = findViewById(R.id.tvNavInstallerSummary)
         cardNavAutomationWifi = findViewById(R.id.cardNavAutomationWifi)
         tvNavAutomationSummary = findViewById(R.id.tvNavAutomationSummary)
+        cardNavAdbShell = findViewById(R.id.cardNavAdbShell)
+        cardNavAppManager = findViewById(R.id.cardNavAppManager)
 
         applySystemBarInsets()
 
@@ -111,6 +115,12 @@ class MainActivity : AppCompatActivity() {
         }
         cardNavAutomationWifi.setOnClickListener {
             startActivity(Intent(this, AutomationWifiSettingsActivity::class.java))
+        }
+        cardNavAdbShell.setOnClickListener {
+            startActivity(Intent(this, AdbShellActivity::class.java))
+        }
+        cardNavAppManager.setOnClickListener {
+            startActivity(Intent(this, AppManagerActivity::class.java))
         }
 
         if (savedInstanceState == null &&
