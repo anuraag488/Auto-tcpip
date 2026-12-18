@@ -1,51 +1,29 @@
 package anu.autotcpip
 
 import android.Manifest
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.text.Editable
-import android.text.TextWatcher
-import android.text.TextUtils
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.View
-import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.widget.TextViewCompat
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.DynamicColors
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.Locale
 
 class InstallerSettingsActivity : AppCompatActivity() {
 
-    private data class InstalledAppEntry(
-        val packageName: String,
-        val label: String,
-        val isSystemApp: Boolean
-    )
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -265,214 +243,24 @@ class InstallerSettingsActivity : AppCompatActivity() {
     }
 
     private fun openSkipUiPackagePickerDialog() {
-        btnSelectSkipUiPackages.isEnabled = false
-        tvInstallerSettingsStatus.text = "Status: Loading installed packages..."
-
-        uiScope.launch {
-            val selectedSet = AdbConnectionManager.getInstallerSkipUiPackages(this@InstallerSettingsActivity)
-                .toMutableSet()
-
-            val allApps = withContext(Dispatchers.IO) {
-                loadInstalledAppsForPicker(selectedSet)
+        AppPackagePickerDialog.show(
+            activity = this,
+            scope = uiScope,
+            title = "Skip UI Packages",
+            initialSelected = AdbConnectionManager.getInstallerSkipUiPackages(this),
+            excludeSelf = false,
+            itemUnit = "package(s)",
+            invalidPackageHint = "Enter a valid package name (for example, dev.imranr.obtainium).",
+            onLoadingChanged = { loading ->
+                btnSelectSkipUiPackages.isEnabled = !loading
+                if (loading) tvInstallerSettingsStatus.text = "Status: Loading installed applications..."
+            },
+            onSave = { selected ->
+                AdbConnectionManager.setInstallerSkipUiPackages(this, selected)
+                updateSkipUiControlsVisibility()
+                tvInstallerSettingsStatus.text = "Status: Saved ${selected.size} Skip UI package(s)."
             }
-            btnSelectSkipUiPackages.isEnabled = true
-
-            if (isFinishing || isDestroyed) return@launch
-
-            val dp = resources.displayMetrics.density
-            fun dpPx(v: Int): Int = (v * dp).toInt()
-
-            val container = LinearLayout(this@InstallerSettingsActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dpPx(18), dpPx(12), dpPx(18), dpPx(4))
-            }
-
-            val etSearch = EditText(this@InstallerSettingsActivity).apply {
-                hint = "Search apps or type a package name"
-                isSingleLine = true
-            }
-            container.addView(etSearch)
-
-            val cbShowSystem = CheckBox(this@InstallerSettingsActivity).apply {
-                text = "Show system apps"
-                isChecked = false
-            }
-            container.addView(cbShowSystem)
-
-            val actionsRow = LinearLayout(this@InstallerSettingsActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                isBaselineAligned = false
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dpPx(4), 0, dpPx(4))
-            }
-            fun makeRowButton(label: String): MaterialButton {
-                return MaterialButton(
-                    this@InstallerSettingsActivity,
-                    null,
-                    com.google.android.material.R.attr.materialButtonOutlinedStyle
-                ).apply {
-                    text = label
-                    isAllCaps = false
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    minWidth = 0
-                    minimumWidth = 0
-                    minHeight = dpPx(40)
-                    minimumHeight = dpPx(40)
-                    insetTop = 0
-                    insetBottom = 0
-                    cornerRadius = dpPx(12)
-                    setPadding(dpPx(6), dpPx(4), dpPx(6), dpPx(4))
-                    TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                        this,
-                        10,
-                        12,
-                        1,
-                        TypedValue.COMPLEX_UNIT_SP
-                    )
-                }
-            }
-            val btnSelectVisible = makeRowButton("Select All")
-            val btnClearAll = makeRowButton("Clear")
-            val btnAddCustom = makeRowButton("Add Typed")
-            fun rowLp(addEndMargin: Boolean): LinearLayout.LayoutParams {
-                return LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-                    if (addEndMargin) marginEnd = dpPx(6)
-                }
-            }
-            actionsRow.addView(btnSelectVisible, rowLp(addEndMargin = true))
-            actionsRow.addView(btnClearAll, rowLp(addEndMargin = true))
-            actionsRow.addView(btnAddCustom, rowLp(addEndMargin = false))
-            container.addView(
-                actionsRow,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-            )
-
-            val tvCount = TextView(this@InstallerSettingsActivity).apply {
-                textSize = 12f
-                setPadding(0, dpPx(4), 0, dpPx(6))
-            }
-            container.addView(tvCount)
-
-            val listView = ListView(this@InstallerSettingsActivity).apply {
-                choiceMode = ListView.CHOICE_MODE_MULTIPLE
-            }
-            container.addView(
-                listView,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dpPx(320))
-            )
-
-            val workingApps = allApps.toMutableList()
-            var displayedEntries: List<InstalledAppEntry> = emptyList()
-
-            fun updateCountLabel() {
-                tvCount.text = "Selected: ${selectedSet.size} package(s)"
-            }
-
-            fun refreshList() {
-                val query = etSearch.text.toString().trim().lowercase(Locale.getDefault())
-                val includeSystem = cbShowSystem.isChecked
-
-                displayedEntries = workingApps
-                    .filter { entry ->
-                        val visibleByType = includeSystem || !entry.isSystemApp || entry.packageName in selectedSet
-                        val visibleByQuery = query.isEmpty() ||
-                            entry.label.lowercase(Locale.getDefault()).contains(query) ||
-                            entry.packageName.lowercase(Locale.ROOT).contains(query)
-                        visibleByType && visibleByQuery
-                    }
-                    .sortedWith(
-                        compareByDescending<InstalledAppEntry> { it.packageName in selectedSet }
-                            .thenBy { it.label.lowercase(Locale.getDefault()) }
-                            .thenBy { it.packageName }
-                    )
-
-                val displayLabels = displayedEntries.map { "${it.label}\n${it.packageName}" }
-                listView.adapter = ArrayAdapter(
-                    this@InstallerSettingsActivity,
-                    android.R.layout.simple_list_item_multiple_choice,
-                    displayLabels
-                )
-                for (i in displayedEntries.indices) {
-                    listView.setItemChecked(i, displayedEntries[i].packageName in selectedSet)
-                }
-                updateCountLabel()
-            }
-
-            listView.setOnItemClickListener { _, _, position, _ ->
-                val item = displayedEntries.getOrNull(position) ?: return@setOnItemClickListener
-                if (listView.isItemChecked(position)) {
-                    selectedSet.add(item.packageName)
-                } else {
-                    selectedSet.remove(item.packageName)
-                }
-                updateCountLabel()
-            }
-
-            etSearch.addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) {
-                    refreshList()
-                }
-            })
-
-            cbShowSystem.setOnCheckedChangeListener { _, _ -> refreshList() }
-
-            btnSelectVisible.setOnClickListener {
-                for (i in displayedEntries.indices) {
-                    selectedSet.add(displayedEntries[i].packageName)
-                    listView.setItemChecked(i, true)
-                }
-                updateCountLabel()
-            }
-
-            btnClearAll.setOnClickListener {
-                selectedSet.clear()
-                for (i in displayedEntries.indices) {
-                    listView.setItemChecked(i, false)
-                }
-                updateCountLabel()
-            }
-
-            btnAddCustom.setOnClickListener {
-                val typed = etSearch.text.toString().trim()
-                val validPkg = Regex("""^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$""").matches(typed)
-                if (!validPkg) {
-                    Toast.makeText(
-                        applicationContext,
-                        "Enter a valid package name (e.g. com.example.app)",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    return@setOnClickListener
-                }
-                selectedSet.add(typed)
-                if (workingApps.none { it.packageName.equals(typed, ignoreCase = true) }) {
-                    workingApps.add(
-                        InstalledAppEntry(
-                            packageName = typed,
-                            label = "$typed (custom)",
-                            isSystemApp = false
-                        )
-                    )
-                }
-                etSearch.text.clear()
-                refreshList()
-            }
-
-            refreshList()
-
-            MaterialAlertDialogBuilder(this@InstallerSettingsActivity)
-                .setTitle("Skip UI Packages")
-                .setView(container)
-                .setPositiveButton("Save") { _, _ ->
-                    AdbConnectionManager.setInstallerSkipUiPackages(this@InstallerSettingsActivity, selectedSet)
-                    updateSkipUiControlsVisibility()
-                    tvInstallerSettingsStatus.text = "Status: Saved ${selectedSet.size} Skip-UI package(s)."
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
+        )
     }
 
     private fun loadInstalledAppsForPicker(preselected: Set<String>): List<InstalledAppEntry> {

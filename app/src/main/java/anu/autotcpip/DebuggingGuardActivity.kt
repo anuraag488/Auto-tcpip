@@ -2,52 +2,31 @@ package anu.autotcpip
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.text.Editable
-import android.text.TextUtils
-import android.text.TextWatcher
-import android.util.TypedValue
-import android.view.Gravity
 import android.view.View
-import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.widget.TextViewCompat
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.color.DynamicColors
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class DebuggingGuardActivity : AppCompatActivity() {
-
-    private data class InstalledAppEntry(
-        val packageName: String,
-        val label: String,
-        val isSystemApp: Boolean
-    )
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -57,10 +36,11 @@ class DebuggingGuardActivity : AppCompatActivity() {
     private lateinit var tvWriteSecureHint: TextView
     private lateinit var tvDevOptionsBadge: TextView
     private lateinit var btnToggleDevOptions: Button
-    private lateinit var tvWirelessDebugBadge: TextView
-    private lateinit var btnToggleWirelessDebug: Button
     private lateinit var tvUsbDebugBadge: TextView
     private lateinit var btnToggleUsbDebug: Button
+    private lateinit var tvWirelessDebugBadge: TextView
+    private lateinit var btnToggleWirelessDebug: Button
+    private lateinit var btnOpenDeveloperOptions: Button
 
     private lateinit var tvAuthTimeoutBadge: TextView
     private lateinit var swAutoDisableAuthTimeout: MaterialSwitch
@@ -70,13 +50,14 @@ class DebuggingGuardActivity : AppCompatActivity() {
     private lateinit var llUsbGuardAppsControls: LinearLayout
     private lateinit var tvUsbGuardAppsSummary: TextView
     private lateinit var btnSelectUsbGuardApps: Button
+    private lateinit var swReenableUsbDebugOnBackground: MaterialSwitch
     private lateinit var swReenableUsbDebugScreenOff: MaterialSwitch
 
-    private lateinit var tvA11yMonitorBadge: TextView
-    private lateinit var swMonitorAccessibility: MaterialSwitch
-    private lateinit var swAutoRestoreAccessibility: MaterialSwitch
-    private lateinit var btnCheckA11yNow: Button
-    private lateinit var btnOpenA11ySettings: Button
+    private lateinit var tvAccessibilityStatusBadge: TextView
+    private lateinit var swAutoManageAccessibility: MaterialSwitch
+    private lateinit var tvAccessibilityManageHint: TextView
+    private lateinit var btnSyncAccessibilityNow: Button
+    private lateinit var btnOpenAccessibilitySettings: Button
 
     private lateinit var tvGuardStatus: TextView
 
@@ -105,10 +86,11 @@ class DebuggingGuardActivity : AppCompatActivity() {
         tvWriteSecureHint = findViewById(R.id.tvWriteSecureHint)
         tvDevOptionsBadge = findViewById(R.id.tvDevOptionsBadge)
         btnToggleDevOptions = findViewById(R.id.btnToggleDevOptions)
-        tvWirelessDebugBadge = findViewById(R.id.tvWirelessDebugBadge)
-        btnToggleWirelessDebug = findViewById(R.id.btnToggleWirelessDebug)
         tvUsbDebugBadge = findViewById(R.id.tvUsbDebugBadge)
         btnToggleUsbDebug = findViewById(R.id.btnToggleUsbDebug)
+        tvWirelessDebugBadge = findViewById(R.id.tvWirelessDebugBadge)
+        btnToggleWirelessDebug = findViewById(R.id.btnToggleWirelessDebug)
+        btnOpenDeveloperOptions = findViewById(R.id.btnOpenDeveloperOptions)
 
         tvAuthTimeoutBadge = findViewById(R.id.tvAuthTimeoutBadge)
         swAutoDisableAuthTimeout = findViewById(R.id.swAutoDisableAuthTimeout)
@@ -118,13 +100,14 @@ class DebuggingGuardActivity : AppCompatActivity() {
         llUsbGuardAppsControls = findViewById(R.id.llUsbGuardAppsControls)
         tvUsbGuardAppsSummary = findViewById(R.id.tvUsbGuardAppsSummary)
         btnSelectUsbGuardApps = findViewById(R.id.btnSelectUsbGuardApps)
+        swReenableUsbDebugOnBackground = findViewById(R.id.swReenableUsbDebugOnBackground)
         swReenableUsbDebugScreenOff = findViewById(R.id.swReenableUsbDebugScreenOff)
 
-        tvA11yMonitorBadge = findViewById(R.id.tvA11yMonitorBadge)
-        swMonitorAccessibility = findViewById(R.id.swMonitorAccessibility)
-        swAutoRestoreAccessibility = findViewById(R.id.swAutoRestoreAccessibility)
-        btnCheckA11yNow = findViewById(R.id.btnCheckA11yNow)
-        btnOpenA11ySettings = findViewById(R.id.btnOpenA11ySettings)
+        tvAccessibilityStatusBadge = findViewById(R.id.tvAccessibilityStatusBadge)
+        swAutoManageAccessibility = findViewById(R.id.swAutoManageAccessibility)
+        tvAccessibilityManageHint = findViewById(R.id.tvAccessibilityManageHint)
+        btnSyncAccessibilityNow = findViewById(R.id.btnSyncAccessibilityNow)
+        btnOpenAccessibilitySettings = findViewById(R.id.btnOpenAccessibilitySettings)
 
         tvGuardStatus = findViewById(R.id.tvGuardStatus)
 
@@ -145,13 +128,6 @@ class DebuggingGuardActivity : AppCompatActivity() {
             }
         }
 
-        btnToggleWirelessDebug.setOnClickListener {
-            val target = !DebuggingGuardManager.isWirelessDebuggingEnabled(this)
-            runToggleAction(btnToggleWirelessDebug) {
-                DebuggingGuardManager.setWirelessDebuggingEnabled(this, target)
-            }
-        }
-
         btnToggleUsbDebug.setOnClickListener {
             val target = !DebuggingGuardManager.isUsbDebuggingEnabled(this)
             runToggleAction(btnToggleUsbDebug) {
@@ -159,13 +135,22 @@ class DebuggingGuardActivity : AppCompatActivity() {
             }
         }
 
+        btnToggleWirelessDebug.setOnClickListener {
+            val target = !DebuggingGuardManager.isWirelessDebuggingEnabled(this)
+            runToggleAction(btnToggleWirelessDebug) {
+                DebuggingGuardManager.setWirelessDebuggingEnabled(this, target)
+            }
+        }
+
+        btnOpenDeveloperOptions.setOnClickListener { openDeveloperOptions() }
+
         swAutoDisableAuthTimeout.setOnCheckedChangeListener { _, isChecked ->
             if (updatingUi) return@setOnCheckedChangeListener
             DebuggingGuardManager.setAutoDisableAuthTimeoutEnabled(this, isChecked)
             tvGuardStatus.text = if (isChecked) {
-                "Status: Auto-disable ADB authorization timeout enabled."
+                "Status: ADB authorization timeout will be disabled automatically whenever enabled."
             } else {
-                "Status: Auto-disable ADB authorization timeout disabled."
+                "Status: Automatic ADB authorization timeout reset disabled."
             }
             refreshAllStates()
         }
@@ -179,85 +164,110 @@ class DebuggingGuardActivity : AppCompatActivity() {
         swDisableUsbDebugForApps.setOnCheckedChangeListener { _, isChecked ->
             if (updatingUi) return@setOnCheckedChangeListener
             DebuggingGuardManager.setDisableUsbDebugForSelectedAppsEnabled(this, isChecked)
-            updateGuardControlsVisibility()
-            if (isChecked && !AdbConnectionManager.isAccessibilityServiceEnabled(this)) {
-                tvGuardStatus.text =
-                    "Status: Guard enabled — enable Auto TCP/IP Accessibility Service below so foreground apps can be detected."
-            } else {
-                val count = DebuggingGuardManager.getUsbDebugGuardPackages(this).size
-                tvGuardStatus.text = if (isChecked) {
-                    "Status: USB debugging app guard enabled ($count app(s) selected)."
-                } else {
-                    "Status: USB debugging app guard disabled."
-                }
+            if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
+                requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+            val count = DebuggingGuardManager.getUsbDebugGuardPackages(this).size
+            tvGuardStatus.text = if (isChecked) {
+                if (count == 0) {
+                    "Status: App guard enabled. Tap Select Apps to pick protected apps."
+                } else if (AdbConnectionManager.hasWriteSecureSettings(this)) {
+                    "Status: App guard enabled ($count app(s)). Auto-enable Accessibility Service turned on."
+                } else {
+                    "Status: App guard enabled ($count app(s)). Enable the Accessibility Service in Settings or grant WRITE_SECURE_SETTINGS."
+                }
+            } else {
+                "Status: App guard disabled. Accessibility Service will stop when not needed."
+            }
+            refreshAllStates()
         }
 
-        btnSelectUsbGuardApps.setOnClickListener { openUsbGuardAppPickerDialog() }
+        btnSelectUsbGuardApps.setOnClickListener {
+            AppPackagePickerDialog.show(
+                activity = this,
+                scope = uiScope,
+                title = "USB Debugging Guard Apps",
+                initialSelected = DebuggingGuardManager.getUsbDebugGuardPackages(this),
+                excludeSelf = true,
+                itemUnit = "app(s)",
+                invalidPackageHint = "Enter a valid package name (for example, com.example.bank).",
+                onLoadingChanged = { loading ->
+                    btnSelectUsbGuardApps.isEnabled = !loading
+                    if (loading) tvGuardStatus.text = "Status: Loading installed apps..."
+                },
+                onSave = { selected ->
+                    DebuggingGuardManager.setUsbDebugGuardPackages(this, selected)
+                    updateGuardControlsVisibility()
+                    refreshAllStates()
+                    tvGuardStatus.text = "Status: Saved ${selected.size} protected app(s)."
+                }
+            )
+        }
+
+        swReenableUsbDebugOnBackground.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
+            DebuggingGuardManager.setReenableUsbDebugOnAppBackgroundEnabled(this, isChecked)
+            tvGuardStatus.text = if (isChecked) {
+                "Status: USB debugging will re-enable when guarded apps move to the background."
+            } else {
+                "Status: Background USB debugging re-enable disabled."
+            }
+        }
 
         swReenableUsbDebugScreenOff.setOnCheckedChangeListener { _, isChecked ->
             if (updatingUi) return@setOnCheckedChangeListener
             DebuggingGuardManager.setReenableUsbDebugOnScreenOffEnabled(this, isChecked)
             tvGuardStatus.text = if (isChecked) {
-                "Status: USB debugging will automatically re-enable when the screen turns off."
+                "Status: USB debugging disabled by App Guard will re-enable when the screen turns off."
             } else {
                 "Status: Screen-off USB debugging re-enable disabled."
             }
         }
 
-        swMonitorAccessibility.setOnCheckedChangeListener { _, isChecked ->
+        swAutoManageAccessibility.setOnCheckedChangeListener { _, isChecked ->
             if (updatingUi) return@setOnCheckedChangeListener
-            DebuggingGuardManager.setMonitorAccessibilityEnabled(this, isChecked)
-            updateMonitorControlsVisibility()
+            DebuggingGuardManager.setAutoManageAccessibilityEnabled(this, isChecked)
             if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
                 requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
                 tvGuardStatus.text = if (isChecked) {
-                    "Status: Accessibility Service monitor enabled (real-time + 15-min watchdog)."
+                    "Status: Accessibility Service will turn on automatically when needed and turn off when idle."
                 } else {
-                    "Status: Accessibility Service monitor disabled."
+                    "Status: Automatic Accessibility Service management disabled."
                 }
             }
             refreshAllStates()
         }
 
-        swAutoRestoreAccessibility.setOnCheckedChangeListener { _, isChecked ->
-            if (updatingUi) return@setOnCheckedChangeListener
-            DebuggingGuardManager.setAutoRestoreAccessibilityEnabled(this, isChecked)
-            tvGuardStatus.text = if (isChecked) {
-                "Status: Auto-restore via WRITE_SECURE_SETTINGS enabled."
-            } else {
-                "Status: Auto-restore disabled (monitor will alert via notification only)."
-            }
-        }
-
-        btnCheckA11yNow.setOnClickListener {
-            btnCheckA11yNow.isEnabled = false
-            tvGuardStatus.text = "Status: Checking Accessibility Service..."
+        btnSyncAccessibilityNow.setOnClickListener {
+            btnSyncAccessibilityNow.isEnabled = false
+            tvGuardStatus.text = "Status: Syncing Accessibility Service..."
             uiScope.launch {
-                val enabled = AdbConnectionManager.isAccessibilityServiceEnabled(this@DebuggingGuardActivity)
-                val bound = WirelessAdbAccessibilityService.isConnected
-                val msg = if (enabled && bound) {
-                    DebuggingGuardManager.cancelAccessibilityAlertNotification(this@DebuggingGuardActivity)
-                    "Accessibility Service is healthy and running."
-                } else if (AdbConnectionManager.hasWriteSecureSettings(this@DebuggingGuardActivity)) {
-                    val ok = DebuggingGuardManager.restoreAccessibilityService(
-                        context = this@DebuggingGuardActivity,
-                        bounceIfAlreadyListed = enabled && !bound,
-                        reason = "manual-check"
-                    )
-                    if (ok) "Triggered Accessibility Service restore via WRITE_SECURE_SETTINGS."
-                    else "Auto-restore failed; open Accessibility Settings manually."
-                } else {
-                    "Accessibility Service is not running and WRITE_SECURE_SETTINGS is not granted."
+                val status = DebuggingGuardManager.syncAccessibilityServiceState(
+                    context = this@DebuggingGuardActivity,
+                    reason = "manual-sync",
+                    bypassCooldown = true
+                )
+                btnSyncAccessibilityNow.isEnabled = true
+                tvGuardStatus.text = when (status) {
+                    AccessibilitySyncStatus.RUNNING ->
+                        "Status: Accessibility Service is active and running."
+                    AccessibilitySyncStatus.ENABLED_AUTOMATICALLY ->
+                        "Status: Enabled Accessibility Service automatically."
+                    AccessibilitySyncStatus.DISABLED_NOT_NEEDED ->
+                        "Status: Turned off Accessibility Service (no guarded feature is currently active)."
+                    AccessibilitySyncStatus.IDLE_OFF ->
+                        "Status: Accessibility Service is off (not needed right now)."
+                    AccessibilitySyncStatus.NEEDS_PERMISSION_OR_MANUAL ->
+                        "Status: Accessibility Service is needed. Grant WRITE_SECURE_SETTINGS or open Accessibility Settings."
+                    AccessibilitySyncStatus.NOT_BOUND ->
+                        "Status: Accessibility Service is enabled in Android settings but not yet active."
                 }
-                btnCheckA11yNow.isEnabled = true
-                tvGuardStatus.text = "Status: $msg"
                 refreshAllStates()
             }
         }
 
-        btnOpenA11ySettings.setOnClickListener {
+        btnOpenAccessibilitySettings.setOnClickListener {
             runCatching {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }.onFailure {
@@ -267,6 +277,31 @@ class DebuggingGuardActivity : AppCompatActivity() {
 
         registerLiveUiObserver()
         refreshAllStates()
+    }
+
+    private fun openDeveloperOptions() {
+        val opened = runCatching {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            true
+        }.getOrDefault(false)
+        if (opened) return
+
+        val fallbackOpened = runCatching {
+            startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+            true
+        }.getOrDefault(false) || runCatching {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+            true
+        }.getOrDefault(false)
+
+        if (fallbackOpened) {
+            showAppToast(
+                "Developer options are currently disabled. Enable them first or open About phone.",
+                longDuration = true
+            )
+        } else {
+            showAppToast("Unable to open Developer options.", longDuration = false)
+        }
     }
 
     private fun runToggleAction(
@@ -325,22 +360,22 @@ class DebuggingGuardActivity : AppCompatActivity() {
     private fun refreshAllStates() {
         val hasWss = AdbConnectionManager.hasWriteSecureSettings(this)
         tvWriteSecureHint.text = if (hasWss) {
-            "WRITE_SECURE_SETTINGS: Granted (instant offline toggles active)"
+            "WRITE_SECURE_SETTINGS granted — instant offline toggles active."
         } else {
-            "WRITE_SECURE_SETTINGS: Not granted (pair once to unlock offline toggles & auto-restore)"
+            "WRITE_SECURE_SETTINGS not granted — pair once to enable offline toggles and automatic Accessibility control."
         }
 
         val devOn = DebuggingGuardManager.isDeveloperOptionsEnabled(this)
         stylePill(tvDevOptionsBadge, if (devOn) "ENABLED" else "DISABLED", devOn)
         btnToggleDevOptions.text = if (devOn) "Disable" else "Enable"
 
-        val wirelessOn = DebuggingGuardManager.isWirelessDebuggingEnabled(this)
-        stylePill(tvWirelessDebugBadge, if (wirelessOn) "ENABLED" else "DISABLED", wirelessOn)
-        btnToggleWirelessDebug.text = if (wirelessOn) "Disable" else "Enable"
-
         val usbOn = DebuggingGuardManager.isUsbDebuggingEnabled(this)
         stylePill(tvUsbDebugBadge, if (usbOn) "ENABLED" else "DISABLED", usbOn)
         btnToggleUsbDebug.text = if (usbOn) "Disable" else "Enable"
+
+        val wirelessOn = DebuggingGuardManager.isWirelessDebuggingEnabled(this)
+        stylePill(tvWirelessDebugBadge, if (wirelessOn) "ENABLED" else "DISABLED", wirelessOn)
+        btnToggleWirelessDebug.text = if (wirelessOn) "Disable" else "Enable"
 
         val timeoutDisabled = DebuggingGuardManager.isAdbAuthTimeoutDisabled(this)
         stylePill(
@@ -349,24 +384,31 @@ class DebuggingGuardActivity : AppCompatActivity() {
             timeoutDisabled
         )
 
+        val needed = DebuggingGuardManager.isAccessibilityServiceNeeded(this)
         val a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
         val a11yBound = WirelessAdbAccessibilityService.isConnected
         when {
-            a11yEnabled && a11yBound -> stylePill(tvA11yMonitorBadge, "RUNNING", true)
-            a11yEnabled -> stylePill(tvA11yMonitorBadge, "NOT BOUND", null)
-            else -> stylePill(tvA11yMonitorBadge, "DISABLED", false)
+            a11yEnabled && a11yBound -> stylePill(tvAccessibilityStatusBadge, "RUNNING", true)
+            a11yEnabled -> stylePill(tvAccessibilityStatusBadge, "NOT RUNNING", null)
+            !needed -> stylePill(tvAccessibilityStatusBadge, "IDLE (OFF)", null)
+            else -> stylePill(tvAccessibilityStatusBadge, "DISABLED", false)
+        }
+
+        tvAccessibilityManageHint.text = if (needed) {
+            "Currently needed by an active feature. Keeps the Accessibility Service running and restores it if stopped."
+        } else {
+            "No guarded feature is active right now. Turns the Accessibility Service on automatically when needed and turns it off when idle."
         }
 
         updatingUi = true
         swAutoDisableAuthTimeout.isChecked = DebuggingGuardManager.isAutoDisableAuthTimeoutEnabled(this)
         swDisableUsbDebugForApps.isChecked = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(this)
+        swReenableUsbDebugOnBackground.isChecked = DebuggingGuardManager.isReenableUsbDebugOnAppBackgroundEnabled(this)
         swReenableUsbDebugScreenOff.isChecked = DebuggingGuardManager.isReenableUsbDebugOnScreenOffEnabled(this)
-        swMonitorAccessibility.isChecked = DebuggingGuardManager.isMonitorAccessibilityEnabled(this)
-        swAutoRestoreAccessibility.isChecked = DebuggingGuardManager.isAutoRestoreAccessibilityEnabled(this)
+        swAutoManageAccessibility.isChecked = DebuggingGuardManager.isAutoManageAccessibilityEnabled(this)
         updatingUi = false
 
         updateGuardControlsVisibility()
-        updateMonitorControlsVisibility()
     }
 
     private fun updateGuardControlsVisibility() {
@@ -374,245 +416,12 @@ class DebuggingGuardActivity : AppCompatActivity() {
         llUsbGuardAppsControls.visibility = if (enabled) View.VISIBLE else View.GONE
         val selected = DebuggingGuardManager.getUsbDebugGuardPackages(this).sorted()
         tvUsbGuardAppsSummary.text = if (selected.isEmpty()) {
-            "Selected apps: None (tap Select Apps to pick banking/protected apps)"
+            "No apps selected — tap Select Apps to choose protected apps."
         } else {
             val preview = selected.take(4).joinToString(", ")
             val more = if (selected.size > 4) " +${selected.size - 4} more" else ""
-            "Selected apps (${selected.size}): $preview$more"
+            "${selected.size} app(s) selected: $preview$more"
         }
-    }
-
-    private fun updateMonitorControlsVisibility() {
-        val enabled = DebuggingGuardManager.isMonitorAccessibilityEnabled(this)
-        swAutoRestoreAccessibility.visibility = if (enabled) View.VISIBLE else View.GONE
-    }
-
-    private fun openUsbGuardAppPickerDialog() {
-        btnSelectUsbGuardApps.isEnabled = false
-        tvGuardStatus.text = "Status: Loading installed applications..."
-
-        uiScope.launch {
-            val selectedSet = DebuggingGuardManager.getUsbDebugGuardPackages(this@DebuggingGuardActivity).toMutableSet()
-            val allApps = withContext(Dispatchers.IO) {
-                loadInstalledApps(selectedSet)
-            }
-            btnSelectUsbGuardApps.isEnabled = true
-            if (isFinishing || isDestroyed) return@launch
-
-            val dp = resources.displayMetrics.density
-            fun dpPx(v: Int): Int = (v * dp).toInt()
-
-            val container = LinearLayout(this@DebuggingGuardActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dpPx(18), dpPx(12), dpPx(18), dpPx(4))
-            }
-
-            val etSearch = EditText(this@DebuggingGuardActivity).apply {
-                hint = "Search apps or type a package name"
-                isSingleLine = true
-            }
-            container.addView(etSearch)
-
-            val cbShowSystem = CheckBox(this@DebuggingGuardActivity).apply {
-                text = "Show system apps"
-                isChecked = false
-            }
-            container.addView(cbShowSystem)
-
-            val actionsRow = LinearLayout(this@DebuggingGuardActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                isBaselineAligned = false
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dpPx(4), 0, dpPx(4))
-            }
-            fun makeRowButton(label: String): MaterialButton {
-                return MaterialButton(
-                    this@DebuggingGuardActivity,
-                    null,
-                    com.google.android.material.R.attr.materialButtonOutlinedStyle
-                ).apply {
-                    text = label
-                    isAllCaps = false
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    minWidth = 0
-                    minimumWidth = 0
-                    minHeight = dpPx(40)
-                    minimumHeight = dpPx(40)
-                    insetTop = 0
-                    insetBottom = 0
-                    cornerRadius = dpPx(12)
-                    setPadding(dpPx(6), dpPx(4), dpPx(6), dpPx(4))
-                    TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                        this,
-                        10,
-                        12,
-                        1,
-                        TypedValue.COMPLEX_UNIT_SP
-                    )
-                }
-            }
-            val btnSelectVisible = makeRowButton("Select All")
-            val btnClearAll = makeRowButton("Clear")
-            val btnAddCustom = makeRowButton("Add Typed")
-            fun rowLp(addEndMargin: Boolean): LinearLayout.LayoutParams {
-                return LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
-                    if (addEndMargin) marginEnd = dpPx(6)
-                }
-            }
-            actionsRow.addView(btnSelectVisible, rowLp(addEndMargin = true))
-            actionsRow.addView(btnClearAll, rowLp(addEndMargin = true))
-            actionsRow.addView(btnAddCustom, rowLp(addEndMargin = false))
-            container.addView(
-                actionsRow,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
-
-            val tvCount = TextView(this@DebuggingGuardActivity).apply {
-                textSize = 12f
-                setPadding(0, dpPx(4), 0, dpPx(6))
-            }
-            container.addView(tvCount)
-
-            val listView = ListView(this@DebuggingGuardActivity).apply {
-                choiceMode = ListView.CHOICE_MODE_MULTIPLE
-            }
-            container.addView(
-                listView,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dpPx(320))
-            )
-
-            val workingApps = allApps.toMutableList()
-            var displayedEntries: List<InstalledAppEntry> = emptyList()
-
-            fun updateCountLabel() {
-                tvCount.text = "Selected: ${selectedSet.size} app(s)"
-            }
-
-            fun refreshList() {
-                val query = etSearch.text.toString().trim().lowercase(Locale.getDefault())
-                val includeSystem = cbShowSystem.isChecked
-
-                displayedEntries = workingApps
-                    .filter { entry ->
-                        val visibleByType = includeSystem || !entry.isSystemApp || entry.packageName in selectedSet
-                        val visibleByQuery = query.isEmpty() ||
-                            entry.label.lowercase(Locale.getDefault()).contains(query) ||
-                            entry.packageName.lowercase(Locale.ROOT).contains(query)
-                        visibleByType && visibleByQuery
-                    }
-                    .sortedWith(
-                        compareByDescending<InstalledAppEntry> { it.packageName in selectedSet }
-                            .thenBy { it.label.lowercase(Locale.getDefault()) }
-                            .thenBy { it.packageName }
-                    )
-
-                val displayStrings = displayedEntries.map { entry ->
-                    val sysTag = if (entry.isSystemApp) " [system]" else ""
-                    if (entry.label.equals(entry.packageName, ignoreCase = true)) {
-                        "${entry.packageName}$sysTag"
-                    } else {
-                        "${entry.label}$sysTag\n${entry.packageName}"
-                    }
-                }
-
-                listView.adapter = ArrayAdapter(
-                    this@DebuggingGuardActivity,
-                    android.R.layout.simple_list_item_multiple_choice,
-                    displayStrings
-                )
-                displayedEntries.forEachIndexed { idx, entry ->
-                    listView.setItemChecked(idx, entry.packageName in selectedSet)
-                }
-                updateCountLabel()
-            }
-
-            listView.setOnItemClickListener { _, _, position, _ ->
-                val entry = displayedEntries.getOrNull(position) ?: return@setOnItemClickListener
-                if (listView.isItemChecked(position)) {
-                    selectedSet.add(entry.packageName)
-                } else {
-                    selectedSet.remove(entry.packageName)
-                }
-                updateCountLabel()
-            }
-
-            btnSelectVisible.setOnClickListener {
-                displayedEntries.forEachIndexed { idx, entry ->
-                    selectedSet.add(entry.packageName)
-                    listView.setItemChecked(idx, true)
-                }
-                updateCountLabel()
-            }
-
-            btnClearAll.setOnClickListener {
-                selectedSet.clear()
-                for (idx in displayedEntries.indices) {
-                    listView.setItemChecked(idx, false)
-                }
-                updateCountLabel()
-            }
-
-            btnAddCustom.setOnClickListener {
-                val typed = etSearch.text.toString().trim()
-                if (!typed.contains('.') || typed.any { it.isWhitespace() }) {
-                    showAppToast("Type a valid package name (e.g. com.example.bank)", longDuration = false)
-                    return@setOnClickListener
-                }
-                selectedSet.add(typed)
-                if (workingApps.none { it.packageName == typed }) {
-                    workingApps.add(InstalledAppEntry(typed, typed, isSystemApp = false))
-                }
-                etSearch.setText("")
-                refreshList()
-            }
-
-            cbShowSystem.setOnCheckedChangeListener { _, _ -> refreshList() }
-            etSearch.addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) = refreshList()
-            })
-
-            refreshList()
-
-            MaterialAlertDialogBuilder(this@DebuggingGuardActivity)
-                .setTitle("USB Debugging Guard Apps")
-                .setView(container)
-                .setPositiveButton("Save") { _, _ ->
-                    DebuggingGuardManager.setUsbDebugGuardPackages(this@DebuggingGuardActivity, selectedSet)
-                    updateGuardControlsVisibility()
-                    tvGuardStatus.text = "Status: Saved ${selectedSet.size} USB debugging guard app(s)."
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-    }
-
-    private fun loadInstalledApps(existingSelected: Set<String>): List<InstalledAppEntry> {
-        val pm = packageManager
-        val flags = (PackageManager.MATCH_DISABLED_COMPONENTS or
-            PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS).toLong()
-        val apps = runCatching { pm.getInstalledApplicationsCompat(flags) }.getOrDefault(emptyList())
-        val map = LinkedHashMap<String, InstalledAppEntry>(apps.size + existingSelected.size)
-        for (app in apps) {
-            if (app.packageName == packageName) continue
-            val isSys = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-            val label = runCatching { pm.getApplicationLabel(app).toString().trim() }
-                .getOrNull()
-                ?.takeIf { it.isNotEmpty() }
-                ?: app.packageName
-            map[app.packageName] = InstalledAppEntry(app.packageName, label, isSys)
-        }
-        for (pkg in existingSelected) {
-            if (pkg !in map) {
-                map[pkg] = InstalledAppEntry(pkg, pkg, isSystemApp = false)
-            }
-        }
-        return map.values.toList()
     }
 
     override fun onStart() {

@@ -6,7 +6,6 @@ import android.content.Intent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class AccessibilityRestoreReceiver : BroadcastReceiver() {
@@ -17,18 +16,11 @@ class AccessibilityRestoreReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val alreadyListed = AdbConnectionManager.isAccessibilityServiceEnabled(appContext)
-                val restored = DebuggingGuardManager.restoreAccessibilityService(
+                DebuggingGuardManager.syncAccessibilityServiceState(
                     context = appContext,
-                    bounceIfAlreadyListed = alreadyListed && !WirelessAdbAccessibilityService.isConnected,
-                    reason = "notification-action"
+                    reason = "notification-action",
+                    bypassCooldown = true
                 )
-                if (restored) {
-                    delay(1_200L)
-                    if (AdbConnectionManager.isAccessibilityServiceEnabled(appContext)) {
-                        DebuggingGuardManager.cancelAccessibilityAlertNotification(appContext)
-                    }
-                }
             } finally {
                 pending.finish()
             }

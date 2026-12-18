@@ -380,6 +380,15 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             prefs(context).edit().putBoolean(KEY_INSTALLER_SKIP_UI_SHOW_NOTIFICATIONS, show).apply()
         }
 
+        fun getDefaultInstallOptions(context: Context): InstallOptions = InstallOptions(
+            setPlayStoreInstaller = isInstallerUsePlayStore(context),
+            allowDowngrade = isInstallerAllowDowngrade(context),
+            allowTestOnly = isInstallerAllowTest(context),
+            grantRuntimePermissions = isInstallerGrantPerms(context),
+            bypassLowTargetSdk = isInstallerBypassLowSdk(context),
+            installAllSplits = false
+        )
+
         fun isInstallerIpcBridgeEnabled(context: Context): Boolean =
             prefs(context).getBoolean(KEY_INSTALLER_IPC_ENABLED, false)
 
@@ -611,10 +620,12 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         fun startAutoPairingSession(context: Context, durationMs: Long = 90_000L) {
             val deadline = System.currentTimeMillis() + durationMs
             prefs(context).edit().putLong(KEY_AUTO_PAIRING_DEADLINE_MS, deadline).apply()
+            DebuggingGuardManager.syncAccessibilityServiceStateAsync(context, "auto-pairing-started")
         }
 
         fun stopAutoPairingSession(context: Context) {
             prefs(context).edit().putLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L).apply()
+            DebuggingGuardManager.syncAccessibilityServiceStateAsync(context, "auto-pairing-stopped")
         }
 
         fun getAutoPairingDeadlineMs(context: Context): Long {

@@ -26,6 +26,9 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 
 data class AdbCommandResult(
     val success: Boolean,
@@ -49,6 +52,11 @@ object LocalAdbCommandRunner {
     private val SAFE_MODE_REGEX = Regex("""^(allow|ignore|deny|default|foreground)$""", RegexOption.IGNORE_CASE)
     private val APPOPS_LINE_REGEX = Regex("""^(?:Uid mode:\s*)?([A-Za-z0-9_:.-]+):\s*([A-Za-z]+)(?:;.*)?$""")
 
+    /** Coroutine-scoped reentrancy marker so nested calls on the same coroutine never deadlock on adbMutex. */
+    private object AdbLockHeld : AbstractCoroutineContextElement(Key) {
+        object Key : CoroutineContext.Key<AdbLockHeld>
+    }
+
     private val adbMutex = Mutex()
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -69,22 +77,52 @@ object LocalAdbCommandRunner {
         return shell.isAlive() && ep == "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
     }
 
+    private suspend fun <T> withAdbLock(block: suspend () -> T): T {
+        if (coroutineContext[AdbLockHeld] != null) {
+            return block()
+        }
+        return adbMutex.withLock {
+            withContext(AdbLockHeld) {
+                block()
+            }
+        }
+    }
+
     /**
-     * Mutex-guarded release of the cached persistent shell before another component
-     * (AdbPackageInstaller, EnableTcpipWorker, PairingSettingsActivity, etc.) uses AdbConnectionManager.
+     * Serializes exclusive access to the singleton AdbConnectionManager across
+     * AdbPackageInstaller, EnableTcpipWorker, PairingSettingsActivity, and LocalAdbCommandRunner.
+     * Tears down any cached persistent shell before yielding, preventing concurrent disconnects.
+     */
+    suspend fun <T> withExclusiveAdbAccess(
+        context: Context,
+        block: suspend () -> T
+    ): T {
+        val appContext = context.applicationContext
+        return withAdbLock {
+            releaseSessionLocked(appContext)
+            block()
+        }
+    }
+
+    /**
+     * Releases the cached persistent shell under the shared ADB transport lock.
      */
     suspend fun releaseSession(context: Context? = null) {
-        adbMutex.withLock {
-            idleCloseJob?.cancel()
-            idleCloseJob = null
-            val prev = cachedShell
-            cachedShell = null
-            cachedEndpoint = null
-            if (prev != null) {
-                runCatching { prev.close() }
-                if (context != null) {
-                    runCatching { AdbConnectionManager.getInstance(context.applicationContext).disconnect() }
-                }
+        withAdbLock {
+            releaseSessionLocked(context?.applicationContext)
+        }
+    }
+
+    private fun releaseSessionLocked(appContext: Context?) {
+        idleCloseJob?.cancel()
+        idleCloseJob = null
+        val prev = cachedShell
+        cachedShell = null
+        cachedEndpoint = null
+        if (prev != null) {
+            runCatching { prev.close() }
+            if (appContext != null) {
+                runCatching { AdbConnectionManager.getInstance(appContext).disconnect() }
             }
         }
     }
@@ -280,7 +318,7 @@ object LocalAdbCommandRunner {
         val appContext = context.applicationContext
         AdbLogStore.installCrashHandler(appContext)
 
-        adbMutex.withLock {
+        withAdbLock {
             idleCloseJob?.cancel()
             val manager = AdbConnectionManager.getInstance(appContext)
             var activeEndpoint: String? = cachedEndpoint
@@ -306,7 +344,7 @@ object LocalAdbCommandRunner {
                                     exitCode = -1,
                                     endpoint = null
                                 )
-                                return@withLock AdbCommandResult(
+                                return@withAdbLock AdbCommandResult(
                                     success = false,
                                     exitCode = -1,
                                     output = msg,
@@ -343,7 +381,7 @@ object LocalAdbCommandRunner {
                             endpoint = activeEndpoint,
                             throwable = ioe
                         )
-                        return@withLock AdbCommandResult(
+                        return@withAdbLock AdbCommandResult(
                             success = false,
                             exitCode = -1,
                             output = reason,
@@ -369,7 +407,7 @@ object LocalAdbCommandRunner {
                                 exitCode = 124,
                                 endpoint = activeEndpoint
                             )
-                            return@withLock AdbCommandResult(
+                            return@withAdbLock AdbCommandResult(
                                 success = false,
                                 exitCode = 124,
                                 output = timeoutMsg,
@@ -403,7 +441,7 @@ object LocalAdbCommandRunner {
                             } else {
                                 "[SHELL CRASHED: $reason]"
                             }
-                            return@withLock AdbCommandResult(
+                            return@withAdbLock AdbCommandResult(
                                 success = false,
                                 exitCode = -2,
                                 output = displayOut,
@@ -433,7 +471,7 @@ object LocalAdbCommandRunner {
                                 } else {
                                     "[SHELL CRASHED: $reason]"
                                 }
-                                return@withLock AdbCommandResult(
+                                return@withAdbLock AdbCommandResult(
                                     success = false,
                                     exitCode = exitCode,
                                     output = displayOut,
@@ -462,7 +500,7 @@ object LocalAdbCommandRunner {
                                 )
                             }
 
-                            return@withLock AdbCommandResult(
+                            return@withAdbLock AdbCommandResult(
                                 success = exitCode == 0,
                                 exitCode = exitCode,
                                 output = combinedOutput,

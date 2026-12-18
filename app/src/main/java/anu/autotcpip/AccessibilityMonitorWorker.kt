@@ -14,8 +14,8 @@ class AccessibilityMonitorWorker(
         if (DebuggingGuardManager.isAutoDisableAuthTimeoutEnabled(applicationContext)) {
             DebuggingGuardManager.enforceDisableAuthTimeoutIfNeeded(applicationContext, "periodic-worker")
         }
-        if (DebuggingGuardManager.isMonitorAccessibilityEnabled(applicationContext)) {
-            DebuggingGuardManager.checkAccessibilityHealth(applicationContext, "periodic-worker")
+        if (DebuggingGuardManager.isAutoManageAccessibilityEnabled(applicationContext)) {
+            DebuggingGuardManager.syncAccessibilityServiceState(applicationContext, "periodic-worker")
         }
         return Result.success()
     }

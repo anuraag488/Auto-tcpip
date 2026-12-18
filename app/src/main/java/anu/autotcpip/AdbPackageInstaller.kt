@@ -1068,6 +1068,16 @@ object AdbPackageInstaller {
         options: InstallOptions,
         onProgress: (percent: Int, step: String) -> Unit,
         onLog: (String) -> Unit
+    ): InstallResult = LocalAdbCommandRunner.withExclusiveAdbAccess(context) {
+        installBundleInternal(context, bundle, options, onProgress, onLog)
+    }
+
+    private suspend fun installBundleInternal(
+        context: Context,
+        bundle: PreparedPackageBundle,
+        options: InstallOptions,
+        onProgress: (percent: Int, step: String) -> Unit,
+        onLog: (String) -> Unit
     ): InstallResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val apksToInstall = if (options.installAllSplits) bundle.allApks else bundle.filteredApks

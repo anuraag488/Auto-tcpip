@@ -3,20 +3,27 @@ package anu.autotcpip
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class AdbLogEntry(
     val timestampMs: Long,
     val level: String,      // DEBUG, INFO, WARN, ERROR, CRASH
-    val source: String,     // Shell, Installer, AppManager, Permissions, AppOps, TcpipWorker, Pairing, Accessibility, Boot, AppCrash
+    val source: String,     // Shell, Installer, IPCBridge, AppManager, Permissions, AppOps, TcpipWorker, Pairing, Accessibility, DebugGuard, Boot, AppCrash
     val command: String?,
     val exitCode: Int?,
     val endpoint: String?,
@@ -41,10 +48,20 @@ object AdbLogStore {
     private const val LOG_FILE_NAME = "adb_logs.json"
     private const val MAX_ENTRIES = 300
     private const val MAX_OUTPUT_CHARS = 8_000
+    private const val FLUSH_DEBOUNCE_MS = 750L
 
-    private val fileLock = Any()
+    private val DISPLAY_TS_FORMAT: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+    private val EXPORT_NAME_FORMAT: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
+
+    private val stateLock = Any()
+    private val diskLock = Any()
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val crashHandlerInstalled = AtomicBoolean(false)
+
     private var cachedEntries: MutableList<AdbLogEntry>? = null
+    private var flushJob: Job? = null
 
     fun installCrashHandler(context: Context) {
         if (!crashHandlerInstalled.compareAndSet(false, true)) return
@@ -57,8 +74,10 @@ object AdbLogStore {
                 val stack = sw.toString()
                 val source = when {
                     stack.contains("AdbShellActivity") || stack.contains("LocalAdbCommandRunner") -> "Shell"
-                    stack.contains("AdbPackageInstaller") || stack.contains("PackageInstall") || stack.contains("SessionPackageInstaller") -> "Installer"
+                    stack.contains("AdbPackageInstaller") || stack.contains("PackageInstall") ||
+                        stack.contains("SessionPackageInstaller") || stack.contains("SilentInstallBridgeService") -> "Installer"
                     stack.contains("AppManagerActivity") || stack.contains("AppDetailActivity") -> "AppManager"
+                    stack.contains("DebuggingGuard") -> "DebugGuard"
                     else -> "AppCrash"
                 }
                 append(
@@ -199,38 +218,63 @@ object AdbLogStore {
             output = clippedOutput
         )
 
-        synchronized(fileLock) {
-            runCatching {
-                val list = getOrLoadEntriesLocked(appContext)
-                list.add(0, entry)
-                while (list.size > MAX_ENTRIES) {
-                    list.removeAt(list.size - 1)
-                }
-                writeEntriesLocked(appContext, list)
-            }.onFailure { err ->
-                Log.w(TAG, "Failed writing ADB log entry: ${err.message}")
+        val snapshotForImmediateWrite: List<AdbLogEntry>? = synchronized(stateLock) {
+            val list = getOrLoadEntriesLocked(appContext)
+            list.add(0, entry)
+            while (list.size > MAX_ENTRIES) {
+                list.removeAt(list.size - 1)
             }
+            if (level == LEVEL_CRASH) {
+                flushJob?.cancel()
+                flushJob = null
+                ArrayList(list)
+            } else {
+                scheduleDebouncedFlushLocked(appContext)
+                null
+            }
+        }
+
+        if (snapshotForImmediateWrite != null) {
+            writeSnapshotToDisk(appContext, snapshotForImmediateWrite)
         }
     }
 
     fun getEntries(context: Context): List<AdbLogEntry> {
         val appContext = context.applicationContext
-        return synchronized(fileLock) {
+        return synchronized(stateLock) {
             ArrayList(getOrLoadEntriesLocked(appContext))
         }
     }
 
     fun getStats(context: Context): AdbLogStats {
         val entries = getEntries(context)
-        val crashes = entries.count { it.level == LEVEL_CRASH }
-        val errors = entries.count { it.level == LEVEL_ERROR }
+        return computeStats(entries)
+    }
+
+    fun getCachedStatsOrNull(): AdbLogStats? {
+        return synchronized(stateLock) {
+            cachedEntries?.let { computeStats(it) }
+        }
+    }
+
+    private fun computeStats(entries: List<AdbLogEntry>): AdbLogStats {
+        var crashes = 0
+        var errors = 0
+        for (e in entries) {
+            if (e.level == LEVEL_CRASH) crashes++
+            else if (e.level == LEVEL_ERROR) errors++
+        }
         return AdbLogStats(total = entries.size, errors = errors, crashes = crashes)
     }
 
     fun clear(context: Context) {
         val appContext = context.applicationContext
-        synchronized(fileLock) {
+        synchronized(stateLock) {
+            flushJob?.cancel()
+            flushJob = null
             cachedEntries = ArrayList()
+        }
+        synchronized(diskLock) {
             runCatching {
                 File(appContext.filesDir, LOG_FILE_NAME).delete()
                 File(appContext.filesDir, "$LOG_FILE_NAME.tmp").delete()
@@ -239,13 +283,16 @@ object AdbLogStore {
     }
 
     fun formatTimestamp(tsMs: Long): String {
-        val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-        return sdf.format(Date(tsMs))
+        return Instant.ofEpochMilli(tsMs)
+            .atZone(ZoneId.systemDefault())
+            .format(DISPLAY_TS_FORMAT)
     }
 
     fun suggestExportFileName(): String {
-        val sdf = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
-        return "auto-tcpip-logs-${sdf.format(Date())}.txt"
+        val stamp = Instant.now()
+            .atZone(ZoneId.systemDefault())
+            .format(EXPORT_NAME_FORMAT)
+        return "auto-tcpip-logs-$stamp.txt"
     }
 
     fun formatEntryText(entry: AdbLogEntry): String {
@@ -298,61 +345,80 @@ object AdbLogStore {
         }
     }
 
+    private fun scheduleDebouncedFlushLocked(appContext: Context) {
+        flushJob?.cancel()
+        flushJob = ioScope.launch {
+            delay(FLUSH_DEBOUNCE_MS)
+            val snapshot = synchronized(stateLock) {
+                cachedEntries?.let { ArrayList(it) }
+            } ?: return@launch
+            writeSnapshotToDisk(appContext, snapshot)
+        }
+    }
+
     private fun getOrLoadEntriesLocked(context: Context): MutableList<AdbLogEntry> {
         cachedEntries?.let { return it }
-        val loaded = readEntriesFromDiskLocked(context).toMutableList()
+        val loaded = readEntriesFromDisk(context).toMutableList()
         cachedEntries = loaded
         return loaded
     }
 
-    private fun readEntriesFromDiskLocked(context: Context): List<AdbLogEntry> {
-        val file = File(context.filesDir, LOG_FILE_NAME)
-        if (!file.exists()) return emptyList()
-        return runCatching {
-            val text = file.readText(Charsets.UTF_8)
-            if (text.isBlank()) return@runCatching emptyList()
-            val arr = JSONArray(text)
-            val list = ArrayList<AdbLogEntry>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                list.add(
-                    AdbLogEntry(
-                        timestampMs = o.optLong("ts", 0L),
-                        level = o.optString("level", LEVEL_INFO),
-                        source = o.optString("source", "ADB"),
-                        command = if (o.isNull("cmd")) null else o.optString("cmd").takeIf { it.isNotBlank() },
-                        exitCode = if (o.isNull("exit")) null else o.optInt("exit"),
-                        endpoint = if (o.isNull("ep")) null else o.optString("ep").takeIf { it.isNotBlank() },
-                        output = o.optString("out", "")
+    private fun readEntriesFromDisk(context: Context): List<AdbLogEntry> {
+        return synchronized(diskLock) {
+            val file = File(context.filesDir, LOG_FILE_NAME)
+            if (!file.exists()) return@synchronized emptyList()
+            runCatching {
+                val text = file.readText(Charsets.UTF_8)
+                if (text.isBlank()) return@runCatching emptyList()
+                val arr = JSONArray(text)
+                val list = ArrayList<AdbLogEntry>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    list.add(
+                        AdbLogEntry(
+                            timestampMs = o.optLong("ts", 0L),
+                            level = o.optString("level", LEVEL_INFO),
+                            source = o.optString("source", "ADB"),
+                            command = if (o.isNull("cmd")) null else o.optString("cmd").takeIf { it.isNotBlank() },
+                            exitCode = if (o.isNull("exit")) null else o.optInt("exit"),
+                            endpoint = if (o.isNull("ep")) null else o.optString("ep").takeIf { it.isNotBlank() },
+                            output = o.optString("out", "")
+                        )
                     )
-                )
-            }
-            list
-        }.onFailure { err ->
-            Log.w(TAG, "Failed reading ADB logs: ${err.message}")
-        }.getOrDefault(emptyList())
+                }
+                list
+            }.onFailure { err ->
+                Log.w(TAG, "Failed reading ADB logs: ${err.message}")
+            }.getOrDefault(emptyList())
+        }
     }
 
-    private fun writeEntriesLocked(context: Context, entries: List<AdbLogEntry>) {
-        val arr = JSONArray()
-        for (e in entries) {
-            val o = JSONObject().apply {
-                put("ts", e.timestampMs)
-                put("level", e.level)
-                put("source", e.source)
-                if (e.command != null) put("cmd", e.command) else put("cmd", JSONObject.NULL)
-                if (e.exitCode != null) put("exit", e.exitCode) else put("exit", JSONObject.NULL)
-                if (e.endpoint != null) put("ep", e.endpoint) else put("ep", JSONObject.NULL)
-                put("out", e.output)
+    private fun writeSnapshotToDisk(context: Context, entries: List<AdbLogEntry>) {
+        synchronized(diskLock) {
+            runCatching {
+                val arr = JSONArray()
+                for (e in entries) {
+                    val o = JSONObject().apply {
+                        put("ts", e.timestampMs)
+                        put("level", e.level)
+                        put("source", e.source)
+                        if (e.command != null) put("cmd", e.command) else put("cmd", JSONObject.NULL)
+                        if (e.exitCode != null) put("exit", e.exitCode) else put("exit", JSONObject.NULL)
+                        if (e.endpoint != null) put("ep", e.endpoint) else put("ep", JSONObject.NULL)
+                        put("out", e.output)
+                    }
+                    arr.put(o)
+                }
+                val target = File(context.filesDir, LOG_FILE_NAME)
+                val tmp = File(context.filesDir, "$LOG_FILE_NAME.tmp")
+                tmp.writeText(arr.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(arr.toString(), Charsets.UTF_8)
+                    runCatching { tmp.delete() }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed writing ADB log file: ${err.message}")
             }
-            arr.put(o)
-        }
-        val target = File(context.filesDir, LOG_FILE_NAME)
-        val tmp = File(context.filesDir, "$LOG_FILE_NAME.tmp")
-        tmp.writeText(arr.toString(), Charsets.UTF_8)
-        if (!tmp.renameTo(target)) {
-            target.writeText(arr.toString(), Charsets.UTF_8)
-            runCatching { tmp.delete() }
         }
     }
 }

@@ -529,7 +529,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="3dp"
-                            android:text="Dev/USB/Wireless toggles, auth timeout, app guard &amp; A11y monitor"
+                            android:text="Developer, USB &amp; Wireless toggles, timeout, app guard &amp; Accessibility"
                             android:textAppearance="?attr/textAppearanceBodySmall"
                             android:textColor="?attr/colorOnSurfaceVariant" />
                     </LinearLayout>

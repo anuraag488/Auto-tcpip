@@ -56,6 +56,28 @@ class EnableTcpipWorker(
      */
 
     override suspend fun doWork(): Result {
+        val portAlreadyOpen = AdbConnectionManager.isTcpipPortOpen(
+            applicationContext,
+            AdbConnectionManager.DEFAULT_TCPIP_PORT
+        )
+        return LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
+            val needsPromptAssist = !portAlreadyOpen &&
+                (AdbConnectionManager.isAllowAnyWifi(applicationContext) ||
+                    AdbConnectionManager.getTrustedWifiEntries(applicationContext).isNotEmpty())
+            if (needsPromptAssist) {
+                DebuggingGuardManager.setTcpipPromptAssistActive(applicationContext, true)
+            }
+            try {
+                doWorkInternal()
+            } finally {
+                if (needsPromptAssist) {
+                    DebuggingGuardManager.setTcpipPromptAssistActive(applicationContext, false)
+                }
+            }
+        }
+    }
+
+    private suspend fun doWorkInternal(): Result {
         var hasPerm = AdbConnectionManager.hasWriteSecureSettings(applicationContext)
         var enabledAccessibilityInThisRun = false
         var disabledA11yAfterSuccess = false

@@ -1,5 +1,6 @@
 package anu.autotcpip
 
+import android.accessibilityservice.AccessibilityService
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -19,29 +20,36 @@ import android.view.accessibility.AccessibilityEvent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class ToggleActionResult(
     val success: Boolean,
-    val message: String,
-    val usedAdbFallback: Boolean = false
+    val message: String
 )
 
-enum class AccessibilityHealthStatus {
-    HEALTHY,
-    RESTORED,
-    DISABLED,
-    NOT_RUNNING
+enum class AccessibilitySyncStatus {
+    RUNNING,
+    ENABLED_AUTOMATICALLY,
+    DISABLED_NOT_NEEDED,
+    IDLE_OFF,
+    NEEDS_PERMISSION_OR_MANUAL,
+    NOT_BOUND
 }
 
 object DebuggingGuardManager {
@@ -53,23 +61,43 @@ object DebuggingGuardManager {
     private const val KEY_AUTO_DISABLE_AUTH_TIMEOUT = "auto_disable_adb_auth_timeout"
     private const val KEY_DISABLE_USB_DEBUG_SELECTED_APPS = "disable_usb_debug_selected_apps"
     private const val KEY_USB_DEBUG_GUARD_PACKAGES = "usb_debug_guard_packages"
+    private const val KEY_REENABLE_USB_DEBUG_ON_BACKGROUND = "reenable_usb_debug_on_app_background"
     private const val KEY_REENABLE_USB_DEBUG_SCREEN_OFF = "reenable_usb_debug_screen_off"
     private const val KEY_USB_DEBUG_DISABLED_BY_GUARD = "usb_debug_disabled_by_guard"
-    private const val KEY_MONITOR_ACCESSIBILITY = "monitor_accessibility_service"
-    private const val KEY_AUTO_RESTORE_ACCESSIBILITY = "auto_restore_accessibility_service"
+    private const val KEY_AUTO_MANAGE_ACCESSIBILITY = "auto_manage_accessibility_service"
 
     private const val SETTING_ADB_WIFI_ENABLED = "adb_wifi_enabled"
     private const val SETTING_ADB_AUTH_TIMEOUT = "adb_allowed_connection_time"
 
-    private const val A11Y_MONITOR_CHANNEL_ID = "adb_a11y_monitor_channel"
-    private const val A11Y_MONITOR_NOTIFICATION_ID = 3901
-    private const val REQ_OPEN_A11Y_SETTINGS = 3902
-    private const val REQ_RESTORE_A11Y_NOW = 3903
-    private const val A11Y_MONITOR_WORK_NAME = "accessibility_service_monitor_periodic"
-    private const val AUTO_RESTORE_COOLDOWN_MS = 60_000L
+    private const val ACCESSIBILITY_CHANNEL_ID = "adb_a11y_monitor_channel"
+    private const val ACCESSIBILITY_NOTIFICATION_ID = 3901
+    private const val REQ_OPEN_ACCESSIBILITY_SETTINGS = 3902
+    private const val REQ_ENABLE_ACCESSIBILITY_NOW = 3903
+    private const val ACCESSIBILITY_WATCHDOG_WORK_NAME = "accessibility_service_monitor_periodic"
+
+    private const val AUTO_RESTORE_COOLDOWN_MS = 45_000L
+    private const val AUTH_TIMEOUT_DEBOUNCE_MS = 500L
+    private const val BACKGROUND_REENABLE_DEBOUNCE_MS = 700L
+
+    private val TRANSIENT_OVERLAY_PACKAGES = setOf(
+        "android",
+        "com.android.systemui",
+        "com.android.permissioncontroller",
+        "com.google.android.permissioncontroller",
+        "com.google.android.gms",
+        "com.google.android.ext.services",
+        "com.android.intentresolver",
+        "com.samsung.android.biometrics.app.setting",
+        "com.miui.securitycenter"
+    )
 
     private val guardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
+    private val tcpipPromptAssistActive = AtomicBoolean(false)
+    private val authTimeoutMutex = Mutex()
+
+    @Volatile
+    private var accessibilityServiceRef: WeakReference<AccessibilityService>? = null
 
     @Volatile
     private var lastAutoRestoreAttemptMs: Long = 0L
@@ -81,7 +109,19 @@ object DebuggingGuardManager {
     private var lastGuardedTriggerMs: Long = 0L
 
     @Volatile
-    private var pendingA11yCheckJob: Job? = null
+    private var activeGuardedPackage: String? = null
+
+    @Volatile
+    private var lastGuardedBeforeScreenOff: String? = null
+
+    @Volatile
+    private var pendingAccessibilitySyncJob: Job? = null
+
+    @Volatile
+    private var pendingAuthTimeoutJob: Job? = null
+
+    @Volatile
+    private var pendingBackgroundReenableJob: Job? = null
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -92,12 +132,12 @@ object DebuggingGuardManager {
         prefs(context).getBoolean(KEY_AUTO_DISABLE_AUTH_TIMEOUT, false)
 
     fun setAutoDisableAuthTimeoutEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_AUTO_DISABLE_AUTH_TIMEOUT, enabled).apply()
+        val appContext = context.applicationContext
+        prefs(appContext).edit().putBoolean(KEY_AUTO_DISABLE_AUTH_TIMEOUT, enabled).apply()
+        ensureStarted(appContext)
+        syncBackgroundWatchdogWorker(appContext)
         if (enabled) {
-            ensureStarted(context)
-            guardScope.launch {
-                enforceDisableAuthTimeoutIfNeeded(context.applicationContext, "option-enabled")
-            }
+            scheduleDebouncedAuthTimeoutCheck(appContext, "option-enabled", delayMs = 0L)
         }
     }
 
@@ -105,8 +145,28 @@ object DebuggingGuardManager {
         prefs(context).getBoolean(KEY_DISABLE_USB_DEBUG_SELECTED_APPS, false)
 
     fun setDisableUsbDebugForSelectedAppsEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_DISABLE_USB_DEBUG_SELECTED_APPS, enabled).apply()
-        if (enabled) ensureStarted(context)
+        val appContext = context.applicationContext
+        val editor = prefs(appContext).edit()
+            .putBoolean(KEY_DISABLE_USB_DEBUG_SELECTED_APPS, enabled)
+
+        if (enabled) {
+            editor.putBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, true)
+            editor.apply()
+            ensureStarted(appContext)
+            guardScope.launch {
+                syncAccessibilityServiceState(appContext, "usb-guard-enabled", bypassCooldown = true)
+            }
+        } else {
+            activeGuardedPackage = null
+            lastGuardedBeforeScreenOff = null
+            pendingBackgroundReenableJob?.cancel()
+            editor.putBoolean(KEY_USB_DEBUG_DISABLED_BY_GUARD, false)
+            editor.apply()
+            syncBackgroundWatchdogWorker(appContext)
+            guardScope.launch {
+                syncAccessibilityServiceState(appContext, "usb-guard-disabled", bypassCooldown = true)
+            }
+        }
     }
 
     fun getUsbDebugGuardPackages(context: Context): Set<String> {
@@ -115,8 +175,22 @@ object DebuggingGuardManager {
     }
 
     fun setUsbDebugGuardPackages(context: Context, packages: Set<String>) {
+        val appContext = context.applicationContext
         val cleaned = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        prefs(context).edit().putStringSet(KEY_USB_DEBUG_GUARD_PACKAGES, cleaned).apply()
+        prefs(appContext).edit().putStringSet(KEY_USB_DEBUG_GUARD_PACKAGES, cleaned).apply()
+        if (isAutoManageAccessibilityEnabled(appContext)) {
+            guardScope.launch {
+                syncAccessibilityServiceState(appContext, "guard-packages-updated", bypassCooldown = true)
+            }
+        }
+    }
+
+    fun isReenableUsbDebugOnAppBackgroundEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_REENABLE_USB_DEBUG_ON_BACKGROUND, false)
+
+    fun setReenableUsbDebugOnAppBackgroundEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_REENABLE_USB_DEBUG_ON_BACKGROUND, enabled).apply()
+        if (enabled) ensureStarted(context)
     }
 
     fun isReenableUsbDebugOnScreenOffEnabled(context: Context): Boolean =
@@ -134,27 +208,63 @@ object DebuggingGuardManager {
         prefs(context).edit().putBoolean(KEY_USB_DEBUG_DISABLED_BY_GUARD, value).apply()
     }
 
-    fun isMonitorAccessibilityEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_MONITOR_ACCESSIBILITY, false)
+    fun isAutoManageAccessibilityEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, false)
 
-    fun setMonitorAccessibilityEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_MONITOR_ACCESSIBILITY, enabled).apply()
-        ensureStarted(context)
-        syncAccessibilityMonitorWorker(context.applicationContext)
+    fun setAutoManageAccessibilityEnabled(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        prefs(appContext).edit()
+            .putBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, enabled)
+            .apply()
+        ensureStarted(appContext)
+        syncBackgroundWatchdogWorker(appContext)
         if (!enabled) {
-            cancelAccessibilityAlertNotification(context.applicationContext)
+            cancelAccessibilityAlertNotification(appContext)
         } else {
             guardScope.launch {
-                checkAccessibilityHealth(context.applicationContext, "monitor-enabled")
+                syncAccessibilityServiceState(appContext, "auto-manage-enabled", bypassCooldown = true)
             }
         }
     }
 
-    fun isAutoRestoreAccessibilityEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_RESTORE_ACCESSIBILITY, true)
+    /**
+     * Temporarily marks Accessibility Service as needed while EnableTcpipWorker is connecting
+     * to Wireless Debugging on a Trusted Wi-Fi network so the system prompt can be auto-approved.
+     */
+    suspend fun setTcpipPromptAssistActive(context: Context, active: Boolean) {
+        val appContext = context.applicationContext
+        val changed = tcpipPromptAssistActive.compareAndSet(!active, active)
+        if (!changed) return
+        if (isAutoManageAccessibilityEnabled(appContext)) {
+            syncAccessibilityServiceState(
+                context = appContext,
+                reason = if (active) "tcpip-prompt-assist-start" else "tcpip-prompt-assist-end",
+                bypassCooldown = true
+            )
+        }
+    }
 
-    fun setAutoRestoreAccessibilityEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_AUTO_RESTORE_ACCESSIBILITY, enabled).apply()
+    fun syncAccessibilityServiceStateAsync(context: Context, reason: String) {
+        val appContext = context.applicationContext
+        if (!isAutoManageAccessibilityEnabled(appContext)) return
+        guardScope.launch {
+            syncAccessibilityServiceState(appContext, reason, bypassCooldown = true)
+        }
+    }
+
+    /**
+     * Returns true when an active feature currently requires WirelessAdbAccessibilityService:
+     *  - USB Debugging App Guard is enabled with at least one selected app, OR
+     *  - Auto-Pair via Accessibility is active, OR
+     *  - EnableTcpipWorker is currently waiting for a Trusted Wi-Fi Wireless Debugging prompt.
+     */
+    fun isAccessibilityServiceNeeded(context: Context): Boolean {
+        val appContext = context.applicationContext
+        val guardActive = isDisableUsbDebugForSelectedAppsEnabled(appContext) &&
+            getUsbDebugGuardPackages(appContext).isNotEmpty()
+        return guardActive ||
+            AdbConnectionManager.isAutoPairingActive(appContext) ||
+            tcpipPromptAssistActive.get()
     }
 
     // --- Live System Settings State ---
@@ -193,9 +303,9 @@ object DebuggingGuardManager {
         val ms = getAdbAuthTimeoutMs(context)
         return when {
             ms == 0L -> "Disabled (0)"
-            ms < 0L -> "Enabled (default 7d)"
-            ms % 86_400_000L == 0L -> "Enabled (${ms / 86_400_000L}d)"
-            else -> "Enabled (${ms}ms)"
+            ms < 0L -> "Enabled (7 days)"
+            ms % 86_400_000L == 0L -> "Enabled (${ms / 86_400_000L} days)"
+            else -> "Enabled (${ms} ms)"
         }
     }
 
@@ -207,7 +317,7 @@ object DebuggingGuardManager {
             registerSettingsObservers(appContext)
             registerScreenStateReceiver(appContext)
         }
-        syncAccessibilityMonitorWorker(appContext)
+        syncBackgroundWatchdogWorker(appContext)
     }
 
     fun onBootCompleted(context: Context) {
@@ -217,42 +327,55 @@ object DebuggingGuardManager {
             if (isAutoDisableAuthTimeoutEnabled(appContext)) {
                 enforceDisableAuthTimeoutIfNeeded(appContext, "boot")
             }
-            if (isMonitorAccessibilityEnabled(appContext)) {
-                delay(10_000L)
-                checkAccessibilityHealth(appContext, "boot")
+            if (isAutoManageAccessibilityEnabled(appContext)) {
+                delay(8_000L)
+                syncAccessibilityServiceState(appContext, "boot", bypassCooldown = true)
             }
         }
     }
 
     fun onAccessibilityServiceConnected(context: Context) {
+        (context as? AccessibilityService)?.let {
+            accessibilityServiceRef = WeakReference(it)
+        }
         val appContext = context.applicationContext
         ensureStarted(appContext)
-        pendingA11yCheckJob?.cancel()
+        pendingAccessibilitySyncJob?.cancel()
         cancelAccessibilityAlertNotification(appContext)
         AdbLogStore.logDebug(
             appContext,
             "Accessibility",
             "onServiceConnected",
-            "WirelessAdbAccessibilityService connected."
+            "Accessibility Service connected."
         )
         if (isAutoDisableAuthTimeoutEnabled(appContext)) {
-            guardScope.launch {
-                enforceDisableAuthTimeoutIfNeeded(appContext, "a11y-connected")
-            }
+            scheduleDebouncedAuthTimeoutCheck(appContext, "accessibility-connected", delayMs = 200L)
+        }
+        if (isAutoManageAccessibilityEnabled(appContext) && !isAccessibilityServiceNeeded(appContext)) {
+            scheduleDebouncedAccessibilitySync(appContext, "connected-while-unneeded", delayMs = 2_000L)
         }
     }
 
     fun onAccessibilityServiceDisconnected(context: Context) {
+        accessibilityServiceRef = null
         val appContext = context.applicationContext
+        activeGuardedPackage = null
         AdbLogStore.logWarn(
             appContext,
             "Accessibility",
             "onServiceDisconnected",
-            "WirelessAdbAccessibilityService disconnected."
+            "Accessibility Service disconnected."
         )
-        if (isMonitorAccessibilityEnabled(appContext)) {
-            scheduleDebouncedAccessibilityCheck(appContext, "service-disconnected", delayMs = 3_000L)
+        if (isAutoManageAccessibilityEnabled(appContext) && isAccessibilityServiceNeeded(appContext)) {
+            scheduleDebouncedAccessibilitySync(appContext, "service-disconnected", delayMs = 2_500L)
         }
+    }
+
+    private fun currentForegroundPackageFromService(): String? {
+        val svc = accessibilityServiceRef?.get() ?: return null
+        return runCatching {
+            svc.rootInActiveWindow?.packageName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
     }
 
     fun onAccessibilityEvent(context: Context, event: AccessibilityEvent) {
@@ -261,16 +384,71 @@ object DebuggingGuardManager {
         if (!isDisableUsbDebugForSelectedAppsEnabled(appContext)) return
 
         val pkg = event.packageName?.toString()?.trim().orEmpty()
-        if (pkg.isEmpty() || pkg == appContext.packageName) return
+        if (pkg.isEmpty()) return
 
         val guarded = getUsbDebugGuardPackages(appContext)
-        if (pkg !in guarded) return
+        if (pkg in guarded && pkg != appContext.packageName) {
+            triggerGuardDisableForPackage(appContext, pkg, reason = "app-opened:$pkg")
+            return
+        }
+
+        // Another window became active: check if we should re-enable USB debugging
+        if (!isTransientOverlayPackage(appContext, pkg)) {
+            activeGuardedPackage = null
+            lastGuardedBeforeScreenOff = null
+        }
+
+        if (!isReenableUsbDebugOnAppBackgroundEnabled(appContext)) return
+        if (!isUsbDebugDisabledByGuard(appContext)) return
+        if (isTransientOverlayPackage(appContext, pkg)) return
+
+        pendingBackgroundReenableJob?.cancel()
+        pendingBackgroundReenableJob = guardScope.launch {
+            delay(BACKGROUND_REENABLE_DEBOUNCE_MS)
+            if (activeGuardedPackage != null) return@launch
+            if (!isReenableUsbDebugOnAppBackgroundEnabled(appContext)) return@launch
+            if (!isUsbDebugDisabledByGuard(appContext)) return@launch
+            if (isUsbDebuggingEnabled(appContext)) {
+                setUsbDebugDisabledByGuard(appContext, false)
+                return@launch
+            }
+            val res = setUsbDebuggingEnabled(
+                context = appContext,
+                enable = true,
+                triggeredByGuard = false,
+                reason = "app-background:$pkg"
+            )
+            if (res.success) {
+                AdbLogStore.logInfo(
+                    appContext,
+                    LOG_SOURCE,
+                    "USB debugging on (left guarded app)",
+                    "Re-enabled USB debugging after guarded app moved to the background (active: $pkg).",
+                    exitCode = 0
+                )
+                restoreTcpipIfConfigured(appContext)
+            } else {
+                AdbLogStore.logError(
+                    appContext,
+                    LOG_SOURCE,
+                    "USB debugging on (left guarded app)",
+                    res.message,
+                    exitCode = 1
+                )
+            }
+        }
+    }
+
+    private fun triggerGuardDisableForPackage(appContext: Context, pkg: String, reason: String) {
+        pendingBackgroundReenableJob?.cancel()
+        activeGuardedPackage = pkg
 
         val now = SystemClock.elapsedRealtime()
         if (pkg == lastGuardedTriggerPkg && now - lastGuardedTriggerMs < 1_500L) {
             return
         }
         if (!isUsbDebuggingEnabled(appContext)) {
+            setUsbDebugDisabledByGuard(appContext, true)
             return
         }
         lastGuardedTriggerPkg = pkg
@@ -281,26 +459,60 @@ object DebuggingGuardManager {
                 context = appContext,
                 enable = false,
                 triggeredByGuard = true,
-                reason = "app-opened:$pkg"
+                reason = reason
             )
             if (res.success) {
                 AdbLogStore.logInfo(
                     appContext,
                     LOG_SOURCE,
-                    "usb_debug=0 ($pkg)",
-                    "Disabled USB debugging because guarded app '$pkg' entered foreground.",
+                    "USB debugging off ($pkg)",
+                    "Disabled USB debugging because '$pkg' is in the foreground.",
                     exitCode = 0
                 )
             } else {
                 AdbLogStore.logError(
                     appContext,
                     LOG_SOURCE,
-                    "usb_debug=0 ($pkg)",
+                    "USB debugging off ($pkg)",
                     res.message,
                     exitCode = 1
                 )
             }
         }
+    }
+
+    private suspend fun restoreTcpipIfConfigured(appContext: Context) {
+        if (!AdbConnectionManager.isPaired(appContext)) return
+        if (!AdbConnectionManager.isWifiConnected(appContext)) return
+        if (!AdbConnectionManager.hasLocalNetworkPermission(appContext)) return
+        delay(800L)
+        if (AdbConnectionManager.isTcpipPortOpen(appContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
+            return
+        }
+        val req = OneTimeWorkRequestBuilder<EnableTcpipWorker>()
+            .addTag(EnableTcpipWorker.WORK_TAG)
+            .setInputData(workDataOf(EnableTcpipWorker.KEY_IS_BACKGROUND_AUTO to true))
+            .build()
+        WorkManager.getInstance(appContext).enqueueUniqueWork(
+            "usb_guard_restore_tcpip",
+            ExistingWorkPolicy.KEEP,
+            req
+        )
+    }
+
+    private fun isTransientOverlayPackage(appContext: Context, pkg: String): Boolean {
+        if (pkg in TRANSIENT_OVERLAY_PACKAGES) return true
+        val lower = pkg.lowercase()
+        if (lower.contains("inputmethod") || lower.contains("keyboard") || lower.contains("gboard")) {
+            return true
+        }
+        val currentImePkg = runCatching {
+            Settings.Secure.getString(
+                appContext.contentResolver,
+                Settings.Secure.DEFAULT_INPUT_METHOD
+            )?.substringBefore('/')
+        }.getOrNull()
+        return !currentImePkg.isNullOrBlank() && pkg.equals(currentImePkg, ignoreCase = true)
     }
 
     private fun registerSettingsObservers(appContext: Context) {
@@ -317,17 +529,15 @@ object DebuggingGuardManager {
                         Settings.Global.DEVELOPMENT_SETTINGS_ENABLED
                     )
                 ) {
-                    guardScope.launch {
-                        enforceDisableAuthTimeoutIfNeeded(appContext, "observer:$key")
-                    }
+                    scheduleDebouncedAuthTimeoutCheck(appContext, "observer:$key")
                 }
-                if (isMonitorAccessibilityEnabled(appContext) &&
+                if (isAutoManageAccessibilityEnabled(appContext) &&
                     key in setOf(
                         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                         Settings.Secure.ACCESSIBILITY_ENABLED
                     )
                 ) {
-                    scheduleDebouncedAccessibilityCheck(appContext, "observer:$key", delayMs = 2_000L)
+                    scheduleDebouncedAccessibilitySync(appContext, "observer:$key", delayMs = 2_000L)
                 }
             }
         }
@@ -351,7 +561,11 @@ object DebuggingGuardManager {
             override fun onReceive(context: Context, intent: Intent?) {
                 when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> {
+                        lastGuardedBeforeScreenOff = activeGuardedPackage
+                        activeGuardedPackage = null
+                        pendingBackgroundReenableJob?.cancel()
                         if (isReenableUsbDebugOnScreenOffEnabled(appContext) &&
+                            isUsbDebugDisabledByGuard(appContext) &&
                             !isUsbDebuggingEnabled(appContext)
                         ) {
                             guardScope.launch {
@@ -365,15 +579,16 @@ object DebuggingGuardManager {
                                     AdbLogStore.logInfo(
                                         appContext,
                                         LOG_SOURCE,
-                                        "usb_debug=1 (screen-off)",
-                                        "Re-enabled USB debugging on screen off.",
+                                        "USB debugging on (screen off)",
+                                        "Re-enabled USB debugging when the screen turned off.",
                                         exitCode = 0
                                     )
+                                    restoreTcpipIfConfigured(appContext)
                                 } else {
                                     AdbLogStore.logError(
                                         appContext,
                                         LOG_SOURCE,
-                                        "usb_debug=1 (screen-off)",
+                                        "USB debugging on (screen off)",
                                         res.message,
                                         exitCode = 1
                                     )
@@ -384,10 +599,24 @@ object DebuggingGuardManager {
                     Intent.ACTION_USER_PRESENT -> {
                         guardScope.launch {
                             if (isAutoDisableAuthTimeoutEnabled(appContext)) {
-                                enforceDisableAuthTimeoutIfNeeded(appContext, "user-present")
+                                enforceDisableAuthTimeoutIfNeeded(appContext, "screen-unlocked")
                             }
-                            if (isMonitorAccessibilityEnabled(appContext)) {
-                                checkAccessibilityHealth(appContext, "user-present")
+                            if (isAutoManageAccessibilityEnabled(appContext)) {
+                                syncAccessibilityServiceState(appContext, "screen-unlocked")
+                            }
+                            if (isDisableUsbDebugForSelectedAppsEnabled(appContext)) {
+                                delay(350L)
+                                val guarded = getUsbDebugGuardPackages(appContext)
+                                val activePkg = currentForegroundPackageFromService()
+                                    ?: lastGuardedBeforeScreenOff
+                                lastGuardedBeforeScreenOff = null
+                                if (!activePkg.isNullOrEmpty() && activePkg in guarded) {
+                                    triggerGuardDisableForPackage(
+                                        appContext,
+                                        activePkg,
+                                        reason = "screen-unlocked:$activePkg"
+                                    )
+                                }
                             }
                         }
                     }
@@ -411,31 +640,45 @@ object DebuggingGuardManager {
         }
     }
 
-    private fun scheduleDebouncedAccessibilityCheck(
+    private fun scheduleDebouncedAuthTimeoutCheck(
+        appContext: Context,
+        reason: String,
+        delayMs: Long = AUTH_TIMEOUT_DEBOUNCE_MS
+    ) {
+        pendingAuthTimeoutJob?.cancel()
+        pendingAuthTimeoutJob = guardScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            enforceDisableAuthTimeoutIfNeeded(appContext, reason)
+        }
+    }
+
+    private fun scheduleDebouncedAccessibilitySync(
         appContext: Context,
         reason: String,
         delayMs: Long
     ) {
-        pendingA11yCheckJob?.cancel()
-        pendingA11yCheckJob = guardScope.launch {
+        pendingAccessibilitySyncJob?.cancel()
+        pendingAccessibilitySyncJob = guardScope.launch {
             delay(delayMs)
-            checkAccessibilityHealth(appContext, reason)
+            syncAccessibilityServiceState(appContext, reason)
         }
     }
 
-    fun syncAccessibilityMonitorWorker(context: Context) {
+    fun syncBackgroundWatchdogWorker(context: Context) {
         val appContext = context.applicationContext
         val wm = WorkManager.getInstance(appContext)
-        if (isMonitorAccessibilityEnabled(appContext)) {
+        val needWatchdog = isAutoDisableAuthTimeoutEnabled(appContext) ||
+            (isAutoManageAccessibilityEnabled(appContext) && isAccessibilityServiceNeeded(appContext))
+        if (needWatchdog) {
             val req = PeriodicWorkRequestBuilder<AccessibilityMonitorWorker>(15, TimeUnit.MINUTES)
                 .build()
             wm.enqueueUniquePeriodicWork(
-                A11Y_MONITOR_WORK_NAME,
+                ACCESSIBILITY_WATCHDOG_WORK_NAME,
                 ExistingPeriodicWorkPolicy.KEEP,
                 req
             )
         } else {
-            wm.cancelUniqueWork(A11Y_MONITOR_WORK_NAME)
+            wm.cancelUniqueWork(ACCESSIBILITY_WATCHDOG_WORK_NAME)
         }
     }
 
@@ -446,6 +689,15 @@ object DebuggingGuardManager {
         enable: Boolean
     ): ToggleActionResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        if (!enable) {
+            if (isUsbDebuggingEnabled(appContext)) {
+                writeGlobalIntSetting(appContext, Settings.Global.ADB_ENABLED, 0, "USB debugging")
+            }
+            if (isWirelessDebuggingEnabled(appContext)) {
+                writeGlobalIntSetting(appContext, SETTING_ADB_WIFI_ENABLED, 0, "Wireless debugging")
+            }
+            setUsbDebugDisabledByGuard(appContext, false)
+        }
         val res = writeGlobalIntSetting(
             appContext,
             Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
@@ -453,7 +705,7 @@ object DebuggingGuardManager {
             "Developer options"
         )
         if (res.success && enable && isAutoDisableAuthTimeoutEnabled(appContext)) {
-            enforceDisableAuthTimeoutIfNeeded(appContext, "dev-options-enabled")
+            enforceDisableAuthTimeoutIfNeeded(appContext, "developer-options-enabled")
         }
         res
     }
@@ -483,10 +735,10 @@ object DebuggingGuardManager {
             if (enable) {
                 setUsbDebugDisabledByGuard(appContext, false)
                 if (isAutoDisableAuthTimeoutEnabled(appContext)) {
-                    enforceDisableAuthTimeoutIfNeeded(appContext, "usb-debug-enabled:$reason")
+                    enforceDisableAuthTimeoutIfNeeded(appContext, "usb-debugging-enabled:$reason")
                 }
-            } else if (triggeredByGuard) {
-                setUsbDebugDisabledByGuard(appContext, true)
+            } else {
+                setUsbDebugDisabledByGuard(appContext, triggeredByGuard)
             }
         }
         res
@@ -512,7 +764,7 @@ object DebuggingGuardManager {
             "Wireless debugging"
         )
         if (res.success && enable && isAutoDisableAuthTimeoutEnabled(appContext)) {
-            enforceDisableAuthTimeoutIfNeeded(appContext, "wireless-debug-enabled")
+            enforceDisableAuthTimeoutIfNeeded(appContext, "wireless-debugging-enabled")
         }
         res
     }
@@ -522,45 +774,46 @@ object DebuggingGuardManager {
         reason: String = "manual"
     ): ToggleActionResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        if (AdbConnectionManager.hasWriteSecureSettings(appContext)) {
-            val ok = runCatching {
-                Settings.Global.putLong(appContext.contentResolver, SETTING_ADB_AUTH_TIMEOUT, 0L)
-            }.getOrDefault(false)
-            if (ok && isAdbAuthTimeoutDisabled(appContext)) {
-                AdbLogStore.logInfo(
-                    appContext,
-                    LOG_SOURCE,
-                    "$SETTING_ADB_AUTH_TIMEOUT=0 ($reason)",
-                    "Disabled ADB authorization timeout (0).",
-                    exitCode = 0
-                )
-                return@withContext ToggleActionResult(
-                    success = true,
-                    message = "ADB authorization timeout disabled (0)."
-                )
+        authTimeoutMutex.withLock {
+            if (AdbConnectionManager.hasWriteSecureSettings(appContext)) {
+                val ok = runCatching {
+                    Settings.Global.putLong(appContext.contentResolver, SETTING_ADB_AUTH_TIMEOUT, 0L)
+                }.getOrDefault(false)
+                if (ok && isAdbAuthTimeoutDisabled(appContext)) {
+                    AdbLogStore.logInfo(
+                        appContext,
+                        LOG_SOURCE,
+                        "ADB auth timeout = 0 ($reason)",
+                        "Disabled ADB authorization timeout (0).",
+                        exitCode = 0
+                    )
+                    return@withLock ToggleActionResult(
+                        success = true,
+                        message = "ADB authorization timeout disabled (0)."
+                    )
+                }
             }
-        }
 
-        val adbRes = LocalAdbCommandRunner.runShellCommand(
-            appContext,
-            "settings put global $SETTING_ADB_AUTH_TIMEOUT 0",
-            timeoutMs = 10_000L,
-            source = LOG_SOURCE
-        )
-        if (adbRes.success && isAdbAuthTimeoutDisabled(appContext)) {
-            ToggleActionResult(
-                success = true,
-                message = "ADB authorization timeout disabled (0) via local ADB.",
-                usedAdbFallback = true
+            val adbRes = LocalAdbCommandRunner.runShellCommand(
+                appContext,
+                "settings put global $SETTING_ADB_AUTH_TIMEOUT 0",
+                timeoutMs = 10_000L,
+                source = LOG_SOURCE
             )
-        } else {
-            val msg = if (!AdbConnectionManager.hasWriteSecureSettings(appContext)) {
-                "Failed: WRITE_SECURE_SETTINGS not granted and local ADB unavailable."
+            if (adbRes.success && isAdbAuthTimeoutDisabled(appContext)) {
+                ToggleActionResult(
+                    success = true,
+                    message = "ADB authorization timeout disabled (0) via local ADB."
+                )
             } else {
-                "Failed to disable ADB authorization timeout: ${adbRes.output}"
+                val msg = if (!AdbConnectionManager.hasWriteSecureSettings(appContext)) {
+                    "WRITE_SECURE_SETTINGS is not granted and local ADB is unavailable."
+                } else {
+                    "Failed to disable ADB authorization timeout: ${adbRes.output}"
+                }
+                AdbLogStore.logError(appContext, LOG_SOURCE, "ADB auth timeout = 0 ($reason)", msg)
+                ToggleActionResult(success = false, message = msg)
             }
-            AdbLogStore.logError(appContext, LOG_SOURCE, "$SETTING_ADB_AUTH_TIMEOUT=0 ($reason)", msg)
-            ToggleActionResult(success = false, message = msg)
         }
     }
 
@@ -612,95 +865,123 @@ object DebuggingGuardManager {
         return if (adbRes.success && actualAfterAdb == value) {
             ToggleActionResult(
                 success = true,
-                message = "$verb $label via local ADB.",
-                usedAdbFallback = true
+                message = "$verb $label via local ADB."
             )
         } else {
             val detail = if (!AdbConnectionManager.hasWriteSecureSettings(appContext)) {
-                "WRITE_SECURE_SETTINGS not granted and local ADB failed (${adbRes.output})."
+                "WRITE_SECURE_SETTINGS is not granted and local ADB failed (${adbRes.output})."
             } else {
-                "Unable to change $label (current=$actualAfterAdb)."
+                "Unable to update $label (current value: $actualAfterAdb)."
             }
             AdbLogStore.logError(appContext, LOG_SOURCE, "settings put global $key $value", detail)
             ToggleActionResult(success = false, message = detail)
         }
     }
 
-    // --- Accessibility Service Monitor & Auto-Restore ---
+    // --- On-Demand Accessibility Service Management ---
 
-    suspend fun checkAccessibilityHealth(
+    suspend fun syncAccessibilityServiceState(
         context: Context,
-        reason: String
-    ): AccessibilityHealthStatus = withContext(Dispatchers.IO) {
+        reason: String,
+        bypassCooldown: Boolean = false
+    ): AccessibilitySyncStatus = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
+        val needed = isAccessibilityServiceNeeded(appContext)
         val enabledInSettings = AdbConnectionManager.isAccessibilityServiceEnabled(appContext)
         val isBound = WirelessAdbAccessibilityService.isConnected
 
-        if (enabledInSettings && isBound) {
+        syncBackgroundWatchdogWorker(appContext)
+
+        if (!needed) {
             cancelAccessibilityAlertNotification(appContext)
-            return@withContext AccessibilityHealthStatus.HEALTHY
+            if (isAutoManageAccessibilityEnabled(appContext) && enabledInSettings) {
+                val turnedOff = setAccessibilityServiceEnabled(
+                    context = appContext,
+                    enable = false,
+                    bounceIfAlreadyListed = false,
+                    reason = reason
+                )
+                if (turnedOff) {
+                    return@withContext AccessibilitySyncStatus.DISABLED_NOT_NEEDED
+                }
+            }
+            return@withContext if (enabledInSettings && isBound) {
+                AccessibilitySyncStatus.RUNNING
+            } else {
+                AccessibilitySyncStatus.IDLE_OFF
+            }
         }
 
-        val canAttemptAutoRestore = isAutoRestoreAccessibilityEnabled(appContext) &&
-            AdbConnectionManager.hasWriteSecureSettings(appContext) &&
-            (SystemClock.elapsedRealtime() - lastAutoRestoreAttemptMs >= AUTO_RESTORE_COOLDOWN_MS)
+        if (enabledInSettings && isBound) {
+            cancelAccessibilityAlertNotification(appContext)
+            return@withContext AccessibilitySyncStatus.RUNNING
+        }
 
-        if (canAttemptAutoRestore) {
-            lastAutoRestoreAttemptMs = SystemClock.elapsedRealtime()
-            val restored = restoreAccessibilityService(
+        val now = SystemClock.elapsedRealtime()
+        val canAttemptAutoEnable = isAutoManageAccessibilityEnabled(appContext) &&
+            AdbConnectionManager.hasWriteSecureSettings(appContext) &&
+            (bypassCooldown || now - lastAutoRestoreAttemptMs >= AUTO_RESTORE_COOLDOWN_MS)
+
+        if (canAttemptAutoEnable) {
+            lastAutoRestoreAttemptMs = now
+            val enabledOk = setAccessibilityServiceEnabled(
                 context = appContext,
+                enable = true,
                 bounceIfAlreadyListed = enabledInSettings && !isBound,
                 reason = reason
             )
-            if (restored) {
+            if (enabledOk) {
                 delay(1_500L)
                 if (AdbConnectionManager.isAccessibilityServiceEnabled(appContext) &&
                     WirelessAdbAccessibilityService.isConnected
                 ) {
                     cancelAccessibilityAlertNotification(appContext)
-                    return@withContext AccessibilityHealthStatus.RESTORED
+                    return@withContext AccessibilitySyncStatus.ENABLED_AUTOMATICALLY
                 }
             }
         }
 
         val status = if (!enabledInSettings) {
-            AccessibilityHealthStatus.DISABLED
+            AccessibilitySyncStatus.NEEDS_PERMISSION_OR_MANUAL
         } else {
-            AccessibilityHealthStatus.NOT_RUNNING
+            AccessibilitySyncStatus.NOT_BOUND
         }
 
         AdbLogStore.logError(
             appContext,
             "Accessibility",
-            "monitor ($reason)",
+            "sync ($reason)",
             when (status) {
-                AccessibilityHealthStatus.DISABLED ->
-                    "Accessibility service is disabled in Android settings."
+                AccessibilitySyncStatus.NEEDS_PERMISSION_OR_MANUAL ->
+                    "Accessibility Service is required but currently disabled."
                 else ->
-                    "Accessibility service is enabled in settings, but not currently bound/running."
+                    "Accessibility Service is enabled in Android settings but not currently running."
             },
             exitCode = 1
         )
 
-        if (isMonitorAccessibilityEnabled(appContext)) {
+        if (isAutoManageAccessibilityEnabled(appContext)) {
             postAccessibilityAlertNotification(appContext, status)
         }
         status
     }
 
-    suspend fun restoreAccessibilityService(
+    suspend fun setAccessibilityServiceEnabled(
         context: Context,
+        enable: Boolean,
         bounceIfAlreadyListed: Boolean = false,
         reason: String = "manual"
     ): Boolean = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         if (!AdbConnectionManager.hasWriteSecureSettings(appContext)) {
-            AdbLogStore.logError(
-                appContext,
-                "Accessibility",
-                "restore ($reason)",
-                "Cannot auto-restore Accessibility Service: WRITE_SECURE_SETTINGS not granted."
-            )
+            if (enable) {
+                AdbLogStore.logError(
+                    appContext,
+                    "Accessibility",
+                    "enable ($reason)",
+                    "Cannot auto-enable Accessibility Service: WRITE_SECURE_SETTINGS is not granted."
+                )
+            }
             return@withContext false
         }
 
@@ -717,7 +998,30 @@ object DebuggingGuardManager {
             val others = existingRaw
                 .split(':')
                 .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.equals(fullFlat, ignoreCase = true) && !it.equals(shortFlat, ignoreCase = true) }
+                .filter {
+                    it.isNotEmpty() &&
+                        !it.equals(fullFlat, ignoreCase = true) &&
+                        !it.equals(shortFlat, ignoreCase = true)
+                }
+
+            if (!enable) {
+                Settings.Secure.putString(
+                    cr,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    others.joinToString(":")
+                )
+                if (others.isEmpty()) {
+                    Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+                }
+                AdbLogStore.logInfo(
+                    appContext,
+                    "Accessibility",
+                    "disable ($reason)",
+                    "Disabled $fullFlat because no active feature currently requires it.",
+                    exitCode = 0
+                )
+                return@runCatching true
+            }
 
             if (bounceIfAlreadyListed) {
                 Settings.Secure.putString(
@@ -735,35 +1039,35 @@ object DebuggingGuardManager {
             AdbLogStore.logInfo(
                 appContext,
                 "Accessibility",
-                "restore ($reason)",
-                "Re-enabled $fullFlat via WRITE_SECURE_SETTINGS.",
+                "enable ($reason)",
+                "Enabled $fullFlat via WRITE_SECURE_SETTINGS.",
                 exitCode = 0
             )
             true
         }.onFailure { err ->
-            Log.w(TAG, "Failed restoring Accessibility Service: ${err.message}")
+            Log.w(TAG, "Failed updating Accessibility Service ($enable): ${err.message}")
             AdbLogStore.logError(
                 appContext,
                 "Accessibility",
-                "restore ($reason)",
-                "Failed auto-restoring Accessibility Service: ${err.message ?: err.javaClass.simpleName}"
+                "${if (enable) "enable" else "disable"} ($reason)",
+                "Failed updating Accessibility Service: ${err.message ?: err.javaClass.simpleName}"
             )
         }.getOrDefault(false)
     }
 
     private fun postAccessibilityAlertNotification(
         appContext: Context,
-        status: AccessibilityHealthStatus
+        status: AccessibilitySyncStatus
     ) {
         if (!AdbConnectionManager.hasNotificationPermission(appContext)) return
         val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(
             NotificationChannel(
-                A11Y_MONITOR_CHANNEL_ID,
-                "Accessibility Service Monitor",
+                ACCESSIBILITY_CHANNEL_ID,
+                "Accessibility Service Alerts",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Alerts when the Auto TCP/IP 5555 Accessibility Service stops or is disabled."
+                description = "Alerts when the Accessibility Service is required but could not be started automatically."
             }
         )
 
@@ -772,23 +1076,23 @@ object DebuggingGuardManager {
         }
         val settingsPi = PendingIntent.getActivity(
             appContext,
-            REQ_OPEN_A11Y_SETTINGS,
+            REQ_OPEN_ACCESSIBILITY_SETTINGS,
             settingsIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val title = if (status == AccessibilityHealthStatus.DISABLED) {
-            "Accessibility Service disabled"
+        val title = if (status == AccessibilitySyncStatus.NEEDS_PERMISSION_OR_MANUAL) {
+            "Accessibility Service is off"
         } else {
-            "Accessibility Service not running"
+            "Accessibility Service is not running"
         }
-        val body = if (status == AccessibilityHealthStatus.DISABLED) {
-            "Auto TCP/IP Wireless Debugging Helper was turned off. USB debugging guard and auto-allow prompts are paused."
+        val body = if (status == AccessibilitySyncStatus.NEEDS_PERMISSION_OR_MANUAL) {
+            "USB Debugging App Guard needs the Auto TCP/IP Accessibility Service. Tap Enable Now or open Accessibility Settings."
         } else {
-            "Auto TCP/IP Wireless Debugging Helper is enabled in Settings but not bound. Tap to restore or open Settings."
+            "The Accessibility Service is enabled in Android settings but not currently active. Tap Enable Now to restart it."
         }
 
-        val builder = NotificationCompat.Builder(appContext, A11Y_MONITOR_CHANNEL_ID)
+        val builder = NotificationCompat.Builder(appContext, ACCESSIBILITY_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_adb)
             .setContentTitle(title)
             .setContentText(body)
@@ -804,18 +1108,18 @@ object DebuggingGuardManager {
             }
             val restorePi = PendingIntent.getBroadcast(
                 appContext,
-                REQ_RESTORE_A11Y_NOW,
+                REQ_ENABLE_ACCESSIBILITY_NOW,
                 restoreIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.addAction(android.R.drawable.ic_menu_rotate, "Restore Now", restorePi)
+            builder.addAction(android.R.drawable.ic_menu_rotate, "Enable Now", restorePi)
         }
 
-        nm.notify(A11Y_MONITOR_NOTIFICATION_ID, builder.build())
+        nm.notify(ACCESSIBILITY_NOTIFICATION_ID, builder.build())
     }
 
     fun cancelAccessibilityAlertNotification(context: Context) {
         val nm = context.applicationContext.getSystemService(NotificationManager::class.java)
-        nm?.cancel(A11Y_MONITOR_NOTIFICATION_ID)
+        nm?.cancel(ACCESSIBILITY_NOTIFICATION_ID)
     }
 }

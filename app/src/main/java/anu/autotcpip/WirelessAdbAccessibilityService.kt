@@ -87,7 +87,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private var labels: LocalizedLabels? = null
 
     override fun onServiceConnected() {
-        DebuggingGuardManager.onAccessibilityServiceConnected(applicationContext)
+        DebuggingGuardManager.onAccessibilityServiceConnected(this)
         super.onServiceConnected()
         instance = this
         isConnected = true

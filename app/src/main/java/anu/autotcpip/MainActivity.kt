@@ -27,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
@@ -195,7 +196,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderStatusAndSummaries(tcp5555Label: String, tcp5555Open: Boolean?) {
+    private fun renderStatusAndSummaries(
+        tcp5555Label: String,
+        tcp5555Open: Boolean?,
+        logStats: AdbLogStats? = AdbLogStore.getCachedStatsOrNull()
+    ) {
         updateTcpipBadge(tcp5555Open)
 
         val paired = AdbConnectionManager.isPaired(this)
@@ -237,7 +242,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 appendLine("ADB TCP 5555: $tcp5555Label")
             }
-            appendLine("Wireless ADB: ${if (wirelessAdbOn) "ON" else "OFF"}  •  USB Debug: ${if (adbEnabled) "ON" else "OFF"}")
+            appendLine("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}  •  USB debugging: ${if (adbEnabled) "ON" else "OFF"}")
             appendLine("WRITE_SECURE_SETTINGS: ${if (hasWriteSecure) "Granted" else "Not granted"}")
             if (Build.VERSION.SDK_INT >= AdbConnectionManager.API_ANDROID_17) {
                 appendLine("ACCESS_LOCAL_NETWORK: ${if (hasLocalNet) "Granted" else "Not granted"}")
@@ -262,33 +267,32 @@ class MainActivity : AppCompatActivity() {
 
         val wifiRuleSummary = if (allowAnyWifi) "Any Wi-Fi" else "$trustedWifiCount trusted Wi-Fi"
         val a11ySummary = when {
-            WirelessAdbAccessibilityService.isConnected -> "A11y running"
-            a11yEnabled -> "A11y ON"
-            else -> "A11y OFF"
+            WirelessAdbAccessibilityService.isConnected -> "Accessibility running"
+            a11yEnabled -> "Accessibility ON"
+            else -> "Accessibility OFF"
         }
         tvNavAutomationSummary.text =
             "Boot ${if (startOnBoot) "ON" else "OFF"}  •  Battery ${if (batteryUnrestricted) "Unrestricted" else "Optimized"}  •  $wifiRuleSummary  •  $a11ySummary"
 
-        val logStats = AdbLogStore.getStats(this)
         val verboseLabel = if (AdbConnectionManager.isVerboseLoggingEnabled(this)) "Verbose ON" else "Errors & crashes only"
-        tvNavAdbLogsSummary.text = if (logStats.total == 0) {
-            "$verboseLabel  •  No entries yet"
-        } else {
-            "$verboseLabel  •  ${logStats.total} entries (${logStats.errors} err, ${logStats.crashes} crash)"
+        tvNavAdbLogsSummary.text = when {
+            logStats == null -> "$verboseLabel  •  Loading..."
+            logStats.total == 0 -> "$verboseLabel  •  No entries yet"
+            else -> "$verboseLabel  •  ${logStats.total} entries (${logStats.errors} err, ${logStats.crashes} crash)"
         }
 
         val devOn = DebuggingGuardManager.isDeveloperOptionsEnabled(this)
         val guardOn = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(this)
         val guardCount = DebuggingGuardManager.getUsbDebugGuardPackages(this).size
-        val a11yMon = DebuggingGuardManager.isMonitorAccessibilityEnabled(this)
+        val autoAccessibility = DebuggingGuardManager.isAutoManageAccessibilityEnabled(this)
         val autoTimeout = DebuggingGuardManager.isAutoDisableAuthTimeoutEnabled(this)
         tvNavDebuggingGuardSummary.text = buildString {
-            append("Dev ${if (devOn) "ON" else "OFF"}")
-            if (autoTimeout) append("  •  Timeout=0")
-            if (guardOn) append("  •  Guard: $guardCount app(s)")
-            if (a11yMon) append("  •  A11y Mon")
-            if (!autoTimeout && !guardOn && !a11yMon) {
-                append("  •  Toggles, timeout, app guard & A11y monitor")
+            append("Developer options ${if (devOn) "ON" else "OFF"}")
+            if (autoTimeout) append("  •  Timeout off")
+            if (guardOn) append("  •  App guard ($guardCount)")
+            if (autoAccessibility) append("  •  Auto-Accessibility")
+            if (!autoTimeout && !guardOn && !autoAccessibility) {
+                append("  •  Toggles, timeout, app guard & Accessibility")
             }
         }
     }
@@ -301,7 +305,10 @@ class MainActivity : AppCompatActivity() {
                 context = this@MainActivity,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT
             )
-            renderStatusAndSummaries(if (open) "Open" else "Closed", open)
+            val loadedLogStats = withContext(Dispatchers.IO) {
+                AdbLogStore.getStats(applicationContext)
+            }
+            renderStatusAndSummaries(if (open) "Open" else "Closed", open, loadedLogStats)
         }
     }
 

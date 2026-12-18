@@ -196,14 +196,7 @@ class PackageInstallService : Service() {
                 ?: bundle.packageName
                 ?: bundle.displayTitle
 
-            val options = InstallOptions(
-                setPlayStoreInstaller = AdbConnectionManager.isInstallerUsePlayStore(applicationContext),
-                allowDowngrade = AdbConnectionManager.isInstallerAllowDowngrade(applicationContext),
-                allowTestOnly = AdbConnectionManager.isInstallerAllowTest(applicationContext),
-                grantRuntimePermissions = AdbConnectionManager.isInstallerGrantPerms(applicationContext),
-                bypassLowTargetSdk = AdbConnectionManager.isInstallerBypassLowSdk(applicationContext),
-                installAllSplits = false
-            )
+            val options = AdbConnectionManager.getDefaultInstallOptions(applicationContext)
 
             if (updateProgressUi) {
                 updateProgressNotification(
@@ -485,49 +478,12 @@ class PackageInstallService : Service() {
         text: String,
         launchPackageName: String?
     ) {
-        if (!AdbConnectionManager.hasNotificationPermission(applicationContext)) return
-
-        val notifId = nextResultNotificationId.getAndIncrement()
-        val launchIntent = launchPackageName?.let { pkg ->
-            packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
-        val tapIntent = launchIntent ?: Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-
-        val contentPendingIntent = PendingIntent.getActivity(
-            this,
-            notifId,
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        InstallNotificationHelper.postInstallResult(
+            context = applicationContext,
+            title = title,
+            text = text,
+            launchPackageName = launchPackageName
         )
-
-        val builder = NotificationCompat.Builder(this, RESULT_CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_adb)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(contentPendingIntent)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-
-        if (launchIntent != null) {
-            val openPendingIntent = PendingIntent.getActivity(
-                this,
-                notifId + 10_000,
-                launchIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.addAction(
-                android.R.drawable.ic_media_play,
-                "Open",
-                openPendingIntent
-            )
-        }
-
-        notificationManager.notify(notifId, builder.build())
     }
 
     private fun createNotificationChannels() {

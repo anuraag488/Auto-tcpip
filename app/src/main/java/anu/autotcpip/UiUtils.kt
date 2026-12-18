@@ -1,5 +1,9 @@
 package anu.autotcpip
 
+import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -8,10 +12,31 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.os.Build
 import android.os.PowerManager
+import android.text.Editable
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
+import android.widget.ArrayAdapter
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
 import android.widget.Toast
+import androidx.core.app.NotificationCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.widget.TextViewCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 fun View.applyEdgeToEdgeInsets() {
     ViewCompat.setOnApplyWindowInsetsListener(this) { view, windowInsets ->
@@ -102,5 +127,332 @@ fun PackageManager.queryIntentActivitiesCompat(intent: Intent, flags: Long = 0L)
     } else {
         @Suppress("DEPRECATION")
         queryIntentActivities(intent, flags.toInt())
+    }
+}
+
+/**
+ * Shared notification helper for background package installs (PackageInstallService & SilentInstallBridgeService).
+ */
+object InstallNotificationHelper {
+    private val nextResultNotificationId = AtomicInteger(3100)
+
+    fun postInstallResult(
+        context: Context,
+        title: String,
+        text: String,
+        launchPackageName: String? = null
+    ) {
+        val appContext = context.applicationContext
+        if (!AdbConnectionManager.hasNotificationPermission(appContext)) return
+        val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
+
+        nm.createNotificationChannel(
+            NotificationChannel(
+                AdbConnectionManager.INSTALLER_RESULT_CHANNEL_ID,
+                "ADB Package Installer Results",
+                NotificationManager.IMPORTANCE_DEFAULT
+            ).apply {
+                description = "Notifies when background package installation succeeds or fails."
+            }
+        )
+
+        val notifId = nextResultNotificationId.getAndIncrement()
+        val launchIntent = launchPackageName?.takeIf { it.isNotBlank() }?.let { pkg ->
+            appContext.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        val tapIntent = launchIntent ?: Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+
+        val contentPendingIntent = PendingIntent.getActivity(
+            appContext,
+            notifId,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(
+            appContext,
+            AdbConnectionManager.INSTALLER_RESULT_CHANNEL_ID
+        )
+            .setSmallIcon(R.drawable.ic_stat_adb)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(contentPendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+
+        if (launchIntent != null) {
+            val openPendingIntent = PendingIntent.getActivity(
+                appContext,
+                notifId + 10_000,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(android.R.drawable.ic_media_play, "Open", openPendingIntent)
+        }
+
+        nm.notify(notifId, builder.build())
+    }
+}
+
+/**
+ * Shared searchable multi-select app/package picker dialog with a single reused ArrayAdapter
+ * and equal-width single-line action buttons (Select All / Clear / Add Typed).
+ */
+object AppPackagePickerDialog {
+
+    private data class InstalledAppEntry(
+        val packageName: String,
+        val label: String,
+        val isSystemApp: Boolean
+    )
+
+    fun show(
+        activity: Activity,
+        scope: CoroutineScope,
+        title: String,
+        initialSelected: Set<String>,
+        excludeSelf: Boolean = false,
+        itemUnit: String = "app(s)",
+        invalidPackageHint: String = "Enter a valid package name (for example, com.example.app).",
+        onLoadingChanged: ((Boolean) -> Unit)? = null,
+        onSave: (Set<String>) -> Unit
+    ) {
+        onLoadingChanged?.invoke(true)
+        scope.launch {
+            val selectedSet = initialSelected.toMutableSet()
+            val allApps = withContext(Dispatchers.IO) {
+                loadInstalledApps(activity, selectedSet, excludeSelf)
+            }
+            onLoadingChanged?.invoke(false)
+            if (activity.isFinishing || activity.isDestroyed) return@launch
+
+            val dp = activity.resources.displayMetrics.density
+            fun dpPx(v: Int): Int = (v * dp).toInt()
+
+            val container = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dpPx(18), dpPx(12), dpPx(18), dpPx(4))
+            }
+
+            val etSearch = EditText(activity).apply {
+                hint = "Search apps or type a package name"
+                isSingleLine = true
+            }
+            container.addView(etSearch)
+
+            val cbShowSystem = CheckBox(activity).apply {
+                text = "Show system apps"
+                isChecked = false
+            }
+            container.addView(cbShowSystem)
+
+            val actionsRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                isBaselineAligned = false
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dpPx(4), 0, dpPx(4))
+            }
+            fun makeRowButton(label: String): MaterialButton {
+                return MaterialButton(
+                    activity,
+                    null,
+                    com.google.android.material.R.attr.materialButtonOutlinedStyle
+                ).apply {
+                    text = label
+                    isAllCaps = false
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    minWidth = 0
+                    minimumWidth = 0
+                    minHeight = dpPx(40)
+                    minimumHeight = dpPx(40)
+                    insetTop = 0
+                    insetBottom = 0
+                    cornerRadius = dpPx(12)
+                    setPadding(dpPx(6), dpPx(4), dpPx(6), dpPx(4))
+                    TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                        this,
+                        10,
+                        12,
+                        1,
+                        TypedValue.COMPLEX_UNIT_SP
+                    )
+                }
+            }
+            val btnSelectVisible = makeRowButton("Select All")
+            val btnClearAll = makeRowButton("Clear")
+            val btnAddCustom = makeRowButton("Add Typed")
+            fun rowLp(addEndMargin: Boolean): LinearLayout.LayoutParams {
+                return LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (addEndMargin) marginEnd = dpPx(6)
+                }
+            }
+            actionsRow.addView(btnSelectVisible, rowLp(addEndMargin = true))
+            actionsRow.addView(btnClearAll, rowLp(addEndMargin = true))
+            actionsRow.addView(btnAddCustom, rowLp(addEndMargin = false))
+            container.addView(
+                actionsRow,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            )
+
+            val tvCount = TextView(activity).apply {
+                textSize = 12f
+                setPadding(0, dpPx(4), 0, dpPx(6))
+            }
+            container.addView(tvCount)
+
+            val displayStrings = ArrayList<String>()
+            val listAdapter = ArrayAdapter(
+                activity,
+                android.R.layout.simple_list_item_multiple_choice,
+                displayStrings
+            )
+            val listView = ListView(activity).apply {
+                choiceMode = ListView.CHOICE_MODE_MULTIPLE
+                adapter = listAdapter
+            }
+            container.addView(
+                listView,
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dpPx(320))
+            )
+
+            val workingApps = allApps.toMutableList()
+            var displayedEntries: List<InstalledAppEntry> = emptyList()
+
+            fun updateCountLabel() {
+                tvCount.text = "Selected: ${selectedSet.size} $itemUnit"
+            }
+
+            fun refreshList() {
+                val query = etSearch.text.toString().trim().lowercase(Locale.getDefault())
+                val includeSystem = cbShowSystem.isChecked
+
+                displayedEntries = workingApps
+                    .filter { entry ->
+                        val visibleByType = includeSystem || !entry.isSystemApp || entry.packageName in selectedSet
+                        val visibleByQuery = query.isEmpty() ||
+                            entry.label.lowercase(Locale.getDefault()).contains(query) ||
+                            entry.packageName.lowercase(Locale.ROOT).contains(query)
+                        visibleByType && visibleByQuery
+                    }
+                    .sortedWith(
+                        compareByDescending<InstalledAppEntry> { it.packageName in selectedSet }
+                            .thenBy { it.label.lowercase(Locale.getDefault()) }
+                            .thenBy { it.packageName }
+                    )
+
+                displayStrings.clear()
+                for (entry in displayedEntries) {
+                    val sysTag = if (entry.isSystemApp) " [system]" else ""
+                    displayStrings.add(
+                        if (entry.label.equals(entry.packageName, ignoreCase = true)) {
+                            "${entry.packageName}$sysTag"
+                        } else {
+                            "${entry.label}$sysTag\n${entry.packageName}"
+                        }
+                    )
+                }
+
+                listView.clearChoices()
+                listAdapter.notifyDataSetChanged()
+                displayedEntries.forEachIndexed { idx, entry ->
+                    listView.setItemChecked(idx, entry.packageName in selectedSet)
+                }
+                updateCountLabel()
+            }
+
+            listView.setOnItemClickListener { _, _, position, _ ->
+                val entry = displayedEntries.getOrNull(position) ?: return@setOnItemClickListener
+                if (listView.isItemChecked(position)) {
+                    selectedSet.add(entry.packageName)
+                } else {
+                    selectedSet.remove(entry.packageName)
+                }
+                updateCountLabel()
+            }
+
+            btnSelectVisible.setOnClickListener {
+                displayedEntries.forEachIndexed { idx, entry ->
+                    selectedSet.add(entry.packageName)
+                    listView.setItemChecked(idx, true)
+                }
+                updateCountLabel()
+            }
+
+            btnClearAll.setOnClickListener {
+                selectedSet.clear()
+                for (idx in displayedEntries.indices) {
+                    listView.setItemChecked(idx, false)
+                }
+                updateCountLabel()
+            }
+
+            btnAddCustom.setOnClickListener {
+                val typed = etSearch.text.toString().trim()
+                if (!typed.contains('.') || typed.any { it.isWhitespace() }) {
+                    activity.showAppToast(invalidPackageHint, longDuration = false)
+                    return@setOnClickListener
+                }
+                selectedSet.add(typed)
+                if (workingApps.none { it.packageName == typed }) {
+                    workingApps.add(InstalledAppEntry(typed, typed, isSystemApp = false))
+                }
+                etSearch.setText("")
+                refreshList()
+            }
+
+            cbShowSystem.setOnCheckedChangeListener { _, _ -> refreshList() }
+            etSearch.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) = refreshList()
+            })
+
+            refreshList()
+
+            MaterialAlertDialogBuilder(activity)
+                .setTitle(title)
+                .setView(container)
+                .setPositiveButton("Save") { _, _ ->
+                    onSave(selectedSet.toSet())
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun loadInstalledApps(
+        context: Context,
+        existingSelected: Set<String>,
+        excludeSelf: Boolean
+    ): List<InstalledAppEntry> {
+        val pm = context.packageManager
+        val flags = (PackageManager.MATCH_DISABLED_COMPONENTS or
+            PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS).toLong()
+        val apps = runCatching { pm.getInstalledApplicationsCompat(flags) }.getOrDefault(emptyList())
+        val map = LinkedHashMap<String, InstalledAppEntry>(apps.size + existingSelected.size)
+        for (app in apps) {
+            if (excludeSelf && app.packageName == context.packageName) continue
+            val isSys = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            val label = runCatching { pm.getApplicationLabel(app).toString().trim() }
+                .getOrNull()
+                ?.takeIf { it.isNotEmpty() }
+                ?: app.packageName
+            map[app.packageName] = InstalledAppEntry(app.packageName, label, isSys)
+        }
+        for (pkg in existingSelected) {
+            if (pkg !in map) {
+                map[pkg] = InstalledAppEntry(pkg, pkg, isSystemApp = false)
+            }
+        }
+        return map.values.toList()
     }
 }
