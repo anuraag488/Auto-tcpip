@@ -263,44 +263,6 @@ class InstallerSettingsActivity : AppCompatActivity() {
         )
     }
 
-    private fun loadInstalledAppsForPicker(preselected: Set<String>): List<InstalledAppEntry> {
-        val pm = packageManager
-        val installed = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstalledApplications(0)
-            }
-        }.getOrDefault(emptyList())
-
-        val byPkg = LinkedHashMap<String, InstalledAppEntry>()
-        for (app in installed) {
-            val isSystem = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
-                (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
-            val label = runCatching { pm.getApplicationLabel(app).toString() }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: app.packageName
-            byPkg[app.packageName] = InstalledAppEntry(
-                packageName = app.packageName,
-                label = label,
-                isSystemApp = isSystem
-            )
-        }
-
-        for (pkg in preselected) {
-            if (!byPkg.containsKey(pkg)) {
-                byPkg[pkg] = InstalledAppEntry(
-                    packageName = pkg,
-                    label = "$pkg (not installed)",
-                    isSystemApp = false
-                )
-            }
-        }
-
-        return byPkg.values.toList()
-    }
 
     override fun onStart() {
         super.onStart()

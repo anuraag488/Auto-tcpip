@@ -78,7 +78,7 @@ object LocalAdbCommandRunner {
     }
 
     private suspend fun <T> withAdbLock(block: suspend () -> T): T {
-        if (coroutineContext[AdbLockHeld] != null) {
+        if (coroutineContext[AdbLockHeld.Key] != null) {
             return block()
         }
         return adbMutex.withLock {
