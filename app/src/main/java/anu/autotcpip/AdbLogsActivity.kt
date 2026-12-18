@@ -177,7 +177,7 @@ class AdbLogsActivity : AppCompatActivity() {
                 R.id.chipLogShell -> e.source.equals("Shell", ignoreCase = true)
                 R.id.chipLogInstaller -> e.source in setOf("Installer", "IPCBridge")
                 R.id.chipLogAppManager -> e.source in setOf("AppManager", "Permissions", "AppOps")
-                R.id.chipLogAdbSystem -> e.source in setOf("TcpipWorker", "Pairing", "Accessibility", "Boot")
+                R.id.chipLogAdbSystem -> e.source in setOf("TcpipWorker", "Pairing", "Accessibility", "Boot", "DebugGuard")
                 else -> true
             }
             val matchesQuery = q.isEmpty() ||

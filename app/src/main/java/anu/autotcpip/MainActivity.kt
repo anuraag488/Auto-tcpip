@@ -50,6 +50,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cardNavAppManager: MaterialCardView
     private lateinit var cardNavAdbLogs: MaterialCardView
     private lateinit var tvNavAdbLogsSummary: TextView
+    private lateinit var cardNavDebuggingGuard: MaterialCardView
+    private lateinit var tvNavDebuggingGuardSummary: TextView
 
     private var statusJob: Job? = null
     private var activeWorkLiveData: LiveData<WorkInfo?>? = null
@@ -97,6 +99,8 @@ class MainActivity : AppCompatActivity() {
         cardNavAppManager = findViewById(R.id.cardNavAppManager)
         cardNavAdbLogs = findViewById(R.id.cardNavAdbLogs)
         tvNavAdbLogsSummary = findViewById(R.id.tvNavAdbLogsSummary)
+        cardNavDebuggingGuard = findViewById(R.id.cardNavDebuggingGuard)
+        tvNavDebuggingGuardSummary = findViewById(R.id.tvNavDebuggingGuardSummary)
 
         rootContainer.applyEdgeToEdgeInsets()
 
@@ -126,6 +130,9 @@ class MainActivity : AppCompatActivity() {
         }
         cardNavAdbLogs.setOnClickListener {
             startActivity(Intent(this, AdbLogsActivity::class.java))
+        }
+        cardNavDebuggingGuard.setOnClickListener {
+            startActivity(Intent(this, DebuggingGuardActivity::class.java))
         }
 
         if (savedInstanceState == null &&
@@ -268,6 +275,21 @@ class MainActivity : AppCompatActivity() {
             "$verboseLabel  •  No entries yet"
         } else {
             "$verboseLabel  •  ${logStats.total} entries (${logStats.errors} err, ${logStats.crashes} crash)"
+        }
+
+        val devOn = DebuggingGuardManager.isDeveloperOptionsEnabled(this)
+        val guardOn = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(this)
+        val guardCount = DebuggingGuardManager.getUsbDebugGuardPackages(this).size
+        val a11yMon = DebuggingGuardManager.isMonitorAccessibilityEnabled(this)
+        val autoTimeout = DebuggingGuardManager.isAutoDisableAuthTimeoutEnabled(this)
+        tvNavDebuggingGuardSummary.text = buildString {
+            append("Dev ${if (devOn) "ON" else "OFF"}")
+            if (autoTimeout) append("  •  Timeout=0")
+            if (guardOn) append("  •  Guard: $guardCount app(s)")
+            if (a11yMon) append("  •  A11y Mon")
+            if (!autoTimeout && !guardOn && !a11yMon) {
+                append("  •  Toggles, timeout, app guard & A11y monitor")
+            }
         }
     }
 

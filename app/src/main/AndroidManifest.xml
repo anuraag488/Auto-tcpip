@@ -207,5 +207,14 @@
                 <action android:name="anu.autotcpip.action.BIND_SILENT_INSTALLER" />
             </intent-filter>
         </service>
+
+        <activity
+            android:name=".DebuggingGuardActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity" />
+
+        <receiver
+            android:name=".AccessibilityRestoreReceiver"
+            android:exported="false" />
     </application>
 </manifest>

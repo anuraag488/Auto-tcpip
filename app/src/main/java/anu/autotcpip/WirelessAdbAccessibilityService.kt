@@ -87,6 +87,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private var labels: LocalizedLabels? = null
 
     override fun onServiceConnected() {
+        DebuggingGuardManager.onAccessibilityServiceConnected(applicationContext)
         super.onServiceConnected()
         instance = this
         isConnected = true
@@ -257,6 +258,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        event?.let { DebuggingGuardManager.onAccessibilityEvent(applicationContext, it) }
         if (event == null) return
 
         val pkg = event.packageName?.toString() ?: return
@@ -781,6 +783,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        DebuggingGuardManager.onAccessibilityServiceDisconnected(applicationContext)
         cancelPairingInternal()
         isConnected = false
         if (instance === this) {
