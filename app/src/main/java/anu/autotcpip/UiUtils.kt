@@ -29,6 +29,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.TextViewCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
@@ -200,8 +202,9 @@ object InstallNotificationHelper {
 }
 
 /**
- * Shared searchable multi-select app/package picker dialog with a single reused ArrayAdapter
- * and equal-width single-line action buttons (Select All / Clear / Add Typed).
+ * Shared searchable multi-select app/package picker dialog with a single reused ArrayAdapter,
+ * equal-width single-line action buttons (Select All / Clear / Add Typed), ApplicationContext IO,
+ * and automatic Lifecycle-bound dismissal to prevent WindowLeaked errors.
  */
 object AppPackagePickerDialog {
 
@@ -222,11 +225,12 @@ object AppPackagePickerDialog {
         onLoadingChanged: ((Boolean) -> Unit)? = null,
         onSave: (Set<String>) -> Unit
     ) {
+        val appContext = activity.applicationContext
         onLoadingChanged?.invoke(true)
         scope.launch {
             val selectedSet = initialSelected.toMutableSet()
             val allApps = withContext(Dispatchers.IO) {
-                loadInstalledApps(activity, selectedSet, excludeSelf)
+                loadInstalledApps(appContext, selectedSet, excludeSelf)
             }
             onLoadingChanged?.invoke(false)
             if (activity.isFinishing || activity.isDestroyed) return@launch
@@ -398,7 +402,7 @@ object AppPackagePickerDialog {
             btnAddCustom.setOnClickListener {
                 val typed = etSearch.text.toString().trim()
                 if (!typed.contains('.') || typed.any { it.isWhitespace() }) {
-                    activity.showAppToast(invalidPackageHint, longDuration = false)
+                    appContext.showAppToast(invalidPackageHint, longDuration = false)
                     return@setOnClickListener
                 }
                 selectedSet.add(typed)
@@ -418,7 +422,7 @@ object AppPackagePickerDialog {
 
             refreshList()
 
-            MaterialAlertDialogBuilder(activity)
+            val dialog = MaterialAlertDialogBuilder(activity)
                 .setTitle(title)
                 .setView(container)
                 .setPositiveButton("Save") { _, _ ->
@@ -426,21 +430,36 @@ object AppPackagePickerDialog {
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
+
+            val lifecycleOwner = activity as? LifecycleOwner
+            if (lifecycleOwner != null) {
+                val observer = object : DefaultLifecycleObserver {
+                    override fun onDestroy(owner: LifecycleOwner) {
+                        if (dialog.isShowing) {
+                            runCatching { dialog.dismiss() }
+                        }
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                dialog.setOnDismissListener {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                }
+            }
         }
     }
 
     private fun loadInstalledApps(
-        context: Context,
+        appContext: Context,
         existingSelected: Set<String>,
         excludeSelf: Boolean
     ): List<InstalledAppEntry> {
-        val pm = context.packageManager
+        val pm = appContext.packageManager
         val flags = (PackageManager.MATCH_DISABLED_COMPONENTS or
             PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS).toLong()
         val apps = runCatching { pm.getInstalledApplicationsCompat(flags) }.getOrDefault(emptyList())
         val map = LinkedHashMap<String, InstalledAppEntry>(apps.size + existingSelected.size)
         for (app in apps) {
-            if (excludeSelf && app.packageName == context.packageName) continue
+            if (excludeSelf && app.packageName == appContext.packageName) continue
             val isSys = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             val label = runCatching { pm.getApplicationLabel(app).toString().trim() }
                 .getOrNull()

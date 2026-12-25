@@ -48,7 +48,7 @@ object AdbLogStore {
     private const val LOG_FILE_NAME = "adb_logs.json"
     private const val MAX_ENTRIES = 300
     private const val MAX_OUTPUT_CHARS = 8_000
-    private const val FLUSH_DEBOUNCE_MS = 750L
+    private const val FLUSH_COALESCE_MS = 750L
 
     private val DISPLAY_TS_FORMAT: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
@@ -61,6 +61,7 @@ object AdbLogStore {
     private val crashHandlerInstalled = AtomicBoolean(false)
 
     private var cachedEntries: MutableList<AdbLogEntry>? = null
+    private var flushDirty = false
     private var flushJob: Job? = null
 
     fun installCrashHandler(context: Context) {
@@ -196,7 +197,6 @@ object AdbLogStore {
     ) {
         val appContext = context.applicationContext
 
-        // When debug/verbose logging is disabled (default), ONLY log crashes and errors
         val alwaysRecord = level == LEVEL_CRASH || level == LEVEL_ERROR
         if (!alwaysRecord && !AdbConnectionManager.isVerboseLoggingEnabled(appContext)) {
             return
@@ -225,11 +225,13 @@ object AdbLogStore {
                 list.removeAt(list.size - 1)
             }
             if (level == LEVEL_CRASH) {
+                flushDirty = false
                 flushJob?.cancel()
                 flushJob = null
                 ArrayList(list)
             } else {
-                scheduleDebouncedFlushLocked(appContext)
+                flushDirty = true
+                ensureFlushLoopRunningLocked(appContext)
                 null
             }
         }
@@ -270,6 +272,7 @@ object AdbLogStore {
     fun clear(context: Context) {
         val appContext = context.applicationContext
         synchronized(stateLock) {
+            flushDirty = false
             flushJob?.cancel()
             flushJob = null
             cachedEntries = ArrayList()
@@ -345,14 +348,30 @@ object AdbLogStore {
         }
     }
 
-    private fun scheduleDebouncedFlushLocked(appContext: Context) {
-        flushJob?.cancel()
+    private fun ensureFlushLoopRunningLocked(appContext: Context) {
+        if (flushJob?.isActive == true) return
         flushJob = ioScope.launch {
-            delay(FLUSH_DEBOUNCE_MS)
-            val snapshot = synchronized(stateLock) {
-                cachedEntries?.let { ArrayList(it) }
-            } ?: return@launch
-            writeSnapshotToDisk(appContext, snapshot)
+            while (true) {
+                delay(FLUSH_COALESCE_MS)
+                val snapshot = synchronized(stateLock) {
+                    if (!flushDirty) {
+                        flushJob = null
+                        return@launch
+                    }
+                    flushDirty = false
+                    cachedEntries?.let { ArrayList(it) }
+                } ?: return@launch
+                writeSnapshotToDisk(appContext, snapshot)
+                val keepLooping = synchronized(stateLock) {
+                    if (!flushDirty) {
+                        flushJob = null
+                        false
+                    } else {
+                        true
+                    }
+                }
+                if (!keepLooping) return@launch
+            }
         }
     }
 

@@ -11,7 +11,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -47,6 +46,8 @@ object LocalAdbCommandRunner {
     private const val DEFAULT_CMD_TIMEOUT_MS = 25_000L
     private const val IDLE_CLOSE_MS = 45_000L
     private const val MAX_OUTPUT_CHARS = 512 * 1024
+    private const val MAX_LINE_BYTES = 64 * 1024
+    private const val CHANNEL_LINE_CAPACITY = 512
 
     private val SAFE_TOKEN_REGEX = Regex("""^[A-Za-z0-9._:+-]+$""")
     private val SAFE_MODE_REGEX = Regex("""^(allow|ignore|deny|default|foreground)$""", RegexOption.IGNORE_CASE)
@@ -133,13 +134,9 @@ object LocalAdbCommandRunner {
             delay(IDLE_CLOSE_MS)
             if (adbMutex.tryLock()) {
                 try {
-                    val prev = cachedShell
-                    if (prev != null) {
-                        val ep = cachedEndpoint
-                        cachedShell = null
-                        cachedEndpoint = null
-                        runCatching { prev.close() }
-                        runCatching { AdbConnectionManager.getInstance(appContext).disconnect() }
+                    val ep = cachedEndpoint
+                    if (cachedShell != null) {
+                        releaseSessionLocked(appContext)
                         AdbLogStore.logDebug(
                             appContext,
                             "Shell",
@@ -159,47 +156,49 @@ object LocalAdbCommandRunner {
         val endpoint: String
     ) : Closeable {
         private val out = stream.openOutputStream()
-        private val linesChannel = Channel<String>(capacity = Channel.UNLIMITED)
-        private val readerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val linesChannel = Channel<String>(capacity = CHANNEL_LINE_CAPACITY)
         private val alive = AtomicBoolean(true)
-
-        init {
-            readerScope.launch {
-                val input = stream.openInputStream()
-                val lineBuf = ByteArrayOutputStream()
-                val buf = ByteArray(4096)
-                try {
-                    while (isActive && !stream.isClosed) {
-                        val read = try {
-                            input.read(buf)
-                        } catch (e: IOException) {
-                            val msg = e.message.orEmpty()
-                            if (stream.isClosed || msg.contains("Stream closed", ignoreCase = true)) {
-                                break
-                            }
-                            throw e
+        private val readerJob: Job = sessionScope.launch {
+            val input = stream.openInputStream()
+            val lineBuf = ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var lineTruncated = false
+            try {
+                while (isActive && !stream.isClosed) {
+                    val read = try {
+                        input.read(buf)
+                    } catch (e: IOException) {
+                        val msg = e.message.orEmpty()
+                        if (stream.isClosed || msg.contains("Stream closed", ignoreCase = true)) {
+                            break
                         }
-                        if (read < 0) break
-                        for (i in 0 until read) {
-                            val b = buf[i].toInt() and 0xFF
-                            if (b == '\n'.code) {
-                                val line = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
-                                lineBuf.reset()
-                                linesChannel.trySend(line)
-                            } else {
-                                lineBuf.write(b)
-                            }
+                        throw e
+                    }
+                    if (read < 0) break
+                    for (i in 0 until read) {
+                        val b = buf[i].toInt() and 0xFF
+                        if (b == '\n'.code) {
+                            val raw = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
+                            val line = if (lineTruncated) "$raw ... [line truncated]" else raw
+                            lineBuf.reset()
+                            lineTruncated = false
+                            linesChannel.send(line)
+                        } else if (lineBuf.size() < MAX_LINE_BYTES) {
+                            lineBuf.write(b)
+                        } else {
+                            lineTruncated = true
                         }
                     }
-                    if (lineBuf.size() > 0) {
-                        linesChannel.trySend(lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r'))
-                    }
-                } catch (_: Throwable) {
-                    // Closing linesChannel unblocks active receiver immediately
-                } finally {
-                    alive.set(false)
-                    linesChannel.close()
                 }
+                if (lineBuf.size() > 0) {
+                    val raw = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
+                    linesChannel.send(if (lineTruncated) "$raw ... [line truncated]" else raw)
+                }
+            } catch (_: Throwable) {
+                // Closing linesChannel in finally unblocks active receiver immediately
+            } finally {
+                alive.set(false)
+                linesChannel.close()
             }
         }
 
@@ -289,7 +288,7 @@ object LocalAdbCommandRunner {
                 }
             }
             runCatching { stream.close() }
-            readerScope.cancel()
+            readerJob.cancel()
             linesChannel.close()
         }
     }

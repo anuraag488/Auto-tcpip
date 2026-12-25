@@ -62,6 +62,12 @@ class DebuggingGuardActivity : AppCompatActivity() {
     private lateinit var tvGuardStatus: TextView
 
     private var updatingUi = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val pendingRefreshRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) {
+            refreshAllStates()
+        }
+    }
     private var settingsObserver: ContentObserver? = null
 
     private val requestNotificationPerm = registerForActivityResult(
@@ -318,11 +324,10 @@ class DebuggingGuardActivity : AppCompatActivity() {
     }
 
     private fun registerLiveUiObserver() {
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val observer = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
-                if (!isFinishing && !isDestroyed) {
-                    refreshAllStates()
-                }
+                mainHandler.removeCallbacks(pendingRefreshRunnable)
+                mainHandler.postDelayed(pendingRefreshRunnable, 100L)
             }
         }
         settingsObserver = observer
@@ -444,6 +449,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
             runCatching { contentResolver.unregisterContentObserver(it) }
         }
         settingsObserver = null
+        mainHandler.removeCallbacksAndMessages(null)
         uiScope.cancel()
         super.onDestroy()
     }
