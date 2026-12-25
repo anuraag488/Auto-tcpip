@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -68,6 +72,7 @@ jobs:
           name: auto-tcpip-debug-apk
           path: ${{ steps.apk.outputs.apk_file }}
           if-no-files-found: error
+          retention-days: 1
 
       - name: Publish Debug APK to GitHub Release
         if: ${{ github.event_name != 'pull_request' }}

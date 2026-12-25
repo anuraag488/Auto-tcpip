@@ -17,6 +17,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -77,6 +81,7 @@ jobs:
           name: auto-tcpip-release-apk
           path: ${{ steps.apk.outputs.apk_file }}
           if-no-files-found: error
+          retention-days: 1
 
       - name: Publish Release APK to GitHub Release
         if: ${{ inputs.create_github_release }}
