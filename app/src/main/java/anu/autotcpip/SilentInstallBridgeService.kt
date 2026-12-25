@@ -192,7 +192,7 @@ class SilentInstallBridgeService : Service() {
             return result.distinct()
         }
 
-        private fun handlePingRequest(
+        private suspend fun handlePingRequest(
             appContext: Context,
             requestId: String,
             callerPackages: List<String>,

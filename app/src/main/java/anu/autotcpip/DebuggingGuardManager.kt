@@ -442,7 +442,7 @@ object DebuggingGuardManager {
     private fun isTransientWindowType(event: AccessibilityEvent): Boolean {
         val svc = accessibilityServiceRef?.get()
         val windowId = event.windowId
-        if (svc != null && windowId != AccessibilityWindowInfo.UNDEFINED_WINDOW_ID) {
+        if (svc != null && windowId >= 0) {
             val matchedType = runCatching {
                 svc.windows?.firstOrNull { it.id == windowId }?.type
             }.getOrNull()
