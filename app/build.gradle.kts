@@ -42,13 +42,9 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = true
+            isMinifyEnabled = false
+            isShrinkResources = false
             signingConfig = signingConfigs.getByName("debug")
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
         }
     }
 
@@ -86,3 +82,4 @@ dependencies {
     implementation("com.github.MuntashirAkon:libadb-android:$libadbVersion")
     implementation("org.conscrypt:conscrypt-android:2.10.0")
 }
+
