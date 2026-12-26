@@ -545,7 +545,7 @@ class AppDetailActivity : AppCompatActivity() {
         val label = appLabel.ifBlank { targetPackageName }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             MaterialAlertDialogBuilder(this)
-                .setTitle("Clear "$label"?")
+                .setTitle("Clear \"$label\"?")
                 .setMessage(
                     "Choose whether to clear only cached files or wipe all app data, accounts, and settings for $targetPackageName."
                 )
@@ -555,7 +555,7 @@ class AppDetailActivity : AppCompatActivity() {
                 .showLifecycleAware(this)
         } else {
             MaterialAlertDialogBuilder(this)
-                .setTitle("Clear all data for "$label"?")
+                .setTitle("Clear all data for \"$label\"?")
                 .setMessage(
                     "Cache-only clearing via ADB requires Android 14+. Clearing all data (pm clear) will permanently delete accounts, databases, and settings for $targetPackageName."
                 )
@@ -568,14 +568,12 @@ class AppDetailActivity : AppCompatActivity() {
     private fun confirmClearAllData() {
         val label = appLabel.ifBlank { targetPackageName }
         val selfNote = if (targetPackageName == packageName) {
-            "
-
-Warning: Clearing this app's data will delete your saved ADB keys and preferences and stop the app."
+            "\n\nWarning: Clearing this app's data will delete your saved ADB keys and preferences and stop the app."
         } else {
             ""
         }
         MaterialAlertDialogBuilder(this)
-            .setTitle("Wipe all data for "$label"?")
+            .setTitle("Wipe all data for \"$label\"?")
             .setMessage("This runs 'pm clear --user 0 $targetPackageName' and permanently deletes all app data, accounts, and settings.$selfNote")
             .setPositiveButton("Wipe Data") { _, _ -> runClearData() }
             .setNegativeButton("Cancel", null)
@@ -638,13 +636,11 @@ Warning: Clearing this app's data will delete your saved ADB keys and preference
                 targetPackageName == packageName ->
                     "Uninstall Auto TCP/IP 5555 ($targetPackageName) for user 0? The app will close immediately."
                 isSystemApp ->
-                    "Uninstall system app "$label" ($targetPackageName) for user 0?
-
-" +
+                    "Uninstall system app \"$label\" ($targetPackageName) for user 0?\n\n" +
                         "Removing core Android system packages can cause crashes or boot loops. " +
                         "You can restore a system package later via 'cmd package install-existing $targetPackageName'."
                 else ->
-                    "Uninstall "$label" ($targetPackageName) for user 0?"
+                    "Uninstall \"$label\" ($targetPackageName) for user 0?"
             }
         }
         val cbKeepData = CheckBox(this).apply {
