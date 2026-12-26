@@ -84,13 +84,11 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
 
         val finalPkg = extraPkg?.takeIf { it.isNotBlank() } ?: removedMeta?.packageName
         val finalIsUpdate = removedMeta?.isUpdate == true
-        val prevSnapshot = if (finalIsUpdate && removedMeta != null) {
+        val prevSnapshot = removedMeta?.takeIf { it.isUpdate }?.let { meta ->
             InstalledPackageSnapshot(
-                versionName = removedMeta.previousVersionName,
-                versionCode = removedMeta.previousVersionCode ?: 0L
+                versionName = meta.previousVersionName,
+                versionCode = meta.previousVersionCode ?: 0L
             )
-        } else {
-            null
         }
 
         val isSuccess = status == PackageInstaller.STATUS_SUCCESS

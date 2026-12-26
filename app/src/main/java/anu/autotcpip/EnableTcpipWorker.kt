@@ -14,11 +14,11 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.coroutines.coroutineContext
 import kotlin.coroutines.resume
 
 class EnableTcpipWorker(
@@ -163,7 +163,7 @@ class EnableTcpipWorker(
                 return Result.retry()
             }
 
-            coroutineContext.ensureActive()
+            currentCoroutineContext().ensureActive()
 
             if (hasPerm) {
                 if (AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext)) {
@@ -201,12 +201,12 @@ class EnableTcpipWorker(
                 Log.w(TAG, "Missing WRITE_SECURE_SETTINGS; proceeding only if Wireless Debugging is already on.")
             }
 
-            coroutineContext.ensureActive()
+            currentCoroutineContext().ensureActive()
 
             updateProgress("Connecting to local Wireless ADB via mDNS...")
             runCatching { manager.disconnect() }
             val connected = manager.autoConnect(applicationContext, 15_000L)
-            coroutineContext.ensureActive()
+            currentCoroutineContext().ensureActive()
 
             if (!connected) {
                 if (isScreenOffOrLocked()) {

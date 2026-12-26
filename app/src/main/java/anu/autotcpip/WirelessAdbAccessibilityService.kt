@@ -314,7 +314,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             )
         }
 
-        if (checkboxNode != null && !checkboxNode.isChecked) {
+        if (checkboxNode != null && !checkboxNode.isCheckedCompat()) {
             val checkedClick = clickNodeOrParent(checkboxNode) || tapNodeCenterGesture(checkboxNode)
             Log.i(TAG, "Clicked 'Always allow on this network' checkbox: $checkedClick")
             mainHandler.postDelayed({
@@ -414,7 +414,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
             // B2. Check if Wireless debugging master toggle is OFF and turn it ON
             val masterSwitch = findMasterSwitchCandidate(nodes)
-            if (masterSwitch != null && !masterSwitch.isChecked) {
+            if (masterSwitch != null && !masterSwitch.isCheckedCompat()) {
                 // If switch is disabled or "connect to Wi-Fi" message is shown, notify user clearly
                 val noWifiWarning = findNodeByTextContains(nodes, currentLabels.noWifiClues) != null
                 if (!masterSwitch.isEnabled || noWifiWarning) {
@@ -1167,5 +1167,14 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         fun cancelActiveAutoPairing() {
             instance?.cancelPairingInternal()
         }
+    }
+}
+
+private fun android.view.accessibility.AccessibilityNodeInfo.isCheckedCompat(): Boolean {
+    return if (android.os.Build.VERSION.SDK_INT >= 36) {
+        getChecked() == android.view.accessibility.AccessibilityNodeInfo.CHECKED_STATE_TRUE
+    } else {
+        @Suppress("DEPRECATION")
+        isChecked
     }
 }
