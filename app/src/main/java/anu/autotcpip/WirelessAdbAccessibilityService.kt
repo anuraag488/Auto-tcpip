@@ -55,6 +55,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private var lastSessionDeadlineMs: Long = 0L
 
     private val isPairingRunning = AtomicBoolean(false)
+    private val disconnectedNotified = AtomicBoolean(false)
     private var activePairingJob: Job? = null
 
     private val sessionTimeoutRunnable = Runnable {
@@ -94,6 +95,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        disconnectedNotified.set(false)
         instanceRef = WeakReference(this)
         isConnected = true
         DebuggingGuardManager.onAccessibilityServiceConnected(this)
@@ -650,9 +652,18 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         while (current != null && depth < 5) {
             val id = current.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
             if (id.contains("main_switch_bar") || id.contains("switch_bar")) {
-                return current
+                val ownedMatch = if (current === switchNode) {
+                    switchNode
+                } else {
+                    allNodes.firstOrNull { it == current }
+                }
+                if (current !== switchNode) recycleNodeCompat(current)
+                if (ownedMatch != null) return ownedMatch
+                break
             }
-            current = current.parent
+            val next = current.parent
+            if (current !== switchNode) recycleNodeCompat(current)
+            current = next
             depth++
         }
         return allNodes.firstOrNull { node ->
@@ -845,14 +856,25 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         // No-op
     }
 
-    override fun onDestroy() {
-        DebuggingGuardManager.onAccessibilityServiceDisconnected(applicationContext)
-        cancelPairingInternal()
+    private fun markDisconnectedOnce() {
         isConnected = false
         if (instanceRef?.get() === this) {
             instanceRef = null
         }
+        cancelPairingInternal()
         mainHandler.removeCallbacksAndMessages(null)
+        if (disconnectedNotified.compareAndSet(false, true)) {
+            DebuggingGuardManager.onAccessibilityServiceDisconnected(applicationContext)
+        }
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        markDisconnectedOnce()
+        return super.onUnbind(intent)
+    }
+
+    override fun onDestroy() {
+        markDisconnectedOnce()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -888,15 +910,18 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         while (current != null && depth < 4) {
             val id = current.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
             val cls = current.className?.toString()?.lowercase(Locale.ROOT).orEmpty()
-            if (id.contains("action_bar") ||
+            val matched = id.contains("action_bar") ||
                 id.contains("toolbar") ||
                 id.contains("collapsing_toolbar") ||
                 id.contains("app_bar") ||
                 cls.contains("toolbar")
-            ) {
+            if (matched) {
+                if (current !== node) recycleNodeCompat(current)
                 return true
             }
-            current = current.parent
+            val next = current.parent
+            if (current !== node) recycleNodeCompat(current)
+            current = next
             depth++
         }
         return false
@@ -992,8 +1017,13 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         var current: AccessibilityNodeInfo? = node
         var depth = 0
         while (current != null && depth < 4) {
-            if (!current.isEnabled) return false
-            current = current.parent
+            if (!current.isEnabled) {
+                if (current !== node) recycleNodeCompat(current)
+                return false
+            }
+            val next = current.parent
+            if (current !== node) recycleNodeCompat(current)
+            current = next
             depth++
         }
         return true
@@ -1001,25 +1031,35 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
     private fun containsToggleDescendant(root: AccessibilityNodeInfo): Boolean {
         val stack = ArrayDeque<AccessibilityNodeInfo>()
+        val tempNodes = ArrayList<AccessibilityNodeInfo>()
         stack.add(root)
         var visited = 0
-        while (stack.isNotEmpty() && visited < 24) {
-            val n = stack.removeLast()
-            visited++
-            val cls = n.className?.toString().orEmpty()
-            if (n.isCheckable ||
-                cls.endsWith("Switch") ||
-                cls.endsWith("SwitchCompat") ||
-                cls.endsWith("MaterialSwitch") ||
-                cls.endsWith("CheckBox")
-            ) {
-                return true
+        return try {
+            while (stack.isNotEmpty() && visited < 24) {
+                val n = stack.removeLast()
+                visited++
+                val cls = n.className?.toString().orEmpty()
+                if (n.isCheckable ||
+                    cls.endsWith("Switch") ||
+                    cls.endsWith("SwitchCompat") ||
+                    cls.endsWith("MaterialSwitch") ||
+                    cls.endsWith("CheckBox")
+                ) {
+                    return true
+                }
+                for (i in 0 until n.childCount) {
+                    n.getChild(i)?.let { child ->
+                        tempNodes.add(child)
+                        stack.add(child)
+                    }
+                }
             }
-            for (i in 0 until n.childCount) {
-                n.getChild(i)?.let { stack.add(it) }
+            false
+        } finally {
+            for (temp in tempNodes) {
+                recycleNodeCompat(temp)
             }
         }
-        return false
     }
 
     private fun tapRowWithGestureFallback(
@@ -1037,38 +1077,47 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
     private fun clickRowAvoidingSwitch(node: AccessibilityNodeInfo): Boolean {
         var fallbackRowCandidate: AccessibilityNodeInfo? = null
+        val tempAncestors = ArrayList<AccessibilityNodeInfo>()
         var current: AccessibilityNodeInfo? = node
         var depth = 0
 
-        while (current != null && depth < 6) {
-            val cls = current.className?.toString().orEmpty()
-            val isToggleWidget = current.isCheckable ||
-                cls.endsWith("Switch") ||
-                cls.endsWith("SwitchCompat") ||
-                cls.endsWith("MaterialSwitch") ||
-                cls.endsWith("CheckBox") ||
-                cls.endsWith("CompoundButton")
+        return try {
+            while (current != null && depth < 6) {
+                val cls = current.className?.toString().orEmpty()
+                val isToggleWidget = current.isCheckable ||
+                    cls.endsWith("Switch") ||
+                    cls.endsWith("SwitchCompat") ||
+                    cls.endsWith("MaterialSwitch") ||
+                    cls.endsWith("CheckBox") ||
+                    cls.endsWith("CompoundButton")
 
-            if (!isToggleWidget && current.isClickable && current.isEnabled) {
-                if (!containsToggleDescendant(current)) {
-                    if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                        return true
+                if (!isToggleWidget && current.isClickable && current.isEnabled) {
+                    if (!containsToggleDescendant(current)) {
+                        if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                            return true
+                        }
+                    } else if (fallbackRowCandidate == null) {
+                        fallbackRowCandidate = current
                     }
-                } else if (fallbackRowCandidate == null) {
-                    fallbackRowCandidate = current
                 }
+                val parent = current.parent
+                if (parent != null) tempAncestors.add(parent)
+                current = parent
+                depth++
             }
-            current = current.parent
-            depth++
-        }
 
-        if (fallbackRowCandidate != null &&
-            fallbackRowCandidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        ) {
-            return true
-        }
+            if (fallbackRowCandidate != null &&
+                fallbackRowCandidate.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ) {
+                return true
+            }
 
-        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } finally {
+            for (temp in tempAncestors) {
+                recycleNodeCompat(temp)
+            }
+        }
     }
 
     private fun tapNodeCenterGesture(node: AccessibilityNodeInfo): Boolean {
@@ -1203,10 +1252,13 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         while (current != null && depth < 4) {
             if (current.isClickable && current.isEnabled) {
                 if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    if (current !== node) recycleNodeCompat(current)
                     return true
                 }
             }
-            current = current.parent
+            val next = current.parent
+            if (current !== node) recycleNodeCompat(current)
+            current = next
             depth++
         }
         return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)

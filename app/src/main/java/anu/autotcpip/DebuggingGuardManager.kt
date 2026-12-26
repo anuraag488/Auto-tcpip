@@ -276,6 +276,42 @@ object DebuggingGuardManager {
         setUsbDebugDisabledByGuard(context.applicationContext, false)
     }
 
+    /**
+     * Returns the package name of a guarded app if one is currently active in the foreground,
+     * or null when no guarded app is active.
+     */
+    fun getActiveGuardedForegroundPackage(context: Context): String? {
+        val appContext = context.applicationContext
+        if (!isDisableUsbDebugForSelectedAppsEnabled(appContext)) return null
+        val guarded = getUsbDebugGuardPackages(appContext)
+        if (guarded.isEmpty()) return null
+
+        val liveRootPkg = currentForegroundPackageFromService()
+        if (!liveRootPkg.isNullOrEmpty()) {
+            if (liveRootPkg in guarded && liveRootPkg != appContext.packageName) {
+                activeGuardedPackage = liveRootPkg
+                return liveRootPkg
+            }
+            val lowerLive = liveRootPkg.lowercase(Locale.ROOT)
+            val isTransient = liveRootPkg in TRANSIENT_OVERLAY_PACKAGES ||
+                (!cachedDefaultImePackage.isNullOrEmpty() &&
+                    liveRootPkg.equals(cachedDefaultImePackage, ignoreCase = true)) ||
+                lowerLive.contains("inputmethod") ||
+                lowerLive.contains("keyboard") ||
+                lowerLive.contains("gboard")
+            if (!isTransient) {
+                return null
+            }
+        }
+
+        val tracked = activeGuardedPackage
+        return if (!tracked.isNullOrEmpty() && tracked in guarded && tracked != appContext.packageName) {
+            tracked
+        } else {
+            null
+        }
+    }
+
     fun isAutoManageAccessibilityEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, false)
 

@@ -52,7 +52,12 @@ class AdbLogsActivity : AppCompatActivity() {
     private lateinit var tvLogsEmpty: TextView
     private lateinit var lvAdbLogs: ListView
 
-    private val allEntries = ArrayList<AdbLogEntry>()
+    private data class SearchableLogItem(
+        val entry: AdbLogEntry,
+        val searchBlobLower: String
+    )
+
+    private val allEntries = ArrayList<SearchableLogItem>()
     private val filteredEntries = ArrayList<AdbLogEntry>()
     private lateinit var adapter: LogListAdapter
     private var pendingExportEntries: List<AdbLogEntry> = emptyList()
@@ -156,7 +161,24 @@ class AdbLogsActivity : AppCompatActivity() {
     private fun loadLogs() {
         uiScope.launch {
             val loaded = withContext(Dispatchers.IO) {
-                AdbLogStore.getEntries(applicationContext)
+                AdbLogStore.getEntries(applicationContext).map { e ->
+                    val blob = buildString(
+                        e.source.length + e.level.length + (e.command?.length ?: 0) + e.output.length + 4
+                    ) {
+                        append(e.source)
+                        append('\n')
+                        append(e.level)
+                        if (!e.command.isNullOrEmpty()) {
+                            append('\n')
+                            append(e.command)
+                        }
+                        if (e.output.isNotEmpty()) {
+                            append('\n')
+                            append(e.output)
+                        }
+                    }.lowercase(Locale.ROOT)
+                    SearchableLogItem(e, blob)
+                }
             }
             if (isFinishing || isDestroyed) return@launch
             allEntries.clear()
@@ -170,7 +192,13 @@ class AdbLogsActivity : AppCompatActivity() {
         val chipId = cgLogFilter.checkedChipId
 
         filteredEntries.clear()
-        for (e in allEntries) {
+        var errCount = 0
+        var crashCount = 0
+        for (item in allEntries) {
+            val e = item.entry
+            if (e.level == AdbLogStore.LEVEL_ERROR) errCount++
+            else if (e.level == AdbLogStore.LEVEL_CRASH) crashCount++
+
             val matchesChip = when (chipId) {
                 R.id.chipLogErrors -> e.level == AdbLogStore.LEVEL_ERROR || e.level == AdbLogStore.LEVEL_CRASH
                 R.id.chipLogCrashes -> e.level == AdbLogStore.LEVEL_CRASH
@@ -180,19 +208,13 @@ class AdbLogsActivity : AppCompatActivity() {
                 R.id.chipLogAdbSystem -> e.source in ADB_SYSTEM_SOURCES
                 else -> true
             }
-            val matchesQuery = q.isEmpty() ||
-                e.source.lowercase(Locale.ROOT).contains(q) ||
-                e.level.lowercase(Locale.ROOT).contains(q) ||
-                e.command.orEmpty().lowercase(Locale.ROOT).contains(q) ||
-                e.output.lowercase(Locale.ROOT).contains(q)
+            val matchesQuery = q.isEmpty() || item.searchBlobLower.contains(q)
 
             if (matchesChip && matchesQuery) {
                 filteredEntries.add(e)
             }
         }
 
-        val errCount = allEntries.count { it.level == AdbLogStore.LEVEL_ERROR }
-        val crashCount = allEntries.count { it.level == AdbLogStore.LEVEL_CRASH }
         tvLogsCount.text = "Showing ${filteredEntries.size}/${allEntries.size} ($errCount err • $crashCount crash)"
 
         tvLogsEmpty.visibility = if (filteredEntries.isEmpty()) View.VISIBLE else View.GONE
@@ -213,7 +235,7 @@ class AdbLogsActivity : AppCompatActivity() {
         val toExport = if (filteredEntries.isNotEmpty()) {
             ArrayList(filteredEntries)
         } else {
-            ArrayList(allEntries)
+            allEntries.map { it.entry }
         }
         if (toExport.isEmpty()) {
             Toast.makeText(applicationContext, "No logs to export yet", Toast.LENGTH_SHORT).show()

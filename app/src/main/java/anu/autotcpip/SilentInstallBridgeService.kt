@@ -320,7 +320,8 @@ class SilentInstallBridgeService : Service() {
                         onProgress = { pct, step ->
                             if (reportProgress) sendInstallProgress(replyTo, requestId, pct, step)
                         },
-                        onLog = { Log.d(TAG, "[$callerLabel] $it") }
+                        onLog = { Log.d(TAG, "[$callerLabel] $it") },
+                        isBackgroundInstall = true
                     )
 
                     if (!result.success && result.adbUnavailable && allowFallback) {

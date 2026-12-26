@@ -21,8 +21,10 @@ import androidx.core.content.IntentCompat
 import com.google.android.material.color.DynamicColors
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -51,7 +53,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     private lateinit var btnCopyInstallLog: Button
     private lateinit var tvInstallLog: TextView
 
-    private val logLines = ArrayList<String>()
+    private val logLines = ArrayDeque<String>(MAX_LOG_LINES)
     private var uiInitialized: Boolean = false
     private var callingPkgName: String? = null
     private var callingAppLabel: String? = null
@@ -62,6 +64,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     private var pendingSessionAfterPerm: Boolean = false
     private var installedPackageName: String? = null
     private var isInstalling: Boolean = false
+    private var activeInstallJob: Job? = null
 
     private val requestLocalNetworkPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -386,8 +389,13 @@ class PackageInstallerActivity : AppCompatActivity() {
                 val bundle = AdbPackageInstaller.prepareFromUris(
                     context = this@PackageInstallerActivity,
                     uris = uris,
-                    onLog = { line -> runOnUiThread { appendLog(line) } }
+                    onLog = { line -> postUiIfAlive { appendLog(line) } }
                 )
+                if (isFinishing || isDestroyed) {
+                    bundle.cleanup()
+                    return@launch
+                }
+                preparedBundle?.cleanup()
                 preparedBundle = bundle
                 preInstallSnapshot = AdbPackageInstaller.getInstalledPackageSnapshot(
                     this@PackageInstallerActivity,
@@ -407,7 +415,10 @@ class PackageInstallerActivity : AppCompatActivity() {
                 btnStartInstall.isEnabled = true
                 btnInstallNoAdb.isEnabled = true
                 appendLog(if (isUpdate) "Ready to update existing app." else "Ready to install.")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (isFinishing || isDestroyed) return@launch
                 hideProgress()
                 tvPackageTitle.text = "Unable to inspect package"
                 tvInstallerSummary.text = e.message ?: "Unknown error"
@@ -503,21 +514,23 @@ class PackageInstallerActivity : AppCompatActivity() {
         setButtonsBusy(true, "Connecting to local ADB...")
         val options = currentInstallOptions()
 
-        uiScope.launch {
+        activeInstallJob = uiScope.launch {
             val adbResult = AdbPackageInstaller.installBundle(
                 context = this@PackageInstallerActivity,
                 bundle = bundle,
                 options = options,
                 onProgress = { pct, step ->
-                    runOnUiThread {
+                    postUiIfAlive {
                         showDeterminateProgress(pct, step)
                         btnStartInstall.text = step
                     }
                 },
                 onLog = { line ->
-                    runOnUiThread { appendLog(line) }
+                    postUiIfAlive { appendLog(line) }
                 }
             )
+
+            if (isFinishing || isDestroyed) return@launch
 
             if (!adbResult.success &&
                 adbResult.adbUnavailable &&
@@ -565,22 +578,22 @@ class PackageInstallerActivity : AppCompatActivity() {
         setButtonsBusy(true, "Preparing Android PackageInstaller...")
         val options = currentInstallOptions()
 
-        uiScope.launch {
+        activeInstallJob = uiScope.launch {
             val sessionResult = SessionPackageInstaller.installBundle(
                 context = this@PackageInstallerActivity,
                 bundle = bundle,
                 options = options,
                 onProgress = { pct, step ->
-                    runOnUiThread {
+                    postUiIfAlive {
                         showDeterminateProgress(pct, step)
                         btnStartInstall.text = step
                     }
                 },
                 onLog = { line ->
-                    runOnUiThread { appendLog(line) }
+                    postUiIfAlive { appendLog(line) }
                 },
                 onUserConfirmation = { confirmIntent ->
-                    runOnUiThread {
+                    postUiIfAlive {
                         appendLog("Opening Android system install confirmation dialog...")
                         runCatching { startActivity(confirmIntent) }
                             .onFailure { err ->
@@ -590,6 +603,7 @@ class PackageInstallerActivity : AppCompatActivity() {
                 },
                 existingSnapshot = currentSnapshot
             )
+            if (isFinishing || isDestroyed) return@launch
             handleFinalInstallResult(sessionResult)
         }
     }
@@ -675,20 +689,47 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
     }
 
+    private fun postUiIfAlive(block: () -> Unit) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed && uiInitialized) {
+                block()
+            }
+        }
+    }
+
     private fun appendLog(line: String) {
-        logLines.add(line)
-        if (logLines.size > MAX_LOG_LINES) {
-            logLines.removeAt(0)
+        logLines.addLast(line)
+        while (logLines.size > MAX_LOG_LINES) {
+            logLines.removeFirst()
         }
         if (uiInitialized) {
             tvInstallLog.text = logLines.joinToString("\n")
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        MainActivity.onUiActivityStarted()
+    }
+
+    override fun onStop() {
+        MainActivity.onUiActivityStopped()
+        super.onStop()
+    }
+
     override fun onDestroy() {
-        uiScope.cancel()
-        preparedBundle?.cleanup()
+        val bundleToClean = preparedBundle
         preparedBundle = null
+        val job = activeInstallJob
+        activeInstallJob = null
+        uiScope.cancel()
+        if (bundleToClean != null) {
+            if (job != null && job.isActive) {
+                job.invokeOnCompletion { bundleToClean.cleanup() }
+            } else {
+                bundleToClean.cleanup()
+            }
+        }
         super.onDestroy()
     }
 
@@ -711,3 +752,4 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
     }
 }
+

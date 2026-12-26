@@ -29,7 +29,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 
 class PackageInstallService : Service() {
@@ -44,8 +43,10 @@ class PackageInstallService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var notificationManager: NotificationManager
 
-    private val pendingQueue = ConcurrentLinkedQueue<QueuedInstall>()
+    private val queueLock = Any()
+    private val pendingQueue = ArrayDeque<QueuedInstall>()
     private var workerJob: Job? = null
+    private var lastStartId: Int = 0
     private var lastProgressNotifyMs: Long = 0L
     @Volatile
     private var isForegroundActive: Boolean = false
@@ -59,12 +60,15 @@ class PackageInstallService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        synchronized(queueLock) { lastStartId = startId }
         when (intent?.action) {
             ACTION_CANCEL -> {
                 val shouldNotify = currentJobShowNotifications
-                pendingQueue.clear()
-                workerJob?.cancel()
-                workerJob = null
+                val jobToCancel = synchronized(queueLock) {
+                    pendingQueue.clear()
+                    workerJob.also { workerJob = null }
+                }
+                jobToCancel?.cancel()
                 if (shouldNotify) {
                     postResultNotification(
                         title = "Installation cancelled",
@@ -96,19 +100,24 @@ class PackageInstallService : Service() {
                 }
 
                 if (uris.isEmpty()) {
-                    if (workerJob?.isActive != true) {
+                    val idle = synchronized(queueLock) { workerJob?.isActive != true && pendingQueue.isEmpty() }
+                    if (idle) {
                         if (isForegroundActive) {
                             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                             isForegroundActive = false
                         }
-                        stopSelf()
+                        stopSelf(startId)
                     }
                     return START_NOT_STICKY
                 }
 
                 val callerPkg = intent.getStringExtra(EXTRA_CALLING_PACKAGE)
-                pendingQueue.add(QueuedInstall(uris, callerPkg, showNotifications))
-                ensureWorkerRunning()
+                synchronized(queueLock) {
+                    pendingQueue.addLast(QueuedInstall(uris, callerPkg, showNotifications))
+                    if (workerJob?.isActive != true) {
+                        workerJob = startQueueWorkerLocked()
+                    }
+                }
             }
         }
         return START_NOT_STICKY
@@ -128,27 +137,54 @@ class PackageInstallService : Service() {
         return result.distinct()
     }
 
-    private fun ensureWorkerRunning() {
-        if (workerJob?.isActive == true) return
-        workerJob = serviceScope.launch {
+    private fun startQueueWorkerLocked(): Job {
+        return serviceScope.launch {
+            var stopIdToFinish: Int? = null
             try {
                 AdbPackageInstaller.cleanupStaleTempDirs(applicationContext)
                 while (true) {
-                    val item = pendingQueue.poll() ?: break
+                    val item = synchronized(queueLock) {
+                        if (pendingQueue.isEmpty()) {
+                            workerJob = null
+                            stopIdToFinish = lastStartId
+                            null
+                        } else {
+                            pendingQueue.removeFirst()
+                        }
+                    } ?: break
                     processInstallJob(item)
                 }
             } catch (e: CancellationException) {
                 Log.i(TAG, "Background install queue cancelled.")
                 throw e
             } finally {
-                if (isForegroundActive) {
-                    ServiceCompat.stopForeground(
-                        this@PackageInstallService,
-                        ServiceCompat.STOP_FOREGROUND_REMOVE
-                    )
-                    isForegroundActive = false
+                val shouldStop = synchronized(queueLock) {
+                    if (pendingQueue.isEmpty()) {
+                        if (workerJob?.isActive != true) workerJob = null
+                        true
+                    } else {
+                        workerJob = startQueueWorkerLocked()
+                        false
+                    }
                 }
-                stopSelf()
+                if (shouldStop) {
+                    val targetStopId = stopIdToFinish ?: synchronized(queueLock) { lastStartId }
+                    mainHandler.post {
+                        val stillIdle = synchronized(queueLock) {
+                            pendingQueue.isEmpty() && workerJob?.isActive != true
+                        }
+                        if (stillIdle) {
+                            if (isForegroundActive) {
+                                ServiceCompat.stopForeground(
+                                    this@PackageInstallService,
+                                    ServiceCompat.STOP_FOREGROUND_REMOVE
+                                )
+                                isForegroundActive = false
+                            }
+                            stopSelf(targetStopId)
+                        }
+                    }
+                }
             }
         }
     }
@@ -223,7 +259,8 @@ class PackageInstallService : Service() {
                         )
                     }
                 },
-                onLog = { Log.d(TAG, it) }
+                onLog = { Log.d(TAG, it) },
+                isBackgroundInstall = true
             )
 
             // Fallback to Android PackageInstaller (no root/Shizuku) when ADB isn't available
@@ -508,8 +545,11 @@ class PackageInstallService : Service() {
     override fun onTimeout(startId: Int) {
         AdbLogStore.logError(applicationContext, "Installer", "PackageInstallService.onTimeout", "Background install exceeded Android short-service time limit.", exitCode = 124)
         val shouldNotify = currentJobShowNotifications
-        pendingQueue.clear()
-        workerJob?.cancel()
+        val jobToCancel = synchronized(queueLock) {
+            pendingQueue.clear()
+            workerJob.also { workerJob = null }
+        }
+        jobToCancel?.cancel()
         if (shouldNotify) {
             postResultNotification(
                 title = "Installation timed out",
@@ -525,8 +565,11 @@ class PackageInstallService : Service() {
     }
 
     override fun onDestroy() {
-        pendingQueue.clear()
-        workerJob?.cancel()
+        val jobToCancel = synchronized(queueLock) {
+            pendingQueue.clear()
+            workerJob.also { workerJob = null }
+        }
+        jobToCancel?.cancel()
         mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
         super.onDestroy()

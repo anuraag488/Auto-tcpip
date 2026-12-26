@@ -60,7 +60,7 @@ object AdbLogStore {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val crashHandlerInstalled = AtomicBoolean(false)
 
-    private var cachedEntries: MutableList<AdbLogEntry>? = null
+    private var cachedEntries: ArrayDeque<AdbLogEntry>? = null
     private var flushDirty = false
     private var flushJob: Job? = null
 
@@ -220,9 +220,9 @@ object AdbLogStore {
 
         val snapshotForImmediateWrite: List<AdbLogEntry>? = synchronized(stateLock) {
             val list = getOrLoadEntriesLocked(appContext)
-            list.add(0, entry)
+            list.addFirst(entry)
             while (list.size > MAX_ENTRIES) {
-                list.removeAt(list.size - 1)
+                list.removeLast()
             }
             if (level == LEVEL_CRASH) {
                 flushDirty = false
@@ -277,7 +277,7 @@ object AdbLogStore {
             flushDirty = false
             flushJob?.cancel()
             flushJob = null
-            cachedEntries = ArrayList()
+            cachedEntries = ArrayDeque()
         }
         synchronized(diskLock) {
             runCatching {
@@ -375,9 +375,9 @@ object AdbLogStore {
         }
     }
 
-    private fun getOrLoadEntriesLocked(context: Context): MutableList<AdbLogEntry> {
+    private fun getOrLoadEntriesLocked(context: Context): ArrayDeque<AdbLogEntry> {
         cachedEntries?.let { return it }
-        val loaded = readEntriesFromDisk(context).toMutableList()
+        val loaded = ArrayDeque(readEntriesFromDisk(context))
         cachedEntries = loaded
         return loaded
     }
@@ -442,3 +442,4 @@ object AdbLogStore {
         }
     }
 }
+

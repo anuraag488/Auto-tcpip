@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -119,6 +120,12 @@ object AdbPackageInstaller {
 
     private val SAFE_PKG_REGEX = Regex("""^[A-Za-z0-9._]+$""")
     private val SAFE_OBB_NAME_REGEX = Regex("""^[A-Za-z0-9._-]+\.obb$""", RegexOption.IGNORE_CASE)
+    private val BASE_MASTER_INDEXED_REGEX = Regex("""base-master_\d+\.apk""")
+    private val OBB_PATH_REGEX = Regex("""Android/obb/([^/]+)/([^/]+\.obb)$""", RegexOption.IGNORE_CASE)
+    private val SESSION_ID_REGEX = Regex("""\[(\d+)]""")
+    private val MASTER_VARIANT_REGEX = Regex("""^base-master(?:_(\d+))?\.apk$""", RegexOption.IGNORE_CASE)
+    private val VARIANT_SUFFIX_REGEX = Regex("""^(.+?)(?:_(\d+))?\.apk$""", RegexOption.IGNORE_CASE)
+    private val UNSAFE_FILENAME_REGEX = Regex("""[^A-Za-z0-9._-]""")
 
     private val ABI_PATTERNS = listOf(
         Regex("""arm64[-_]?v8a""", RegexOption.IGNORE_CASE) to "arm64-v8a",
@@ -315,7 +322,7 @@ object AdbPackageInstaller {
             val baseEntry = apkEntries.firstOrNull { entry ->
                 val lower = entry.name.substringAfterLast('/').lowercase(Locale.ROOT)
                 lower == "base.apk" || lower == "base-master.apk" ||
-                    lower.matches(Regex("""base-master_\d+\.apk""")) || lower == "universal.apk"
+                    BASE_MASTER_INDEXED_REGEX.matches(lower) || lower == "universal.apk"
             } ?: apkEntries.maxByOrNull { it.uncompressedSize }
 
             if (baseEntry != null) {
@@ -585,8 +592,7 @@ object AdbPackageInstaller {
                             val exp = expansions.optJSONObject(i) ?: continue
                             val fileRel = exp.optString("file").trimStart('/')
                             val installPath = exp.optString("install_path").trimStart('/')
-                            val obbMatch = Regex("""Android/obb/([^/]+)/([^/]+\.obb)$""", RegexOption.IGNORE_CASE)
-                                .find(installPath)
+                            val obbMatch = OBB_PATH_REGEX.find(installPath)
                             if (fileRel.isNotEmpty() && obbMatch != null) {
                                 manifestExpansions[fileRel.lowercase(Locale.ROOT)] =
                                     obbMatch.groupValues[1] to obbMatch.groupValues[2]
@@ -626,7 +632,7 @@ object AdbPackageInstaller {
                     val lower = baseName.lowercase(Locale.ROOT)
                     val isBase = lower == "base.apk" ||
                         lower == "base-master.apk" ||
-                        lower.matches(Regex("""base-master_\d+\.apk""")) ||
+                        BASE_MASTER_INDEXED_REGEX.matches(lower) ||
                         lower == "universal.apk" ||
                         (jsonPackageName?.let { lower == "${it.lowercase(Locale.ROOT)}.apk" } == true)
 
@@ -645,8 +651,7 @@ object AdbPackageInstaller {
                 } else if (name.endsWith(".obb", ignoreCase = true)) {
                     val obbSize = resolveEntrySize(openArchive, entry)
                     val fromManifest = manifestExpansions[name.trimStart('/').lowercase(Locale.ROOT)]
-                    val fromPath = Regex("""Android/obb/([^/]+)/([^/]+\.obb)$""", RegexOption.IGNORE_CASE)
-                        .find(name)
+                    val fromPath = OBB_PATH_REGEX.find(name)
                         ?.let { it.groupValues[1] to it.groupValues[2] }
                     val fallbackPkg = jsonPackageName?.let { pkg ->
                         pkg to name.substringAfterLast('/')
@@ -1059,9 +1064,19 @@ object AdbPackageInstaller {
         bundle: PreparedPackageBundle,
         options: InstallOptions,
         onProgress: (percent: Int, step: String) -> Unit,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        isBackgroundInstall: Boolean = false,
+        restoreUsbDebugIfOriginallyOff: Boolean = true
     ): InstallResult = LocalAdbCommandRunner.withExclusiveAdbAccess(context) {
-        installBundleInternal(context, bundle, options, onProgress, onLog)
+        installBundleInternal(
+            context = context,
+            bundle = bundle,
+            options = options,
+            onProgress = onProgress,
+            onLog = onLog,
+            isBackgroundInstall = isBackgroundInstall,
+            restoreUsbDebugIfOriginallyOff = restoreUsbDebugIfOriginallyOff
+        )
     }
 
     private suspend fun installBundleInternal(
@@ -1069,7 +1084,9 @@ object AdbPackageInstaller {
         bundle: PreparedPackageBundle,
         options: InstallOptions,
         onProgress: (percent: Int, step: String) -> Unit,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        isBackgroundInstall: Boolean = false,
+        restoreUsbDebugIfOriginallyOff: Boolean = true
     ): InstallResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val apksToInstall = if (options.installAllSplits) bundle.allApks else bundle.filteredApks
@@ -1077,23 +1094,41 @@ object AdbPackageInstaller {
             return@withContext InstallResult(false, bundle.packageName, "No APK files selected for installation.")
         }
 
+        val usbDebugWasEnabled = AdbConnectionManager.isAdbEnabled(appContext)
+        val devOptionsWasEnabled = DebuggingGuardManager.isDeveloperOptionsEnabled(appContext)
+        val shouldRestoreUsbDebug = restoreUsbDebugIfOriginallyOff && !usbDebugWasEnabled
+
+        if (isBackgroundInstall && !usbDebugWasEnabled) {
+            val activeGuardedPkg = DebuggingGuardManager.getActiveGuardedForegroundPackage(appContext)
+            if (activeGuardedPkg != null) {
+                val msg = "Skipped ADB install: USB debugging is off while guarded app '$activeGuardedPkg' is in the foreground."
+                onLog(msg)
+                AdbLogStore.logInfo(
+                    appContext,
+                    "Installer",
+                    "skip ADB (${bundle.packageName ?: bundle.displayTitle})",
+                    msg,
+                    exitCode = 0
+                )
+                return@withContext InstallResult(
+                    success = false,
+                    packageName = bundle.packageName,
+                    message = msg,
+                    adbUnavailable = true
+                )
+            }
+        }
+
         val totalBytes = apksToInstall.sumOf { it.sizeBytes } + bundle.obbFiles.sumOf { it.sizeBytes }
         var streamedSoFar = 0L
 
-        onProgress(2, "Connecting to local ADB...")
         val manager = AdbConnectionManager.getInstance(appContext)
-        var endpoint = ensureAdbReadyForInstall(appContext, manager, onLog)
-            ?: return@withContext InstallResult(
-                success = false,
-                packageName = bundle.packageName,
-                message = "Could not connect to local ADB (port 5555 or Wireless Debugging). Open the app and enable tcpip 5555 first.",
-                adbUnavailable = true
-            ).also { AdbLogStore.logError(appContext, "Installer", "connect ADB (${bundle.packageName ?: bundle.displayTitle})", it.message) }
-
+        var endpoint: AdbEndpoint? = null
         var shell: PersistentAdbShell? = null
         var sessionId: String? = null
+        var selfUpdateDetached = false
 
-        suspend fun openPersistentShell(): PersistentAdbShell {
+        suspend fun openPersistentShell(targetEndpoint: AdbEndpoint): PersistentAdbShell {
             val openJob = watchdogScope.async {
                 manager.openStream("exec:sh -s")
             }
@@ -1101,33 +1136,48 @@ object AdbPackageInstaller {
             if (adbStream == null) {
                 runCatching { manager.disconnect() }
                 openJob.cancel()
-                throw IOException("Timed out opening exec:sh -s on ${endpoint.describe()}.")
+                throw IOException("Timed out opening exec:sh -s on ${targetEndpoint.describe()}.")
             }
             return PersistentAdbShell(adbStream)
         }
 
         return@withContext try {
+            onProgress(2, "Connecting to local ADB...")
+            val readyEndpoint = ensureAdbReadyForInstall(
+                context = appContext,
+                manager = manager,
+                onLog = onLog,
+                notifyGuardExternalReenable = !shouldRestoreUsbDebug
+            ) ?: return@withContext InstallResult(
+                success = false,
+                packageName = bundle.packageName,
+                message = "Could not connect to local ADB (port 5555 or Wireless Debugging). Open the app and enable tcpip 5555 first.",
+                adbUnavailable = true
+            ).also { AdbLogStore.logError(appContext, "Installer", "connect ADB (${bundle.packageName ?: bundle.displayTitle})", it.message) }
+            endpoint = readyEndpoint
             onProgress(5, "Creating install session...")
             val createCmd = buildInstallCreateCommand(options, apksToInstall.sumOf { it.sizeBytes })
             onLog("> $createCmd")
 
+            var activeEndpoint = readyEndpoint
             var createOutput = try {
-                val opened = openPersistentShell()
+                val opened = openPersistentShell(activeEndpoint)
                 shell = opened
                 opened.runCommand(createCmd, STEP_TIMEOUT_MS)
             } catch (firstErr: Exception) {
-                if (endpoint is AdbEndpoint.Tcp) {
-                    onLog("Failed on ${endpoint.describe()} (${firstErr.message}); retrying via Wireless ADB (mDNS)...")
+                if (activeEndpoint is AdbEndpoint.Tcp) {
+                    onLog("Failed on ${activeEndpoint.describe()} (${firstErr.message}); retrying via Wireless ADB (mDNS)...")
                     runCatching { shell?.close() }
                     shell = null
                     runCatching { manager.disconnect() }
                     if (!connectToEndpoint(appContext, manager, AdbEndpoint.AutoMdns)) {
                         throw firstErr
                     }
-                    endpoint = AdbEndpoint.AutoMdns
-                val opened = openPersistentShell()
-                shell = opened
-                opened.runCommand(createCmd, STEP_TIMEOUT_MS)
+                    activeEndpoint = AdbEndpoint.AutoMdns
+                    endpoint = activeEndpoint
+                    val opened = openPersistentShell(activeEndpoint)
+                    shell = opened
+                    opened.runCommand(createCmd, STEP_TIMEOUT_MS)
                 } else {
                     throw firstErr
                 }
@@ -1135,11 +1185,11 @@ object AdbPackageInstaller {
 
             onLog(createOutput.ifEmpty { "(no output)" })
 
-            val match = Regex("""\[(\d+)]""").find(createOutput)
+            val match = SESSION_ID_REGEX.find(createOutput)
             val parsedSessionId = match?.groupValues?.getOrNull(1)
             sessionId = parsedSessionId
             if (parsedSessionId.isNullOrEmpty() || !createOutput.contains("Success", ignoreCase = true)) {
-                AdbLogStore.logError(appContext, "Installer", createCmd, createOutput.ifEmpty { "empty response" }, exitCode = 1, endpoint = endpoint.describe())
+                AdbLogStore.logError(appContext, "Installer", createCmd, createOutput.ifEmpty { "empty response" }, exitCode = 1, endpoint = activeEndpoint.describe())
                 return@withContext InstallResult(
                     success = false,
                     packageName = bundle.packageName,
@@ -1147,7 +1197,7 @@ object AdbPackageInstaller {
                 )
             }
 
-            AdbLogStore.logDebug(appContext, "Installer", createCmd, createOutput, exitCode = 0, endpoint = endpoint.describe())
+            AdbLogStore.logDebug(appContext, "Installer", createCmd, createOutput, exitCode = 0, endpoint = activeEndpoint.describe())
             val activeShell = shell ?: error("ADB shell unavailable")
 
             for ((idx, item) in apksToInstall.withIndex()) {
@@ -1185,7 +1235,7 @@ object AdbPackageInstaller {
                 onLog(writeResponse.ifEmpty { "(no output)" })
 
                 if (!writeResponse.contains("Success", ignoreCase = true)) {
-                    AdbLogStore.logError(appContext, "Installer", writeCmd, writeResponse.ifEmpty { "empty response" }, exitCode = 1, endpoint = endpoint.describe())
+                    AdbLogStore.logError(appContext, "Installer", writeCmd, writeResponse.ifEmpty { "empty response" }, exitCode = 1, endpoint = activeEndpoint.describe())
                     abandonSessionQuietly(activeShell, parsedSessionId)
                     sessionId = null
                     return@withContext InstallResult(
@@ -1219,7 +1269,7 @@ object AdbPackageInstaller {
                         onProgress(pct, "Copying OBB ${obb.fileName} ($pct%)...")
                     }
                     onLog("OBB result: ${obbResponse.ifEmpty { "(no output)" }}")
-                    AdbLogStore.logDebug(appContext, "Installer", "copy OBB ${obb.fileName}", obbResponse.ifEmpty { "(no output)" }, endpoint = endpoint.describe())
+                    AdbLogStore.logDebug(appContext, "Installer", "copy OBB ${obb.fileName}", obbResponse.ifEmpty { "(no output)" }, endpoint = activeEndpoint.describe())
                 }
             }
 
@@ -1231,19 +1281,30 @@ object AdbPackageInstaller {
                 val prevVer = appContext.readSelfVersionLabel()
                 AdbConnectionManager.markSelfUpdatePending(appContext, prevVer)
 
+                val postCommitRestore = if (shouldRestoreUsbDebug) {
+                    buildString {
+                        append("; settings put global adb_enabled 0")
+                        if (!devOptionsWasEnabled) {
+                            append("; settings put global development_settings_enabled 0")
+                        }
+                    }
+                } else {
+                    ""
+                }
                 val detachedCommitCmd =
                     "if command -v setsid >/dev/null 2>&1; then " +
-                        "setsid sh -c 'trap \"\" HUP PIPE; sleep 1; cmd package install-commit $parsedSessionId' </dev/null >/dev/null 2>&1 & " +
-                        "else (trap '' HUP PIPE; sleep 1; cmd package install-commit $parsedSessionId) </dev/null >/dev/null 2>&1 & fi; " +
+                        "setsid sh -c 'trap \"\" HUP PIPE; sleep 1; cmd package install-commit $parsedSessionId$postCommitRestore' </dev/null >/dev/null 2>&1 & " +
+                        "else (trap '' HUP PIPE; sleep 1; cmd package install-commit $parsedSessionId$postCommitRestore) </dev/null >/dev/null 2>&1 & fi; " +
                         "echo DETACHED"
 
                 onLog("Self-update detected (${appContext.packageName}); detaching install-commit $parsedSessionId...")
                 val detachOut = activeShell.runCommand(detachedCommitCmd, STEP_TIMEOUT_MS)
                 onLog(detachOut.ifEmpty { "(no output)" })
 
-                AdbLogStore.append(appContext, if (detachOut.contains("DETACHED", ignoreCase = true)) AdbLogStore.LEVEL_INFO else AdbLogStore.LEVEL_ERROR, "Installer", "detached install-commit $parsedSessionId (${bundle.packageName})", if (detachOut.contains("DETACHED", ignoreCase = true)) 0 else 1, endpoint.describe(), detachOut.ifEmpty { "(no output)" })
+                AdbLogStore.append(appContext, if (detachOut.contains("DETACHED", ignoreCase = true)) AdbLogStore.LEVEL_INFO else AdbLogStore.LEVEL_ERROR, "Installer", "detached install-commit $parsedSessionId (${bundle.packageName})", if (detachOut.contains("DETACHED", ignoreCase = true)) 0 else 1, activeEndpoint.describe(), detachOut.ifEmpty { "(no output)" })
                 if (detachOut.contains("DETACHED", ignoreCase = true)) {
                     sessionId = null
+                    selfUpdateDetached = true
                     onProgress(100, "Finalizing self-update...")
                     return@withContext InstallResult(
                         success = true,
@@ -1268,7 +1329,7 @@ object AdbPackageInstaller {
             onLog("> $commitCmd")
             val commitOutput = activeShell.runCommand(commitCmd, COMMIT_TIMEOUT_MS)
             val commitOk = commitOutput.contains("Success", ignoreCase = true)
-            AdbLogStore.append(appContext, if (commitOk) AdbLogStore.LEVEL_INFO else AdbLogStore.LEVEL_ERROR, "Installer", "$commitCmd (${bundle.packageName ?: bundle.displayTitle})", if (commitOk) 0 else 1, endpoint.describe(), commitOutput.ifEmpty { "(no output)" })
+            AdbLogStore.append(appContext, if (commitOk) AdbLogStore.LEVEL_INFO else AdbLogStore.LEVEL_ERROR, "Installer", "$commitCmd (${bundle.packageName ?: bundle.displayTitle})", if (commitOk) 0 else 1, activeEndpoint.describe(), commitOutput.ifEmpty { "(no output)" })
             onLog(commitOutput.ifEmpty { "(no output)" })
 
             if (commitOutput.contains("Success", ignoreCase = true)) {
@@ -1294,26 +1355,77 @@ object AdbPackageInstaller {
             }
         } catch (e: CancellationException) {
             runCatching { shell?.close() }
-            sessionId?.let { abandonSessionFresh(appContext, manager, endpoint, it) }
+            shell = null
+            val ep = endpoint
+            if (ep != null) {
+                sessionId?.let { id ->
+                    withContext(NonCancellable) {
+                        withTimeoutOrNull(5_000L) {
+                            abandonSessionFresh(appContext, manager, ep, id)
+                        }
+                    }
+                }
+            }
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Install error", e)
             val errMsg = e.message.orEmpty()
+            val epLabel = endpoint?.describe()
             if (errMsg.contains("ADB shell closed", ignoreCase = true) || errMsg.contains("Stream closed", ignoreCase = true) || errMsg.contains("Broken pipe", ignoreCase = true)) {
-                AdbLogStore.logShellCrash(appContext, "Installer", "install ${bundle.packageName ?: bundle.displayTitle}", errMsg.ifBlank { "ADB shell closed unexpectedly during install" }, endpoint = endpoint.describe(), throwable = e)
+                AdbLogStore.logShellCrash(appContext, "Installer", "install ${bundle.packageName ?: bundle.displayTitle}", errMsg.ifBlank { "ADB shell closed unexpectedly during install" }, endpoint = epLabel, throwable = e)
             } else {
-                AdbLogStore.logError(appContext, "Installer", "install ${bundle.packageName ?: bundle.displayTitle}", errMsg.ifBlank { e.javaClass.simpleName }, exitCode = -1, endpoint = endpoint.describe())
+                AdbLogStore.logError(appContext, "Installer", "install ${bundle.packageName ?: bundle.displayTitle}", errMsg.ifBlank { e.javaClass.simpleName }, exitCode = -1, endpoint = epLabel)
             }
             runCatching { shell?.close() }
-            sessionId?.let { abandonSessionFresh(appContext, manager, endpoint, it) }
+            shell = null
+            val ep = endpoint
+            if (ep != null) {
+                sessionId?.let { abandonSessionFresh(appContext, manager, ep, it) }
+            }
             InstallResult(
                 success = false,
                 packageName = bundle.packageName,
                 message = e.message ?: "Unknown installation error"
             )
         } finally {
+            if (shouldRestoreUsbDebug && !selfUpdateDetached &&
+                !AdbConnectionManager.hasWriteSecureSettings(appContext) &&
+                AdbConnectionManager.isAdbEnabled(appContext)
+            ) {
+                val activeShell = shell
+                if (activeShell != null) {
+                    withContext(NonCancellable) {
+                        runCatching {
+                            val cmd = if (!devOptionsWasEnabled) {
+                                "settings put global adb_enabled 0; settings put global development_settings_enabled 0"
+                            } else {
+                                "settings put global adb_enabled 0"
+                            }
+                            activeShell.runCommand(cmd, 5_000L)
+                        }
+                    }
+                }
+            }
             runCatching { shell?.close() }
             runCatching { manager.disconnect() }
+            if (shouldRestoreUsbDebug && !selfUpdateDetached && AdbConnectionManager.isAdbEnabled(appContext)) {
+                withContext(NonCancellable) {
+                    val restoredOff = AdbConnectionManager.restoreUsbDebuggingOffAfterTemporaryEnable(
+                        context = appContext,
+                        restoreDeveloperOptionsOff = !devOptionsWasEnabled
+                    )
+                    if (restoredOff) {
+                        onLog("Restored USB debugging back OFF (was off before install).")
+                        AdbLogStore.logInfo(
+                            appContext,
+                            "Installer",
+                            "adb_enabled=0 (restore)",
+                            "Restored USB debugging back OFF after install.",
+                            exitCode = 0
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1525,7 +1637,8 @@ object AdbPackageInstaller {
     private suspend fun ensureAdbReadyForInstall(
         context: Context,
         manager: AbsAdbConnectionManager,
-        onLog: (String) -> Unit
+        onLog: (String) -> Unit,
+        notifyGuardExternalReenable: Boolean = true
     ): AdbEndpoint? {
         var portOpen = AdbConnectionManager.isTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT)
         if (!portOpen &&
@@ -1534,8 +1647,9 @@ object AdbPackageInstaller {
         ) {
             onLog("Port 5555 is closed and USB debugging is off; enabling USB debugging to reopen port 5555 offline...")
             portOpen = AdbConnectionManager.tryReopenTcpipViaUsbDebugging(
-                context,
-                AdbConnectionManager.DEFAULT_TCPIP_PORT
+                context = context,
+                port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
+                notifyGuardExternalReenable = notifyGuardExternalReenable
             )
         }
 
@@ -1543,7 +1657,11 @@ object AdbPackageInstaller {
             onLog("Port 5555 is open; connecting to 127.0.0.1:5555...")
             val tcp = AdbEndpoint.Tcp("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
             if (connectToEndpoint(context, manager, tcp)) {
-                AdbConnectionManager.ensureAdbEnabled(context, manager)
+                AdbConnectionManager.ensureAdbEnabled(
+                    context = context,
+                    connectedManager = manager,
+                    notifyGuardExternalReenable = notifyGuardExternalReenable
+                )
                 AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
                 return tcp
             }
@@ -1583,7 +1701,10 @@ object AdbPackageInstaller {
             runCatching { manager.disconnect() }
 
             if (AdbConnectionManager.waitForTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT, 8_000L)) {
-                AdbConnectionManager.ensureAdbEnabled(context)
+                AdbConnectionManager.ensureAdbEnabled(
+                    context = context,
+                    notifyGuardExternalReenable = notifyGuardExternalReenable
+                )
                 val tcp = AdbEndpoint.Tcp("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
                 if (connectToEndpoint(context, manager, tcp)) {
                     AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
@@ -1648,17 +1769,15 @@ object AdbPackageInstaller {
     ): List<StagedApkItem> {
         if (allApks.size <= 1) return allApks
 
-        val masterVariantRegex = Regex("""^base-master(?:_(\d+))?\.apk$""", RegexOption.IGNORE_CASE)
         val masterVariants = allApks.mapNotNull { item ->
-            masterVariantRegex.matchEntire(item.sourceLabel)?.let { m ->
+            MASTER_VARIANT_REGEX.matchEntire(item.sourceLabel)?.let { m ->
                 m.groupValues[1].toIntOrNull() ?: 1
             }
         }.distinct()
-        val variantSuffixRegex = Regex("""^(.+?)(?:_(\d+))?\.apk$""", RegexOption.IGNORE_CASE)
         val workingApks = if (masterVariants.size >= 2) {
             val targetNum = masterVariants.maxOrNull() ?: 1
             allApks.filter { item ->
-                val num = variantSuffixRegex.matchEntire(item.sourceLabel)?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 1
+                val num = VARIANT_SUFFIX_REGEX.matchEntire(item.sourceLabel)?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 1
                 num == targetNum
             }.ifEmpty { allApks }
         } else {
@@ -1859,7 +1978,7 @@ object AdbPackageInstaller {
     }
 
     private fun sanitizeFileName(raw: String): String {
-        val clean = raw.substringAfterLast('/').replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+        val clean = raw.substringAfterLast('/').replace(UNSAFE_FILENAME_REGEX, "_")
         return clean.ifBlank { "package.apk" }
     }
 

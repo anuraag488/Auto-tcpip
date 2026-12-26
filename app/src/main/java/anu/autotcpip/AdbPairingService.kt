@@ -15,11 +15,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.RemoteInput
 import androidx.core.app.ServiceCompat
 import io.github.muntashirakon.adb.android.AdbMdns
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AdbPairingService : Service() {
 
@@ -29,6 +31,7 @@ class AdbPairingService : Service() {
     private var adbMdns: AdbMdns? = null
     private var discoveredHost: String? = null
     private var discoveredPort: Int = -1
+    private val pairingInProgress = AtomicBoolean(false)
 
     override fun onCreate() {
         super.onCreate()
@@ -80,6 +83,7 @@ class AdbPairingService : Service() {
     }
 
     private fun handlePairingCode(intent: Intent) {
+        if (!pairingInProgress.compareAndSet(false, true)) return
         val code = RemoteInput.getResultsFromIntent(intent)
             ?.getCharSequence(KEY_PAIRING_CODE)
             ?.toString()
@@ -89,6 +93,7 @@ class AdbPairingService : Service() {
         val port = intent.getIntExtra(EXTRA_PORT, discoveredPort)
 
         if (code.isNullOrEmpty() || host.isNullOrEmpty() || port <= 0) {
+            pairingInProgress.set(false)
             postFinalNotification("Pairing failed", "Missing pairing code or port.")
             stopSelf()
             return
@@ -125,10 +130,13 @@ class AdbPairingService : Service() {
                     }
                     postFinalNotification(title, setup.detail)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Pairing error", e)
                 postFinalNotification("Pairing error", e.message ?: "Unknown error")
             } finally {
+                pairingInProgress.set(false)
                 stopSelf()
             }
         }

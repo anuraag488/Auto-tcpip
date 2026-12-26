@@ -108,22 +108,6 @@ object LocalAdbCommandRunner {
         }
     }
 
-    /**
-     * Releases the cached persistent shell under the shared ADB transport lock.
-     */
-    suspend fun releaseSession(context: Context? = null) {
-        val appContext = context?.applicationContext
-        withAdbLock {
-            tearDownSessionLocked(
-                manager = if (cachedShell != null && appContext != null) {
-                    AdbConnectionManager.getInstance(appContext)
-                } else {
-                    null
-                }
-            )
-        }
-    }
-
     private fun tearDownSessionLocked(manager: AbsAdbConnectionManager?) {
         idleCloseJob?.cancel()
         idleCloseJob = null

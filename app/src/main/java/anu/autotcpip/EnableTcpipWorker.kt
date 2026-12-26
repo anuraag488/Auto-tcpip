@@ -65,7 +65,19 @@ class EnableTcpipWorker(
         var keepProgressNotificationOnExit = false
         val manager = AdbConnectionManager.getInstance(applicationContext)
 
+        val isAutoBackground = inputData.getBoolean(KEY_IS_BACKGROUND_AUTO, false)
+
         return try {
+            if (isAutoBackground && !AdbConnectionManager.isAdbEnabled(applicationContext)) {
+                val guardedPkg = DebuggingGuardManager.getActiveGuardedForegroundPackage(applicationContext)
+                if (guardedPkg != null) {
+                    val skipMsg = "Skipped background TCP/IP reopen: guarded app '$guardedPkg' is in the foreground."
+                    Log.i(TAG, skipMsg)
+                    AdbLogStore.logInfo(applicationContext, "TcpipWorker", "skip (App Guard)", skipMsg, exitCode = 0)
+                    return Result.success(workDataOf(KEY_RESULT_MESSAGE to skipMsg))
+                }
+            }
+
             updateProgress("Checking if ADB TCP port 5555 is already open...")
 
             if (AdbConnectionManager.isTcpipPortOpen(applicationContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {

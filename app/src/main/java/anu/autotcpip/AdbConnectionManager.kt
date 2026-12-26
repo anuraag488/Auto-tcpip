@@ -549,7 +549,8 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         suspend fun ensureAdbEnabled(
             context: Context,
-            connectedManager: AbsAdbConnectionManager? = null
+            connectedManager: AbsAdbConnectionManager? = null,
+            notifyGuardExternalReenable: Boolean = true
         ): Boolean = withContext(Dispatchers.IO) {
             val appContext = context.applicationContext
             if (isAdbEnabled(appContext)) {
@@ -567,6 +568,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     Log.w(TAG, "Failed writing Settings.Global.ADB_ENABLED=1: ${err.message}")
                 }
                 if (isAdbEnabled(appContext)) {
+                    if (notifyGuardExternalReenable) {
+                        DebuggingGuardManager.onUsbDebuggingReenabledExternally(appContext)
+                    }
                     Log.i(TAG, "Enabled adb_enabled=1 via WRITE_SECURE_SETTINGS.")
                     return@withContext true
                 }
@@ -581,6 +585,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     Log.w(TAG, "Failed setting adb_enabled=1 over connected ADB: ${err.message}")
                 }
                 if (isAdbEnabled(appContext)) {
+                    if (notifyGuardExternalReenable) {
+                        DebuggingGuardManager.onUsbDebuggingReenabledExternally(appContext)
+                    }
                     Log.i(TAG, "Enabled adb_enabled=1 over connected ADB.")
                     return@withContext true
                 }
@@ -607,7 +614,11 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 }
             }
 
-            isAdbEnabled(appContext)
+            val enabledNow = isAdbEnabled(appContext)
+            if (enabledNow && notifyGuardExternalReenable) {
+                DebuggingGuardManager.onUsbDebuggingReenabledExternally(appContext)
+            }
+            enabledNow
         }
 
         /**
@@ -619,7 +630,8 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         suspend fun tryReopenTcpipViaUsbDebugging(
             context: Context,
             port: Int = DEFAULT_TCPIP_PORT,
-            waitTimeoutMs: Long = 3_500L
+            waitTimeoutMs: Long = 3_500L,
+            notifyGuardExternalReenable: Boolean = true
         ): Boolean = withContext(Dispatchers.IO) {
             val appContext = context.applicationContext
             if (isTcpipPortOpen(appContext, port)) return@withContext true
@@ -649,13 +661,47 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
 
             if (!isAdbEnabled(appContext)) return@withContext false
-            DebuggingGuardManager.onUsbDebuggingReenabledExternally(appContext)
+            if (notifyGuardExternalReenable) {
+                DebuggingGuardManager.onUsbDebuggingReenabledExternally(appContext)
+            }
             waitForTcpipPortOpen(
                 context = appContext,
                 port = port,
                 timeoutMs = waitTimeoutMs,
                 pollIntervalMs = 200L
             )
+        }
+
+        /**
+         * Restores USB debugging (and optionally Developer options) back OFF after a temporary
+         * enablement for an install, without overwriting App Guard's disabled-by-guard state.
+         */
+        fun restoreUsbDebuggingOffAfterTemporaryEnable(
+            context: Context,
+            restoreDeveloperOptionsOff: Boolean = false
+        ): Boolean {
+            val appContext = context.applicationContext
+            if (!hasWriteSecureSettings(appContext)) return !isAdbEnabled(appContext)
+
+            runCatching {
+                if (isAdbEnabled(appContext)) {
+                    Settings.Global.putInt(
+                        appContext.contentResolver,
+                        Settings.Global.ADB_ENABLED,
+                        0
+                    )
+                }
+                if (restoreDeveloperOptionsOff && DebuggingGuardManager.isDeveloperOptionsEnabled(appContext)) {
+                    Settings.Global.putInt(
+                        appContext.contentResolver,
+                        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                        0
+                    )
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Failed restoring USB debugging back off: ${err.message}")
+            }
+            return !isAdbEnabled(appContext)
         }
 
         suspend fun disableWirelessDebuggingAfterTcpipIfEnabled(
@@ -706,10 +752,34 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
 
             if (isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
-                return@withContext DebuggingGuardManager.setWirelessDebuggingEnabled(
-                    context = appContext,
-                    enable = false
-                ).success
+                LocalAdbCommandRunner.withExclusiveAdbAccess(appContext) {
+                    val manager = getInstance(appContext)
+                    try {
+                        runCatching { manager.disconnect() }
+                        val connected = runCatching {
+                            manager.connect("127.0.0.1", DEFAULT_TCPIP_PORT)
+                        }.getOrDefault(false) || manager.isConnected()
+                        if (connected) {
+                            runCatching {
+                                manager.openStream("exec:settings put global adb_wifi_enabled 0").use { stream ->
+                                    readStreamText(stream)
+                                }
+                            }
+                        }
+                    } finally {
+                        runCatching { manager.disconnect() }
+                    }
+                }
+                if (!DebuggingGuardManager.isWirelessDebuggingEnabled(appContext)) {
+                    AdbLogStore.logInfo(
+                        appContext,
+                        "TcpipWorker",
+                        "adb_wifi_enabled=0",
+                        "Turned off Wireless debugging over local ADB after TCP port $DEFAULT_TCPIP_PORT opened.",
+                        exitCode = 0
+                    )
+                    return@withContext true
+                }
             }
 
             false
