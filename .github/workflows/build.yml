@@ -51,38 +51,48 @@ jobs:
         if: always()
         run: rm -f debug.keystore
 
-      - name: Prepare Debug APK file
-        id: apk
+      - name: Prepare Debug APK files
         run: |
-          APK_SRC="$(ls app/build/outputs/apk/debug/*.apk | head -n 1)"
-          if [ ! -f "$APK_SRC" ]; then
-            echo "Error: Debug APK not found." >&2
+          rm -rf dist-apks
+          mkdir -p dist-apks
+          shopt -s nullglob
+          APKS=(app/build/outputs/apk/debug/*.apk)
+          if [ ${#APKS[@]} -eq 0 ]; then
+            echo "Error: No Debug APKs found." >&2
             exit 1
           fi
-          OUT_NAME="auto-tcpip-debug.apk"
-          cp "$APK_SRC" "$OUT_NAME"
-          echo "apk_file=${OUT_NAME}" >> "$GITHUB_OUTPUT"
+          for f in "${APKS[@]}"; do
+            base="$(basename "$f")"
+            cp "$f" "dist-apks/auto-tcpip-${base#app-}"
+          done
+          ls -lh dist-apks/*.apk
 
-      - name: Upload Debug APK artifact
+      - name: Upload Debug APK artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: auto-tcpip-debug-apk
-          path: ${{ steps.apk.outputs.apk_file }}
+          name: auto-tcpip-debug-apks
+          path: dist-apks/*.apk
           if-no-files-found: error
           retention-days: 1
 
-      - name: Publish Debug APK to GitHub Release
+      - name: Publish Debug APKs to GitHub Release
+        if: ${{ github.event_name != 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          APK_FILE: ${{ steps.apk.outputs.apk_file }}
         run: |
           RELEASE_TAG="latest"
           RELEASE_TITLE="Auto TCP/IP 5555"
+          shopt -s nullglob
+          APKS=(dist-apks/*.apk)
+          if [ ${#APKS[@]} -eq 0 ]; then
+            echo "Error: No packaged Debug APKs found to publish." >&2
+            exit 1
+          fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$APK_FILE" --clobber
+            gh release upload "$RELEASE_TAG" "${APKS[@]}" --clobber
             gh release edit "$RELEASE_TAG" --title "$RELEASE_TITLE"
           else
-            gh release create "$RELEASE_TAG" "$APK_FILE" \
+            gh release create "$RELEASE_TAG" "${APKS[@]}" \
               --title "$RELEASE_TITLE" \
               --notes "Debug and Release APKs for Auto TCP/IP 5555 (signed with the project debug keystore)."
           fi
