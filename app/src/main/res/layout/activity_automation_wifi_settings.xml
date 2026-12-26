@@ -76,6 +76,13 @@
                         android:paddingVertical="4dp"
                         android:text="Notify when tcpip 5555 finishes" />
 
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/cbAutoDisableWirelessAfterTcpip"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingVertical="4dp"
+                        android:text="Turn off Wireless debugging once port 5555 is open" />
+
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnBatteryOptimization"
                         style="@style/Widget.Material3.Button.OutlinedButton"
@@ -231,3 +238,4 @@
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 </LinearLayout>
+

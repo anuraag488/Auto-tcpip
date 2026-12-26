@@ -4,11 +4,11 @@ Android utility that enables ADB over TCP/IP (`5555`) automatically on boot/Wi-F
 
 ## Features
 
-- **Auto TCP/IP `5555`:** Starts on boot when Wi-Fi connects (with a cancellable status notification), skips restarting `adbd` if port `5555` is already open, and verifies `adb_enabled=1`.
+- **Auto TCP/IP `5555`:** Starts on boot when Wi-Fi connects (with a cancellable status notification), skips restarting `adbd` if port `5555` is already open, verifies `adb_enabled=1`, and optionally turns off Wireless Debugging automatically once port `5555` is verified open.
 - **Wireless Pairing & Trusted Wi-Fi:** Supports **Auto-Pair via Accessibility**, **Split Screen** (mDNS auto-port), or **Notification** pairing, plus auto-allowing Wireless Debugging prompts on trusted Wi-Fi networks.
 - **Zero-Copy Package Installer:** Installs `.apk`, multi-variant `bundletool` `.apks` (`toc.pb`), `.xapk` (with OBBs), `.apkm`, `.aspk`, `.apkb`, `.zip`, and multi-APK selections over a single `exec:sh -s` ADB session.
 - **Non-ADB Fallback & Background IPC Bridge:** Falls back to Android's `PackageInstaller` Session API (no root/Shizuku) when ADB is unavailable; supports **Skip UI** (all or selected target/calling apps, with optional silent mode), detached self-updates, **Installed / Updated** version-change notifications, and a bound **Background IPC Bridge** (`SilentInstallBridgeService`) for unattended updates from third-party updaters like Obtainium.
-- **ADB Shell & App Manager:** Execute local ADB shell commands on a persistent session (with history and presets), enable/disable any installed app (including system and non-launchable packages), and grant/revoke per-app runtime permissions and `appops` modes.
+- **ADB Shell & App Manager:** Execute local ADB shell commands on a persistent session (with history and presets), manage any installed app (enable/disable, Force Stop, Clear Cache/Data, and Uninstall for User 0), and grant/revoke per-app runtime permissions and `appops` modes.
 - **Debugging & Guard:** Instant toggles for **Developer options**, **USB debugging**, and **Wireless debugging** (plus a shortcut to **Open Developer Options**), automatic **ADB authorization timeout** reset (`0`), **USB Debugging App Guard** (automatically disables USB debugging when selected apps open and re-enables it—plus TCP/IP `5555` on Wi-Fi—when leaving those apps or turning off the screen), and on-demand **Auto-enable Accessibility Service when needed** (turns on automatically for App Guard, Auto-Pair, or Trusted Wi-Fi prompts and turns off when idle).
 - **ADB Logs & Crashes:** Inspect, filter, copy, or export (`.txt`) errors, crashes, and optional debug/verbose logs in-app (defaults to errors and crashes only).
 - **Material 3 UI:** Dynamic theming with a status dashboard and dedicated sub-screens (**Pairing**, **Package Installer**, **Automation & Trusted Wi-Fi**, **ADB Shell**, **App Manager**, **Debugging & Guard**, and **ADB Logs**).
@@ -45,3 +45,4 @@ Android utility that enables ADB over TCP/IP (`5555`) automatically on boot/Wi-F
 ## AI Disclaimer
 
 Parts of this project's source code, layouts, build scripts, and documentation were generated and iteratively refined with AI assistance. Please review changes before building and use ADB shell commands, permission modifications, and system-app disabling at your own risk—disabling critical system packages can cause device instability.
+

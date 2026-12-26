@@ -1532,6 +1532,7 @@ object AdbPackageInstaller {
             val tcp = AdbEndpoint.Tcp("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
             if (connectToEndpoint(context, manager, tcp)) {
                 AdbConnectionManager.ensureAdbEnabled(context, manager)
+                AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
                 return tcp
             }
         }
@@ -1573,6 +1574,7 @@ object AdbPackageInstaller {
                 AdbConnectionManager.ensureAdbEnabled(context)
                 val tcp = AdbEndpoint.Tcp("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
                 if (connectToEndpoint(context, manager, tcp)) {
+                    AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
                     onLog("Connected to 127.0.0.1:5555 (adb_enabled verified).")
                     return tcp
                 }

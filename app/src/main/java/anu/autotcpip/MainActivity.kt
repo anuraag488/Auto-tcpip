@@ -266,8 +266,14 @@ class MainActivity : AppCompatActivity() {
             a11yEnabled -> "Accessibility ON"
             else -> "Accessibility OFF"
         }
-        tvNavAutomationSummary.text =
-            "Boot ${if (startOnBoot) "ON" else "OFF"}  •  Battery ${if (batteryUnrestricted) "Unrestricted" else "Optimized"}  •  $wifiRuleSummary  •  $a11ySummary"
+        val autoOffWifiAdb = AdbConnectionManager.isAutoDisableWirelessAfterTcpipEnabled(this)
+        tvNavAutomationSummary.text = buildString {
+            append("Boot ${if (startOnBoot) "ON" else "OFF"}")
+            append("  •  Battery ${if (batteryUnrestricted) "Unrestricted" else "Optimized"}")
+            append("  •  $wifiRuleSummary")
+            append("  •  $a11ySummary")
+            if (autoOffWifiAdb) append("  •  Auto-off Wi-Fi ADB")
+        }
 
         val verboseLabel = if (AdbConnectionManager.isVerboseLoggingEnabled(this)) "Verbose ON" else "Errors & crashes only"
         tvNavAdbLogsSummary.text = when {

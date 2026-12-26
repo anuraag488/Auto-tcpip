@@ -33,6 +33,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
     private lateinit var cbStartOnBoot: MaterialSwitch
     private lateinit var cbStartOnUiOpen: MaterialSwitch
     private lateinit var cbNotifyWhenDone: MaterialSwitch
+    private lateinit var cbAutoDisableWirelessAfterTcpip: MaterialSwitch
     private lateinit var btnBatteryOptimization: Button
     private lateinit var cbAutoAllowDialog: MaterialSwitch
     private lateinit var cbAllowAnyWifi: MaterialSwitch
@@ -87,6 +88,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         cbStartOnBoot = findViewById(R.id.cbStartOnBoot)
         cbStartOnUiOpen = findViewById(R.id.cbStartOnUiOpen)
         cbNotifyWhenDone = findViewById(R.id.cbNotifyWhenDone)
+        cbAutoDisableWirelessAfterTcpip = findViewById(R.id.cbAutoDisableWirelessAfterTcpip)
         btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
         cbAutoAllowDialog = findViewById(R.id.cbAutoAllowDialog)
         cbAllowAnyWifi = findViewById(R.id.cbAllowAnyWifi)
@@ -118,6 +120,14 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
                     "Status: Background tcpip 5555 notifications ${if (isChecked) "enabled" else "disabled"}."
             }
         }
+        cbAutoDisableWirelessAfterTcpip.setOnCheckedChangeListener { _, isChecked ->
+            AdbConnectionManager.setAutoDisableWirelessAfterTcpipEnabled(this, isChecked)
+            tvAutomationStatus.text = if (isChecked) {
+                "Status: Wireless debugging will automatically turn off once TCP port 5555 is verified open."
+            } else {
+                "Status: Wireless debugging will stay in its current state after port 5555 opens."
+            }
+        }
         btnBatteryOptimization.setOnClickListener { onBatteryOptimizationClicked() }
 
         cbAutoAllowDialog.setOnCheckedChangeListener { _, isChecked ->
@@ -143,6 +153,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         cbStartOnBoot.isChecked = AdbConnectionManager.isStartOnBootEnabled(this)
         cbStartOnUiOpen.isChecked = AdbConnectionManager.isStartOnUiOpenEnabled(this)
         cbNotifyWhenDone.isChecked = AdbConnectionManager.isNotifyWhenDoneEnabled(this)
+        cbAutoDisableWirelessAfterTcpip.isChecked = AdbConnectionManager.isAutoDisableWirelessAfterTcpipEnabled(this)
         cbAutoAllowDialog.isChecked = AdbConnectionManager.isAutoAllowDialogEnabled(this)
         val allowAny = AdbConnectionManager.isAllowAnyWifi(this)
         cbAllowAnyWifi.isChecked = allowAny
@@ -330,3 +341,4 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+

@@ -7,6 +7,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.PermissionInfo
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
@@ -16,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -72,6 +74,9 @@ class AppDetailActivity : AppCompatActivity() {
     private lateinit var tvDetailAppMeta: TextView
     private lateinit var btnDetailToggleEnable: Button
     private lateinit var btnDetailSystemInfo: Button
+    private lateinit var btnDetailForceStop: Button
+    private lateinit var btnDetailClear: Button
+    private lateinit var btnDetailUninstall: Button
     private lateinit var tabDetailMode: TabLayout
     private lateinit var etDetailSearch: EditText
     private lateinit var btnDetailCustomAction: Button
@@ -132,6 +137,9 @@ class AppDetailActivity : AppCompatActivity() {
         tvDetailAppMeta = findViewById(R.id.tvDetailAppMeta)
         btnDetailToggleEnable = findViewById(R.id.btnDetailToggleEnable)
         btnDetailSystemInfo = findViewById(R.id.btnDetailSystemInfo)
+        btnDetailForceStop = findViewById(R.id.btnDetailForceStop)
+        btnDetailClear = findViewById(R.id.btnDetailClear)
+        btnDetailUninstall = findViewById(R.id.btnDetailUninstall)
         tabDetailMode = findViewById(R.id.tabDetailMode)
         etDetailSearch = findViewById(R.id.etDetailSearch)
         btnDetailCustomAction = findViewById(R.id.btnDetailCustomAction)
@@ -155,6 +163,9 @@ class AppDetailActivity : AppCompatActivity() {
             )
             runCatching { startActivity(intent) }
         }
+        btnDetailForceStop.setOnClickListener { onForceStopClicked() }
+        btnDetailClear.setOnClickListener { onClearClicked() }
+        btnDetailUninstall.setOnClickListener { onUninstallClicked() }
 
         tabDetailMode.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
@@ -467,9 +478,16 @@ class AppDetailActivity : AppCompatActivity() {
         runToggleEnable(targetEnable)
     }
 
+    private fun setAppActionButtonsEnabled(enabled: Boolean) {
+        btnDetailToggleEnable.isEnabled = enabled
+        btnDetailForceStop.isEnabled = enabled
+        btnDetailClear.isEnabled = enabled
+        btnDetailUninstall.isEnabled = enabled
+    }
+
     private fun runToggleEnable(enable: Boolean) {
         ensureLocalNetAndRun {
-            btnDetailToggleEnable.isEnabled = false
+            setAppActionButtonsEnabled(false)
             setStatus("${if (enable) "Enabling" else "Disabling"} $targetPackageName...")
             uiScope.launch {
                 val res = LocalAdbCommandRunner.setPackageEnabled(
@@ -477,12 +495,193 @@ class AppDetailActivity : AppCompatActivity() {
                     packageName = targetPackageName,
                     enable = enable
                 )
-                btnDetailToggleEnable.isEnabled = true
+                if (isFinishing || isDestroyed) return@launch
+                setAppActionButtonsEnabled(true)
                 if (res.success) {
                     setStatus(res.output.ifBlank { "${if (enable) "Enabled" else "Disabled"} $targetPackageName" })
                     loadPackageAndPermissions()
                 } else {
                     setStatus("Failed: ${res.output}")
+                }
+            }
+        }
+    }
+
+    private fun onForceStopClicked() {
+        if (targetPackageName == packageName) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Force stop Auto TCP/IP 5555?")
+                .setMessage("Force stopping this app will immediately terminate its process and any active tasks.")
+                .setPositiveButton("Force Stop") { _, _ -> runForceStop() }
+                .setNegativeButton("Cancel", null)
+                .showLifecycleAware(this)
+            return
+        }
+        runForceStop()
+    }
+
+    private fun runForceStop() {
+        ensureLocalNetAndRun {
+            setAppActionButtonsEnabled(false)
+            setStatus("Force stopping $targetPackageName...")
+            uiScope.launch {
+                val res = LocalAdbCommandRunner.forceStopPackage(
+                    context = this@AppDetailActivity,
+                    packageName = targetPackageName
+                )
+                if (isFinishing || isDestroyed) return@launch
+                setAppActionButtonsEnabled(true)
+                if (res.success) {
+                    setStatus(res.output.ifBlank { "Force stopped $targetPackageName." })
+                    showAppToast("Force stopped $appLabel", longDuration = false)
+                } else {
+                    setStatus("Force stop failed: ${res.output}")
+                }
+            }
+        }
+    }
+
+    private fun onClearClicked() {
+        val label = appLabel.ifBlank { targetPackageName }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Clear "$label"?")
+                .setMessage(
+                    "Choose whether to clear only cached files or wipe all app data, accounts, and settings for $targetPackageName."
+                )
+                .setPositiveButton("Clear Cache Only") { _, _ -> runClearCache() }
+                .setNeutralButton("Clear All Data") { _, _ -> confirmClearAllData() }
+                .setNegativeButton("Cancel", null)
+                .showLifecycleAware(this)
+        } else {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Clear all data for "$label"?")
+                .setMessage(
+                    "Cache-only clearing via ADB requires Android 14+. Clearing all data (pm clear) will permanently delete accounts, databases, and settings for $targetPackageName."
+                )
+                .setPositiveButton("Clear All Data") { _, _ -> runClearData() }
+                .setNegativeButton("Cancel", null)
+                .showLifecycleAware(this)
+        }
+    }
+
+    private fun confirmClearAllData() {
+        val label = appLabel.ifBlank { targetPackageName }
+        val selfNote = if (targetPackageName == packageName) {
+            "
+
+Warning: Clearing this app's data will delete your saved ADB keys and preferences and stop the app."
+        } else {
+            ""
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Wipe all data for "$label"?")
+            .setMessage("This runs 'pm clear --user 0 $targetPackageName' and permanently deletes all app data, accounts, and settings.$selfNote")
+            .setPositiveButton("Wipe Data") { _, _ -> runClearData() }
+            .setNegativeButton("Cancel", null)
+            .showLifecycleAware(this)
+    }
+
+    private fun runClearCache() {
+        ensureLocalNetAndRun {
+            setAppActionButtonsEnabled(false)
+            setStatus("Clearing cache for $targetPackageName...")
+            uiScope.launch {
+                val res = LocalAdbCommandRunner.clearPackageCache(
+                    context = this@AppDetailActivity,
+                    packageName = targetPackageName
+                )
+                if (isFinishing || isDestroyed) return@launch
+                setAppActionButtonsEnabled(true)
+                if (res.success) {
+                    setStatus(res.output.ifBlank { "Cleared cache for $targetPackageName." })
+                    showAppToast("Cleared cache for $appLabel", longDuration = false)
+                } else {
+                    setStatus("Clear cache failed: ${res.output}")
+                }
+            }
+        }
+    }
+
+    private fun runClearData() {
+        ensureLocalNetAndRun {
+            setAppActionButtonsEnabled(false)
+            setStatus("Clearing all data for $targetPackageName...")
+            uiScope.launch {
+                val res = LocalAdbCommandRunner.clearPackageData(
+                    context = this@AppDetailActivity,
+                    packageName = targetPackageName
+                )
+                if (isFinishing || isDestroyed) return@launch
+                setAppActionButtonsEnabled(true)
+                if (res.success) {
+                    setStatus(res.output.ifBlank { "Cleared all data for $targetPackageName." })
+                    showAppToast("Cleared data for $appLabel", longDuration = false)
+                    loadPackageAndPermissions()
+                } else {
+                    setStatus("Clear data failed: ${res.output}")
+                }
+            }
+        }
+    }
+
+    private fun onUninstallClicked() {
+        val label = appLabel.ifBlank { targetPackageName }
+        val dp = resources.displayMetrics.density
+        val pad = (20 * dp).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * dp).toInt(), pad, 0)
+        }
+        val tvMsg = TextView(this).apply {
+            text = when {
+                targetPackageName == packageName ->
+                    "Uninstall Auto TCP/IP 5555 ($targetPackageName) for user 0? The app will close immediately."
+                isSystemApp ->
+                    "Uninstall system app "$label" ($targetPackageName) for user 0?
+
+" +
+                        "Removing core Android system packages can cause crashes or boot loops. " +
+                        "You can restore a system package later via 'cmd package install-existing $targetPackageName'."
+                else ->
+                    "Uninstall "$label" ($targetPackageName) for user 0?"
+            }
+        }
+        val cbKeepData = CheckBox(this).apply {
+            text = "Keep app data and cache (-k)"
+            isChecked = false
+            setPadding(0, (10 * dp).toInt(), 0, 0)
+        }
+        container.addView(tvMsg)
+        container.addView(cbKeepData)
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (isSystemApp) "Uninstall system app?" else "Uninstall app?")
+            .setView(container)
+            .setPositiveButton("Uninstall") { _, _ ->
+                runUninstall(keepData = cbKeepData.isChecked)
+            }
+            .setNegativeButton("Cancel", null)
+            .showLifecycleAware(this)
+    }
+
+    private fun runUninstall(keepData: Boolean) {
+        ensureLocalNetAndRun {
+            setAppActionButtonsEnabled(false)
+            setStatus("Uninstalling $targetPackageName for user 0...")
+            uiScope.launch {
+                val res = LocalAdbCommandRunner.uninstallPackageForUser0(
+                    context = this@AppDetailActivity,
+                    packageName = targetPackageName,
+                    keepData = keepData
+                )
+                if (isFinishing || isDestroyed) return@launch
+                setAppActionButtonsEnabled(true)
+                if (res.success) {
+                    showAppToast("Uninstalled $appLabel", longDuration = false)
+                    finish()
+                } else {
+                    setStatus("Uninstall failed: ${res.output}")
                 }
             }
         }

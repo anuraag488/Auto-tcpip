@@ -114,6 +114,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         private const val KEY_START_ON_BOOT = "start_on_boot"
         private const val KEY_START_ON_UI_OPEN = "start_on_ui_open"
         private const val KEY_NOTIFY_WHEN_DONE = "notify_when_done"
+        private const val KEY_AUTO_DISABLE_WIRELESS_AFTER_TCPIP = "auto_disable_wireless_after_tcpip"
         private const val KEY_AUTO_ALLOW_DIALOG = "auto_allow_dialog"
         private const val KEY_ALLOW_ANY_WIFI = "allow_any_wifi"
         private const val KEY_TRUSTED_WIFI_LIST = "trusted_wifi_list"
@@ -227,6 +228,14 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         fun setNotifyWhenDoneEnabled(context: Context, enabled: Boolean) {
             prefs(context).edit().putBoolean(KEY_NOTIFY_WHEN_DONE, enabled).apply()
+        }
+
+        fun isAutoDisableWirelessAfterTcpipEnabled(context: Context): Boolean {
+            return prefs(context).getBoolean(KEY_AUTO_DISABLE_WIRELESS_AFTER_TCPIP, false)
+        }
+
+        fun setAutoDisableWirelessAfterTcpipEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean(KEY_AUTO_DISABLE_WIRELESS_AFTER_TCPIP, enabled).apply()
         }
 
         fun isAutoAllowDialogEnabled(context: Context): Boolean {
@@ -599,6 +608,63 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
 
             isAdbEnabled(appContext)
+        }
+
+        suspend fun disableWirelessDebuggingAfterTcpipIfEnabled(
+            context: Context,
+            connectedManager: AbsAdbConnectionManager? = null
+        ): Boolean = withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext
+            if (!isAutoDisableWirelessAfterTcpipEnabled(appContext)) return@withContext false
+            if (isAutoPairingActive(appContext)) return@withContext false
+            if (!DebuggingGuardManager.isWirelessDebuggingEnabled(appContext)) return@withContext false
+
+            if (hasWriteSecureSettings(appContext)) {
+                runCatching {
+                    Settings.Global.putInt(appContext.contentResolver, "adb_wifi_enabled", 0)
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed disabling adb_wifi_enabled via WRITE_SECURE_SETTINGS: ${err.message}")
+                }
+                if (!DebuggingGuardManager.isWirelessDebuggingEnabled(appContext)) {
+                    AdbLogStore.logInfo(
+                        appContext,
+                        "TcpipWorker",
+                        "adb_wifi_enabled=0",
+                        "Turned off Wireless debugging after TCP port $DEFAULT_TCPIP_PORT opened.",
+                        exitCode = 0
+                    )
+                    return@withContext true
+                }
+            }
+
+            if (connectedManager != null && connectedManager.isConnected()) {
+                runCatching {
+                    connectedManager.openStream("exec:settings put global adb_wifi_enabled 0").use { stream ->
+                        readStreamText(stream)
+                    }
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed disabling adb_wifi_enabled over connected ADB: ${err.message}")
+                }
+                if (!DebuggingGuardManager.isWirelessDebuggingEnabled(appContext)) {
+                    AdbLogStore.logInfo(
+                        appContext,
+                        "TcpipWorker",
+                        "adb_wifi_enabled=0",
+                        "Turned off Wireless debugging over local ADB after TCP port $DEFAULT_TCPIP_PORT opened.",
+                        exitCode = 0
+                    )
+                    return@withContext true
+                }
+            }
+
+            if (isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
+                return@withContext DebuggingGuardManager.setWirelessDebuggingEnabled(
+                    context = appContext,
+                    enable = false
+                ).success
+            }
+
+            false
         }
 
         fun startAutoPairingSession(context: Context, durationMs: Long = 90_000L) {

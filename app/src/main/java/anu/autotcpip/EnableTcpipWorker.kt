@@ -124,6 +124,9 @@ class EnableTcpipWorker(
                     )
                 }
 
+                val disabledWireless = AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(
+                    applicationContext
+                )
                 val disabledA11y = disableAccessibilityHelperIfUnneeded(enabledAccessibilityInThisRun)
                 disabledA11yAfterSuccess = disabledA11y
                 AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = true)
@@ -131,6 +134,7 @@ class EnableTcpipWorker(
                 val msg = buildString {
                     append("Port 5555 is already open. Skipped adbd restart.")
                     if (adbEnabledNow) append(" adb_enabled=1.")
+                    if (disabledWireless) append(" Wireless debugging turned off.")
                     if (disabledA11y) append(" Accessibility helper disabled.")
                 }
 
@@ -255,7 +259,11 @@ class EnableTcpipWorker(
                 }
             }
 
+            var disabledWirelessAfterSuccess = false
             if (portOpen) {
+                disabledWirelessAfterSuccess = AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(
+                    applicationContext
+                )
                 disabledA11yAfterSuccess = disableAccessibilityHelperIfUnneeded(enabledAccessibilityInThisRun)
                 AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
             }
@@ -269,6 +277,7 @@ class EnableTcpipWorker(
                 buildString {
                     append("Switched adbd to TCP port 5555 (verified open).")
                     append(if (adbEnabledNow) " adb_enabled=1." else " adb_enabled=0.")
+                    if (disabledWirelessAfterSuccess) append(" Wireless debugging turned off.")
                     if (disabledA11yAfterSuccess) append(" Accessibility helper disabled.")
                 }
             } else {

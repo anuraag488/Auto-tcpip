@@ -1,6 +1,7 @@
 package anu.autotcpip
 
 import android.content.Context
+import android.os.Build
 import android.provider.Settings
 import android.util.Log
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
@@ -609,6 +610,7 @@ object LocalAdbCommandRunner {
             }
             if (ok) {
                 AdbConnectionManager.ensureAdbEnabled(context, manager)
+                AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
                 return "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
             }
             AdbLogStore.logDebug(
@@ -654,6 +656,7 @@ object LocalAdbCommandRunner {
             }
             if (tcpOk) {
                 AdbConnectionManager.ensureAdbEnabled(context, manager)
+                AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
                 return "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
             }
         }
@@ -662,6 +665,19 @@ object LocalAdbCommandRunner {
             manager.autoConnect(context, 8_000L)
         }
         return if (retryMdns) "Wireless ADB (mDNS)" else null
+    }
+
+    private fun checkPackageCommandOutput(res: AdbCommandResult): AdbCommandResult {
+        if (!res.success) return res
+        val trimmed = res.output.trim()
+        val failed = trimmed.equals("Failed", ignoreCase = true) ||
+            trimmed.startsWith("Failure", ignoreCase = true) ||
+            trimmed.lineSequence().any { it.trim().startsWith("Failure", ignoreCase = true) }
+        return if (failed) {
+            res.copy(success = false, exitCode = if (res.exitCode == 0) 1 else res.exitCode)
+        } else {
+            res
+        }
     }
 
     suspend fun setPackageEnabled(
@@ -675,6 +691,62 @@ object LocalAdbCommandRunner {
         }
         val cmd = if (enable) "pm enable --user 0 $pkg" else "pm disable-user --user 0 $pkg"
         return runShellCommand(context, cmd, 15_000L, source = "AppManager")
+    }
+
+    suspend fun forceStopPackage(
+        context: Context,
+        packageName: String
+    ): AdbCommandResult {
+        val pkg = packageName.trim()
+        if (!SAFE_TOKEN_REGEX.matches(pkg)) {
+            return AdbCommandResult(false, -1, "Invalid package name: $pkg")
+        }
+        return runShellCommand(context, "am force-stop $pkg", 15_000L, source = "AppManager")
+    }
+
+    suspend fun clearPackageCache(
+        context: Context,
+        packageName: String
+    ): AdbCommandResult {
+        val pkg = packageName.trim()
+        if (!SAFE_TOKEN_REGEX.matches(pkg)) {
+            return AdbCommandResult(false, -1, "Invalid package name: $pkg")
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return AdbCommandResult(
+                success = false,
+                exitCode = -1,
+                output = "Cache-only clear via ADB requires Android 14 (API 34) or higher."
+            )
+        }
+        val res = runShellCommand(context, "pm clear --cache-only --user 0 $pkg", 15_000L, source = "AppManager")
+        return checkPackageCommandOutput(res)
+    }
+
+    suspend fun clearPackageData(
+        context: Context,
+        packageName: String
+    ): AdbCommandResult {
+        val pkg = packageName.trim()
+        if (!SAFE_TOKEN_REGEX.matches(pkg)) {
+            return AdbCommandResult(false, -1, "Invalid package name: $pkg")
+        }
+        val res = runShellCommand(context, "pm clear --user 0 $pkg", 20_000L, source = "AppManager")
+        return checkPackageCommandOutput(res)
+    }
+
+    suspend fun uninstallPackageForUser0(
+        context: Context,
+        packageName: String,
+        keepData: Boolean = false
+    ): AdbCommandResult {
+        val pkg = packageName.trim()
+        if (!SAFE_TOKEN_REGEX.matches(pkg)) {
+            return AdbCommandResult(false, -1, "Invalid package name: $pkg")
+        }
+        val flags = if (keepData) "-k --user 0" else "--user 0"
+        val res = runShellCommand(context, "pm uninstall $flags $pkg", 25_000L, source = "AppManager")
+        return checkPackageCommandOutput(res)
     }
 
     suspend fun setRuntimePermission(
@@ -800,3 +872,4 @@ object LocalAdbCommandRunner {
         "QUERY_ALL_PACKAGES"
     )
 }
+
