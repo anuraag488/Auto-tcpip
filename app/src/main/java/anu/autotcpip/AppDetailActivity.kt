@@ -705,6 +705,7 @@ class AppDetailActivity : AppCompatActivity() {
                     permission = permName,
                     grant = grant
                 )
+                if (isFinishing || isDestroyed) return@launch
                 busyKeys.remove(permName)
                 if (res.success) {
                     setStatus("${if (grant) "Granted" else "Revoked"} $permName.")
@@ -746,6 +747,7 @@ class AppDetailActivity : AppCompatActivity() {
                     opName = opName,
                     mode = mode
                 )
+                if (isFinishing || isDestroyed) return@launch
                 busyKeys.remove(opName)
                 if (res.success) {
                     setStatus("Set $opName = $mode.")
@@ -767,6 +769,7 @@ class AppDetailActivity : AppCompatActivity() {
                     setStatus("Resetting AppOps for $targetPackageName...")
                     uiScope.launch {
                         val res = LocalAdbCommandRunner.resetAppOps(this@AppDetailActivity, targetPackageName)
+                        if (isFinishing || isDestroyed) return@launch
                         if (res.success) {
                             setStatus("Reset all AppOps for $targetPackageName.")
                             loadAppOpsFromAdb()

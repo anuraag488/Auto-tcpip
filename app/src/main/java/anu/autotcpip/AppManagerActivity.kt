@@ -215,7 +215,12 @@ class AppManagerActivity : AppCompatActivity() {
         val checkedChipId = cgAppFilter.checkedChipId
 
         filteredApps.clear()
+        var disabledTotal = 0
+        var systemTotal = 0
         for (app in allApps) {
+            if (!app.isEnabled) disabledTotal++
+            if (app.isSystemApp) systemTotal++
+
             val matchesFilter = when (checkedChipId) {
                 R.id.chipFilterUser -> !app.isSystemApp
                 R.id.chipFilterSystem -> app.isSystemApp
@@ -231,9 +236,6 @@ class AppManagerActivity : AppCompatActivity() {
                 filteredApps.add(app)
             }
         }
-
-        val disabledTotal = allApps.count { !it.isEnabled }
-        val systemTotal = allApps.count { it.isSystemApp }
         tvAppManagerCount.text =
             "Showing ${filteredApps.size} of ${allApps.size} apps ($systemTotal system • $disabledTotal disabled)"
         adapter.notifyDataSetChanged()
@@ -280,6 +282,7 @@ class AppManagerActivity : AppCompatActivity() {
                 packageName = item.packageName,
                 enable = enable
             )
+            if (isFinishing || isDestroyed) return@launch
             busyPackages.remove(item.packageName)
 
             if (res.success) {

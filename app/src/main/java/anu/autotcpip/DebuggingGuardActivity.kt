@@ -254,6 +254,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
                     reason = "manual-sync",
                     bypassCooldown = true
                 )
+                if (isFinishing || isDestroyed) return@launch
                 btnSyncAccessibilityNow.isEnabled = true
                 tvGuardStatus.text = when (status) {
                     AccessibilitySyncStatus.RUNNING ->
@@ -317,6 +318,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
         button.isEnabled = false
         uiScope.launch {
             val res = action()
+            if (isFinishing || isDestroyed) return@launch
             button.isEnabled = true
             tvGuardStatus.text = "Status: ${res.message}"
             refreshAllStates()
@@ -454,3 +456,4 @@ class DebuggingGuardActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+

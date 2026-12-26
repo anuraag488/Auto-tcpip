@@ -19,7 +19,6 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.ArrayAdapter
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -33,6 +32,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.LifecycleOwner
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -257,8 +257,8 @@ object AppPackagePickerDialog {
             val allApps = withContext(Dispatchers.IO) {
                 loadInstalledApps(appContext, selectedSet, excludeSelf)
             }
-            onLoadingChanged?.invoke(false)
             if (activity.isFinishing || activity.isDestroyed) return@launch
+            onLoadingChanged?.invoke(false)
 
             val dp = activity.resources.displayMetrics.density
             fun dpPx(v: Int): Int = (v * dp).toInt()
@@ -274,7 +274,7 @@ object AppPackagePickerDialog {
             }
             container.addView(etSearch)
 
-            val cbShowSystem = CheckBox(activity).apply {
+            val cbShowSystem = MaterialCheckBox(activity).apply {
                 text = "Show system apps"
                 isChecked = false
             }

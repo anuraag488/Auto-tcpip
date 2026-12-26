@@ -309,6 +309,7 @@ class MainActivity : AppCompatActivity() {
             val loadedLogStats = withContext(Dispatchers.IO) {
                 AdbLogStore.getStats(applicationContext)
             }
+            if (isFinishing || isDestroyed) return@launch
             renderStatusAndSummaries(if (open) "Open" else "Closed", open, loadedLogStats)
         }
     }

@@ -169,6 +169,9 @@ object DebuggingGuardManager {
     @Volatile
     private var pendingScreenOffReenableJob: Job? = null
 
+    @Volatile
+    private var pendingUnlockGuardJob: Job? = null
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -213,6 +216,7 @@ object DebuggingGuardManager {
             resetGuardTriggerCooldown()
             pendingBackgroundReenableJob?.cancel()
             pendingScreenOffReenableJob?.cancel()
+            pendingUnlockGuardJob?.cancel()
             cachedUsbDebugDisabledByGuard = false
             editor.putBoolean(KEY_USB_DEBUG_DISABLED_BY_GUARD, false)
             editor.apply()
@@ -292,14 +296,7 @@ object DebuggingGuardManager {
                 activeGuardedPackage = liveRootPkg
                 return liveRootPkg
             }
-            val lowerLive = liveRootPkg.lowercase(Locale.ROOT)
-            val isTransient = liveRootPkg in TRANSIENT_OVERLAY_PACKAGES ||
-                (!cachedDefaultImePackage.isNullOrEmpty() &&
-                    liveRootPkg.equals(cachedDefaultImePackage, ignoreCase = true)) ||
-                lowerLive.contains("inputmethod") ||
-                lowerLive.contains("keyboard") ||
-                lowerLive.contains("gboard")
-            if (!isTransient) {
+            if (!isTransientPackage(liveRootPkg)) {
                 return null
             }
         }
@@ -533,15 +530,19 @@ object DebuggingGuardManager {
         }
     }
 
-    private fun isTransientWindowEvent(event: AccessibilityEvent, pkg: String): Boolean {
-        // 1. Package-level transient check (system overlays + cached default IME)
+    private fun isTransientPackage(pkg: String): Boolean {
         if (pkg in TRANSIENT_OVERLAY_PACKAGES) return true
         val imePkg = cachedDefaultImePackage
         if (!imePkg.isNullOrEmpty() && pkg.equals(imePkg, ignoreCase = true)) return true
         val lowerPkg = pkg.lowercase(Locale.ROOT)
-        if (lowerPkg.contains("inputmethod") || lowerPkg.contains("keyboard") || lowerPkg.contains("gboard")) {
-            return true
-        }
+        return lowerPkg.contains("inputmethod") ||
+            lowerPkg.contains("keyboard") ||
+            lowerPkg.contains("gboard")
+    }
+
+    private fun isTransientWindowEvent(event: AccessibilityEvent, pkg: String): Boolean {
+        // 1. Package-level transient check (system overlays + cached default IME)
+        if (isTransientPackage(pkg)) return true
 
         // 2. Class-level transient check (widgets, views, IME windows, toasts, popups, autofill)
         val rawClass = event.className?.toString()?.trim().orEmpty()
@@ -744,6 +745,7 @@ object DebuggingGuardManager {
                         activeGuardedPackage = null
                         resetGuardTriggerCooldown()
                         pendingBackgroundReenableJob?.cancel()
+                        pendingUnlockGuardJob?.cancel()
                         if (isReenableUsbDebugOnScreenOffEnabled(appContext) &&
                             isUsbDebugDisabledByGuard(appContext) &&
                             !isUsbDebuggingEnabled(appContext)
@@ -779,7 +781,8 @@ object DebuggingGuardManager {
                     }
                     Intent.ACTION_USER_PRESENT -> {
                         pendingScreenOffReenableJob?.cancel()
-                        guardScope.launch {
+                        pendingUnlockGuardJob?.cancel()
+                        pendingUnlockGuardJob = guardScope.launch {
                             if (isAutoDisableAuthTimeoutEnabled(appContext)) {
                                 enforceDisableAuthTimeoutIfNeeded(appContext, "screen-unlocked")
                             }

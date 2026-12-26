@@ -9,7 +9,6 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import android.provider.Settings
 import android.util.Log
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.AdbStream
@@ -19,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -115,7 +113,6 @@ object AdbPackageInstaller {
     private const val COMMIT_TIMEOUT_MS = 120_000L
     private const val MAX_LINE_BYTES = 64 * 1024
     private const val CHANNEL_LINE_CAPACITY = 512
-    private val watchdogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     const val PLAY_STORE_PACKAGE = "com.android.vending"
 
     private val SAFE_PKG_REGEX = Regex("""^[A-Za-z0-9._]+$""")
@@ -1123,31 +1120,31 @@ object AdbPackageInstaller {
         var streamedSoFar = 0L
 
         val manager = AdbConnectionManager.getInstance(appContext)
-        var endpoint: AdbEndpoint? = null
+        var endpoint: LocalAdbEndpoint? = null
         var shell: PersistentAdbShell? = null
         var sessionId: String? = null
         var selfUpdateDetached = false
 
-        suspend fun openPersistentShell(targetEndpoint: AdbEndpoint): PersistentAdbShell {
-            val openJob = watchdogScope.async {
-                manager.openStream("exec:sh -s")
-            }
-            val adbStream = withTimeoutOrNull(STEP_TIMEOUT_MS) { openJob.await() }
-            if (adbStream == null) {
-                runCatching { manager.disconnect() }
-                openJob.cancel()
-                throw IOException("Timed out opening exec:sh -s on ${targetEndpoint.describe()}.")
-            }
+        suspend fun openPersistentShell(targetEndpoint: LocalAdbEndpoint): PersistentAdbShell {
+            val adbStream = AdbConnectionManager.openStreamWithTimeout(
+                manager = manager,
+                service = "exec:sh -s",
+                timeoutMs = STEP_TIMEOUT_MS
+            ) ?: throw IOException("Timed out opening exec:sh -s on ${targetEndpoint.describe()}.")
             return PersistentAdbShell(adbStream)
         }
 
         return@withContext try {
             onProgress(2, "Connecting to local ADB...")
-            val readyEndpoint = ensureAdbReadyForInstall(
+            val readyEndpoint = AdbConnectionManager.connectLocalAdb(
                 context = appContext,
                 manager = manager,
-                onLog = onLog,
-                notifyGuardExternalReenable = !shouldRestoreUsbDebug
+                connectTimeoutMs = CONNECT_TIMEOUT_MS,
+                mdnsTimeoutMs = 10_000L,
+                wifiEnableDelayMs = 3_500L,
+                tcpipWaitTimeoutMs = 8_000L,
+                notifyGuardExternalReenable = !shouldRestoreUsbDebug,
+                onStep = onLog
             ) ?: return@withContext InstallResult(
                 success = false,
                 packageName = bundle.packageName,
@@ -1165,15 +1162,15 @@ object AdbPackageInstaller {
                 shell = opened
                 opened.runCommand(createCmd, STEP_TIMEOUT_MS)
             } catch (firstErr: Exception) {
-                if (activeEndpoint is AdbEndpoint.Tcp) {
+                if (activeEndpoint is LocalAdbEndpoint.Tcp) {
                     onLog("Failed on ${activeEndpoint.describe()} (${firstErr.message}); retrying via Wireless ADB (mDNS)...")
                     runCatching { shell?.close() }
                     shell = null
                     runCatching { manager.disconnect() }
-                    if (!connectToEndpoint(appContext, manager, AdbEndpoint.AutoMdns)) {
+                    if (!AdbConnectionManager.connectToEndpoint(appContext, manager, LocalAdbEndpoint.AutoMdns, CONNECT_TIMEOUT_MS, 10_000L)) {
                         throw firstErr
                     }
-                    activeEndpoint = AdbEndpoint.AutoMdns
+                    activeEndpoint = LocalAdbEndpoint.AutoMdns
                     endpoint = activeEndpoint
                     val opened = openPersistentShell(activeEndpoint)
                     shell = opened
@@ -1380,7 +1377,11 @@ object AdbPackageInstaller {
             shell = null
             val ep = endpoint
             if (ep != null) {
-                sessionId?.let { abandonSessionFresh(appContext, manager, ep, it) }
+                sessionId?.let { id ->
+                    withTimeoutOrNull(5_000L) {
+                        abandonSessionFresh(appContext, manager, ep, id)
+                    }
+                }
             }
             InstallResult(
                 success = false,
@@ -1388,6 +1389,7 @@ object AdbPackageInstaller {
                 message = e.message ?: "Unknown installation error"
             )
         } finally {
+            var restoredUsbOff = false
             if (shouldRestoreUsbDebug && !selfUpdateDetached &&
                 !AdbConnectionManager.hasWriteSecureSettings(appContext) &&
                 AdbConnectionManager.isAdbEnabled(appContext)
@@ -1403,27 +1405,30 @@ object AdbPackageInstaller {
                             }
                             activeShell.runCommand(cmd, 5_000L)
                         }
+                        restoredUsbOff = !AdbConnectionManager.isAdbEnabled(appContext)
                     }
                 }
             }
             runCatching { shell?.close() }
             runCatching { manager.disconnect() }
-            if (shouldRestoreUsbDebug && !selfUpdateDetached && AdbConnectionManager.isAdbEnabled(appContext)) {
-                withContext(NonCancellable) {
-                    val restoredOff = AdbConnectionManager.restoreUsbDebuggingOffAfterTemporaryEnable(
-                        context = appContext,
-                        restoreDeveloperOptionsOff = !devOptionsWasEnabled
-                    )
-                    if (restoredOff) {
-                        onLog("Restored USB debugging back OFF (was off before install).")
-                        AdbLogStore.logInfo(
-                            appContext,
-                            "Installer",
-                            "adb_enabled=0 (restore)",
-                            "Restored USB debugging back OFF after install.",
-                            exitCode = 0
+            if (shouldRestoreUsbDebug && !selfUpdateDetached) {
+                if (!restoredUsbOff && AdbConnectionManager.isAdbEnabled(appContext)) {
+                    withContext(NonCancellable) {
+                        restoredUsbOff = AdbConnectionManager.restoreUsbDebuggingOffAfterTemporaryEnable(
+                            context = appContext,
+                            restoreDeveloperOptionsOff = !devOptionsWasEnabled
                         )
                     }
+                }
+                if (restoredUsbOff) {
+                    onLog("Restored USB debugging back OFF (was off before install).")
+                    AdbLogStore.logInfo(
+                        appContext,
+                        "Installer",
+                        "adb_enabled=0 (restore)",
+                        "Restored USB debugging back OFF after install.",
+                        exitCode = 0
+                    )
                 }
             }
         }
@@ -1599,127 +1604,7 @@ object AdbPackageInstaller {
         return count
     }
 
-    private sealed class AdbEndpoint {
-        data class Tcp(val host: String, val port: Int) : AdbEndpoint()
-        data object AutoMdns : AdbEndpoint()
 
-        fun describe(): String = when (this) {
-            is Tcp -> "$host:$port"
-            AutoMdns -> "Wireless ADB (mDNS)"
-        }
-    }
-
-    private suspend fun connectToEndpoint(
-        context: Context,
-        manager: AbsAdbConnectionManager,
-        endpoint: AdbEndpoint
-    ): Boolean {
-        runCatching { manager.disconnect() }
-        val connectJob = watchdogScope.async {
-            when (endpoint) {
-                is AdbEndpoint.Tcp -> {
-                    runCatching { manager.connect(endpoint.host, endpoint.port) }.getOrDefault(false) ||
-                        manager.isConnected()
-                }
-                AdbEndpoint.AutoMdns -> {
-                    runCatching { manager.autoConnect(context, 10_000L) }.getOrDefault(false) ||
-                        manager.isConnected()
-                }
-            }
-        }
-        val ok = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { connectJob.await() }
-        if (ok == true) return true
-        runCatching { manager.disconnect() }
-        connectJob.cancel()
-        return false
-    }
-
-    private suspend fun ensureAdbReadyForInstall(
-        context: Context,
-        manager: AbsAdbConnectionManager,
-        onLog: (String) -> Unit,
-        notifyGuardExternalReenable: Boolean = true
-    ): AdbEndpoint? {
-        var portOpen = AdbConnectionManager.isTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT)
-        if (!portOpen &&
-            !AdbConnectionManager.isAdbEnabled(context) &&
-            AdbConnectionManager.hasWriteSecureSettings(context)
-        ) {
-            onLog("Port 5555 is closed and USB debugging is off; enabling USB debugging to reopen port 5555 offline...")
-            portOpen = AdbConnectionManager.tryReopenTcpipViaUsbDebugging(
-                context = context,
-                port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
-                notifyGuardExternalReenable = notifyGuardExternalReenable
-            )
-        }
-
-        if (portOpen) {
-            onLog("Port 5555 is open; connecting to 127.0.0.1:5555...")
-            val tcp = AdbEndpoint.Tcp("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
-            if (connectToEndpoint(context, manager, tcp)) {
-                AdbConnectionManager.ensureAdbEnabled(
-                    context = context,
-                    connectedManager = manager,
-                    notifyGuardExternalReenable = notifyGuardExternalReenable
-                )
-                AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
-                return tcp
-            }
-        }
-
-        if (!AdbConnectionManager.isPaired(context)) {
-            onLog("Port 5555 is closed and Wireless ADB is not paired.")
-            return null
-        }
-        if (!AdbConnectionManager.isWifiConnected(context)) {
-            onLog("Port 5555 is closed and Wi-Fi is disconnected; Wireless ADB unavailable.")
-            return null
-        }
-        if (!AdbConnectionManager.hasLocalNetworkPermission(context)) {
-            onLog("Port 5555 is closed and Local Network permission is not granted.")
-            return null
-        }
-
-        if (AdbConnectionManager.hasWriteSecureSettings(context)) {
-            val wirelessOn = runCatching {
-                Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
-            }.getOrDefault(false)
-            if (!wirelessOn) {
-                onLog("Port 5555 is closed; enabling Wireless Debugging...")
-                runCatching {
-                    Settings.Global.putLong(context.contentResolver, "adb_allowed_connection_time", 0L)
-                    Settings.Global.putInt(context.contentResolver, "adb_wifi_enabled", 1)
-                }
-                delay(3_500L)
-            }
-        }
-
-        onLog("Connecting to Wireless Debugging via mDNS...")
-        if (connectToEndpoint(context, manager, AdbEndpoint.AutoMdns)) {
-            onLog("Connected via Wireless Debugging. Opening TCP port 5555...")
-            AdbConnectionManager.sendTcpipSafely(context, manager, AdbConnectionManager.DEFAULT_TCPIP_PORT)
-            runCatching { manager.disconnect() }
-
-            if (AdbConnectionManager.waitForTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT, 8_000L)) {
-                AdbConnectionManager.ensureAdbEnabled(
-                    context = context,
-                    notifyGuardExternalReenable = notifyGuardExternalReenable
-                )
-                val tcp = AdbEndpoint.Tcp("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
-                if (connectToEndpoint(context, manager, tcp)) {
-                    AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
-                    onLog("Connected to 127.0.0.1:5555 (adb_enabled verified).")
-                    return tcp
-                }
-            }
-
-            if (connectToEndpoint(context, manager, AdbEndpoint.AutoMdns)) {
-                return AdbEndpoint.AutoMdns
-            }
-        }
-
-        return null
-    }
 
     private fun buildInstallCreateCommand(options: InstallOptions, totalApkBytes: Long): String {
         val args = ArrayList<String>()
@@ -1751,12 +1636,16 @@ object AdbPackageInstaller {
     private suspend fun abandonSessionFresh(
         context: Context,
         manager: AbsAdbConnectionManager,
-        endpoint: AdbEndpoint,
+        endpoint: LocalAdbEndpoint,
         sessionId: String
     ) {
         runCatching {
-            if (connectToEndpoint(context, manager, endpoint)) {
-                manager.openStream("exec:cmd package install-abandon $sessionId").use { stream ->
+            if (AdbConnectionManager.connectToEndpoint(context, manager, endpoint, 4_000L, 4_000L)) {
+                AdbConnectionManager.openStreamWithTimeout(
+                    manager = manager,
+                    service = "exec:cmd package install-abandon $sessionId",
+                    timeoutMs = 3_000L
+                )?.use { stream ->
                     AdbConnectionManager.readStreamText(stream)
                 }
             }

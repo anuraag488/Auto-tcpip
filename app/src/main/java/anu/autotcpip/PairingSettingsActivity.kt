@@ -148,6 +148,7 @@ class PairingSettingsActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopMdnsDiscovery()
         uiScope.cancel()
         super.onDestroy()
     }
@@ -326,6 +327,7 @@ class PairingSettingsActivity : AppCompatActivity() {
                 }
             }
 
+            if (isFinishing || isDestroyed) return@launch
             tvPairingResult.text = resultMessage
             etPairingCode.text.clear()
             btnPairInApp.isEnabled = true

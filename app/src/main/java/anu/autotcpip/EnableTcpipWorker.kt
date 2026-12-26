@@ -192,6 +192,16 @@ class EnableTcpipWorker(
 
             currentCoroutineContext().ensureActive()
 
+            if (isAutoBackground && !AdbConnectionManager.isAdbEnabled(applicationContext)) {
+                val guardedPkg = DebuggingGuardManager.getActiveGuardedForegroundPackage(applicationContext)
+                if (guardedPkg != null) {
+                    val skipMsg = "Skipped background TCP/IP reopen after Wi-Fi connect: guarded app '$guardedPkg' is in the foreground."
+                    Log.i(TAG, skipMsg)
+                    AdbLogStore.logInfo(applicationContext, "TcpipWorker", "skip (App Guard)", skipMsg, exitCode = 0)
+                    return Result.success(workDataOf(KEY_RESULT_MESSAGE to skipMsg))
+                }
+            }
+
             val needsPromptAssist = AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext) &&
                 (AdbConnectionManager.isAllowAnyWifi(applicationContext) ||
                     AdbConnectionManager.getTrustedWifiEntries(applicationContext).isNotEmpty())

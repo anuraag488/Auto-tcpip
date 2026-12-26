@@ -162,6 +162,7 @@ class AdbShellActivity : AppCompatActivity() {
                     command = cmd,
                     timeoutMs = 30_000L
                 )
+                if (isFinishing || isDestroyed) return@launch
                 val body = result.output.ifBlank { "(no output)" }
                 appendOutput(body)
                 val crashTag = if (result.shellCrashed) " [SHELL CRASHED]" else ""
@@ -170,7 +171,9 @@ class AdbShellActivity : AppCompatActivity() {
             } catch (_: CancellationException) {
                 // Already handled by Stop click
             } finally {
-                btnRunShell.text = "Run"
+                if (!isFinishing && !isDestroyed) {
+                    btnRunShell.text = "Run"
+                }
                 runningJob = null
             }
         }
@@ -217,7 +220,11 @@ class AdbShellActivity : AppCompatActivity() {
             outputBuilder.delete(0, outputBuilder.length - 100_000)
         }
         tvShellOutput.text = outputBuilder.toString()
-        svShellOutput.post { svShellOutput.fullScroll(View.FOCUS_DOWN) }
+        svShellOutput.post {
+            if (!isFinishing && !isDestroyed) {
+                svShellOutput.fullScroll(View.FOCUS_DOWN)
+            }
+        }
     }
 
     private fun updateBadgeFromEndpoint(endpoint: String?) {
@@ -236,6 +243,7 @@ class AdbShellActivity : AppCompatActivity() {
                 context = this@AdbShellActivity,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT
             )
+            if (isFinishing || isDestroyed) return@launch
             if (open) {
                 tvShellAdbBadge.text = "PORT 5555 OPEN"
                 tvShellAdbBadge.setBackgroundResource(R.drawable.bg_status_pill_ok)

@@ -24,7 +24,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.AdbStream
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -57,6 +59,16 @@ data class PostPairingResult(
 data class SelfUpdateInfo(
     val previousVersion: String?
 )
+
+sealed class LocalAdbEndpoint {
+    data class Tcp(val host: String, val port: Int) : LocalAdbEndpoint()
+    data object AutoMdns : LocalAdbEndpoint()
+
+    fun describe(): String = when (this) {
+        is Tcp -> "$host:$port"
+        AutoMdns -> "Wireless ADB (mDNS)"
+    }
+}
 
 sealed class CurrentWifiSsidResult {
     data class Found(val ssid: String) : CurrentWifiSsidResult()
@@ -154,6 +166,8 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         const val KEY_FILE_NAME = "adb_private.key"
         const val CERT_FILE_NAME = "adb_cert.der"
         const val DEFAULT_TCPIP_PORT = 5555
+
+        private val ioWatchdogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         @Volatile
         private var instance: AbsAdbConnectionManager? = null
@@ -1162,6 +1176,147 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 ""
             } else {
                 runCatching { sendJob.await() }.getOrDefault("")
+            }
+        }
+
+        suspend fun connectToEndpoint(
+            context: Context,
+            manager: AbsAdbConnectionManager,
+            endpoint: LocalAdbEndpoint,
+            connectTimeoutMs: Long = 10_000L,
+            mdnsDiscoveryTimeoutMs: Long = 9_000L
+        ): Boolean {
+            runCatching { manager.disconnect() }
+            val connectJob = ioWatchdogScope.async {
+                when (endpoint) {
+                    is LocalAdbEndpoint.Tcp -> {
+                        runCatching { manager.connect(endpoint.host, endpoint.port) }.getOrDefault(false) ||
+                            manager.isConnected()
+                    }
+                    LocalAdbEndpoint.AutoMdns -> {
+                        runCatching { manager.autoConnect(context.applicationContext, mdnsDiscoveryTimeoutMs) }
+                            .getOrDefault(false) || manager.isConnected()
+                    }
+                }
+            }
+            val ok = withTimeoutOrNull(connectTimeoutMs) { connectJob.await() }
+            if (ok == true) return true
+            runCatching { manager.disconnect() }
+            connectJob.cancel()
+            return false
+        }
+
+        suspend fun openStreamWithTimeout(
+            manager: AbsAdbConnectionManager,
+            service: String,
+            timeoutMs: Long
+        ): AdbStream? {
+            val openJob = ioWatchdogScope.async {
+                runCatching { manager.openStream(service) }.getOrNull()
+            }
+            val stream = withTimeoutOrNull(timeoutMs) { openJob.await() }
+            if (stream != null) return stream
+            runCatching { manager.disconnect() }
+            openJob.cancel()
+            return null
+        }
+
+        /**
+         * Shared local ADB connection sequence used by both LocalAdbCommandRunner and AdbPackageInstaller:
+         * 1. Offline USB-debugging reopen when port 5555 is closed and USB debugging is off.
+         * 2. Direct connect to 127.0.0.1:5555.
+         * 3. Fallback via Wireless Debugging (mDNS) -> switch to tcpip:5555 -> reconnect 127.0.0.1:5555.
+         */
+        suspend fun connectLocalAdb(
+            context: Context,
+            manager: AbsAdbConnectionManager,
+            connectTimeoutMs: Long = 10_000L,
+            mdnsTimeoutMs: Long = 9_000L,
+            wifiEnableDelayMs: Long = 3_000L,
+            tcpipWaitTimeoutMs: Long = 6_000L,
+            notifyGuardExternalReenable: Boolean = true,
+            onStep: ((String) -> Unit)? = null
+        ): LocalAdbEndpoint? {
+            val appContext = context.applicationContext
+            var portOpen = isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)
+            if (!portOpen && !isAdbEnabled(appContext) && hasWriteSecureSettings(appContext)) {
+                onStep?.invoke("Port 5555 is closed and USB debugging is off; enabling USB debugging to reopen port 5555 offline...")
+                portOpen = tryReopenTcpipViaUsbDebugging(
+                    context = appContext,
+                    port = DEFAULT_TCPIP_PORT,
+                    notifyGuardExternalReenable = notifyGuardExternalReenable
+                )
+            }
+
+            if (portOpen) {
+                onStep?.invoke("Port 5555 is open; connecting to 127.0.0.1:$DEFAULT_TCPIP_PORT...")
+                val tcp = LocalAdbEndpoint.Tcp("127.0.0.1", DEFAULT_TCPIP_PORT)
+                if (connectToEndpoint(appContext, manager, tcp, connectTimeoutMs, mdnsTimeoutMs)) {
+                    ensureAdbEnabled(
+                        context = appContext,
+                        connectedManager = manager,
+                        notifyGuardExternalReenable = notifyGuardExternalReenable
+                    )
+                    disableWirelessDebuggingAfterTcpipIfEnabled(appContext, manager)
+                    return tcp
+                }
+                onStep?.invoke("TCP $DEFAULT_TCPIP_PORT probe open, but ADB handshake failed; checking Wireless ADB fallback.")
+            }
+
+            if (!isPaired(appContext)) {
+                onStep?.invoke("Port 5555 is closed and Wireless ADB is not paired.")
+                return null
+            }
+            if (!isWifiConnected(appContext)) {
+                onStep?.invoke("Port 5555 is closed and Wi-Fi is disconnected; Wireless ADB unavailable.")
+                return null
+            }
+            if (!hasLocalNetworkPermission(appContext)) {
+                onStep?.invoke("Port 5555 is closed and Local Network permission is not granted.")
+                return null
+            }
+
+            if (hasWriteSecureSettings(appContext)) {
+                val wirelessOn = runCatching {
+                    Settings.Global.getInt(appContext.contentResolver, "adb_wifi_enabled", 0) == 1
+                }.getOrDefault(false)
+                if (!wirelessOn) {
+                    onStep?.invoke("Port 5555 is closed; enabling Wireless Debugging...")
+                    runCatching {
+                        Settings.Global.putLong(appContext.contentResolver, "adb_allowed_connection_time", 0L)
+                        Settings.Global.putInt(appContext.contentResolver, "adb_wifi_enabled", 1)
+                    }
+                    delay(wifiEnableDelayMs)
+                }
+            }
+
+            onStep?.invoke("Connecting to Wireless Debugging via mDNS...")
+            if (!connectToEndpoint(appContext, manager, LocalAdbEndpoint.AutoMdns, connectTimeoutMs, mdnsTimeoutMs)) {
+                return null
+            }
+
+            onStep?.invoke("Connected via Wireless Debugging. Opening TCP port $DEFAULT_TCPIP_PORT...")
+            sendTcpipSafely(appContext, manager, DEFAULT_TCPIP_PORT, 3_500L)
+            runCatching { manager.disconnect() }
+
+            if (waitForTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT, tcpipWaitTimeoutMs)) {
+                val tcp = LocalAdbEndpoint.Tcp("127.0.0.1", DEFAULT_TCPIP_PORT)
+                if (connectToEndpoint(appContext, manager, tcp, connectTimeoutMs, mdnsTimeoutMs)) {
+                    ensureAdbEnabled(
+                        context = appContext,
+                        connectedManager = manager,
+                        notifyGuardExternalReenable = notifyGuardExternalReenable
+                    )
+                    disableWirelessDebuggingAfterTcpipIfEnabled(appContext, manager)
+                    onStep?.invoke("Connected to 127.0.0.1:$DEFAULT_TCPIP_PORT (adb_enabled verified).")
+                    return tcp
+                }
+            }
+
+            return if (connectToEndpoint(appContext, manager, LocalAdbEndpoint.AutoMdns, connectTimeoutMs, mdnsTimeoutMs)) {
+                LocalAdbEndpoint.AutoMdns
+            } else {
+                null
             }
         }
 

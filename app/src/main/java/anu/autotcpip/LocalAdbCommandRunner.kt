@@ -2,7 +2,6 @@ package anu.autotcpip
 
 import android.content.Context
 import android.os.Build
-import android.provider.Settings
 import android.util.Log
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.AdbStream
@@ -11,7 +10,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -536,15 +534,23 @@ object LocalAdbCommandRunner {
         manager: AbsAdbConnectionManager,
         source: String
     ): PersistentRunnerShell? {
-        val endpoint = connectLocalAdb(appContext, manager, source) ?: return null
+        val endpointObj = AdbConnectionManager.connectLocalAdb(
+            context = appContext,
+            manager = manager,
+            connectTimeoutMs = CONNECT_TIMEOUT_MS,
+            mdnsTimeoutMs = 9_000L,
+            wifiEnableDelayMs = 3_000L,
+            tcpipWaitTimeoutMs = 6_000L,
+            onStep = { step -> AdbLogStore.logDebug(appContext, source, "connectLocalAdb", step) }
+        ) ?: return null
+        val endpoint = endpointObj.describe()
 
-        val openJob = sessionScope.async {
-            runCatching { manager.openStream("exec:sh -s") }.getOrNull()
-        }
-        val adbStream = withTimeoutOrNull(OPEN_STREAM_TIMEOUT_MS) { openJob.await() }
+        val adbStream = AdbConnectionManager.openStreamWithTimeout(
+            manager = manager,
+            service = "exec:sh -s",
+            timeoutMs = OPEN_STREAM_TIMEOUT_MS
+        )
         if (adbStream == null) {
-            runCatching { manager.disconnect() }
-            openJob.cancel()
             AdbLogStore.logError(
                 appContext,
                 source,
@@ -565,107 +571,6 @@ object LocalAdbCommandRunner {
             endpoint = endpoint
         )
         return PersistentRunnerShell(adbStream, endpoint)
-    }
-
-    private suspend fun connectWithWatchdog(
-        manager: AbsAdbConnectionManager,
-        timeoutMs: Long,
-        block: () -> Boolean
-    ): Boolean {
-        val job = sessionScope.async {
-            runCatching { block() }.getOrDefault(false) || manager.isConnected()
-        }
-        val ok = withTimeoutOrNull(timeoutMs) { job.await() }
-        if (ok == true) return true
-        runCatching { manager.disconnect() }
-        job.cancel()
-        return false
-    }
-
-    private suspend fun connectLocalAdb(
-        context: Context,
-        manager: AbsAdbConnectionManager,
-        source: String
-    ): String? {
-        var portOpen = AdbConnectionManager.isTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT)
-        if (!portOpen &&
-            !AdbConnectionManager.isAdbEnabled(context) &&
-            AdbConnectionManager.hasWriteSecureSettings(context)
-        ) {
-            AdbLogStore.logDebug(
-                context,
-                source,
-                "adb_enabled=1 (offline reopen)",
-                "Port 5555 closed while USB debugging is off; enabling USB debugging to reopen port 5555 offline..."
-            )
-            portOpen = AdbConnectionManager.tryReopenTcpipViaUsbDebugging(
-                context,
-                AdbConnectionManager.DEFAULT_TCPIP_PORT
-            )
-        }
-
-        if (portOpen) {
-            runCatching { manager.disconnect() }
-            val ok = connectWithWatchdog(manager, CONNECT_TIMEOUT_MS) {
-                manager.connect("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
-            }
-            if (ok) {
-                AdbConnectionManager.ensureAdbEnabled(context, manager)
-                AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
-                return "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
-            }
-            AdbLogStore.logDebug(
-                context,
-                source,
-                "connect 127.0.0.1:5555",
-                "TCP 5555 probe open, but ADB handshake failed; checking Wireless ADB fallback."
-            )
-        }
-
-        if (!AdbConnectionManager.isPaired(context) ||
-            !AdbConnectionManager.isWifiConnected(context) ||
-            !AdbConnectionManager.hasLocalNetworkPermission(context)
-        ) {
-            return null
-        }
-
-        if (AdbConnectionManager.hasWriteSecureSettings(context)) {
-            val wirelessOn = runCatching {
-                Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
-            }.getOrDefault(false)
-            if (!wirelessOn) {
-                AdbLogStore.logDebug(context, source, "adb_wifi_enabled=1", "Enabling Wireless Debugging for local ADB...")
-                runCatching {
-                    Settings.Global.putLong(context.contentResolver, "adb_allowed_connection_time", 0L)
-                    Settings.Global.putInt(context.contentResolver, "adb_wifi_enabled", 1)
-                }
-                delay(3_000L)
-            }
-        }
-
-        runCatching { manager.disconnect() }
-        val mdnsOk = connectWithWatchdog(manager, CONNECT_TIMEOUT_MS) {
-            manager.autoConnect(context, 9_000L)
-        }
-        if (!mdnsOk) return null
-
-        AdbConnectionManager.sendTcpipSafely(context, manager, AdbConnectionManager.DEFAULT_TCPIP_PORT, 3_000L)
-        runCatching { manager.disconnect() }
-        if (AdbConnectionManager.waitForTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT, 6_000L)) {
-            val tcpOk = connectWithWatchdog(manager, CONNECT_TIMEOUT_MS) {
-                manager.connect("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
-            }
-            if (tcpOk) {
-                AdbConnectionManager.ensureAdbEnabled(context, manager)
-                AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(context, manager)
-                return "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
-            }
-        }
-
-        val retryMdns = connectWithWatchdog(manager, CONNECT_TIMEOUT_MS) {
-            manager.autoConnect(context, 8_000L)
-        }
-        return if (retryMdns) "Wireless ADB (mDNS)" else null
     }
 
     private fun checkPackageCommandOutput(res: AdbCommandResult): AdbCommandResult {

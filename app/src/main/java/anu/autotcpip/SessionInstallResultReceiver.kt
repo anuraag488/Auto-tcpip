@@ -33,7 +33,8 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             AdbLogStore.logInfo(appContext, "Installer", "PackageInstaller ($resolvedPkg)", "Awaiting user confirmation (STATUS_PENDING_USER_ACTION).", exitCode = 0)
             if (confirmIntent == null) {
-                SessionPackageInstaller.deliverFinalResult(context = appContext, 
+                SessionPackageInstaller.deliverFinalResult(
+                    context = appContext,
                     token = token,
                     result = InstallResult(
                         success = false,
@@ -60,7 +61,8 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
                 isUpdate = isUpdate,
                 confirmIntent = confirmIntent
             )
-            SessionPackageInstaller.deliverFinalResult(context = appContext, 
+            SessionPackageInstaller.deliverFinalResult(
+                context = appContext,
                 token = token,
                 result = InstallResult(
                     success = true,
@@ -121,7 +123,8 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         } else {
             AdbLogStore.logError(appContext, "Installer", "PackageInstaller ($finalPkg)", message, exitCode = status)
         }
-        val deliveredToActiveCaller = SessionPackageInstaller.deliverFinalResult(context = appContext, 
+        val deliveredToActiveCaller = SessionPackageInstaller.deliverFinalResult(
+            context = appContext,
             token = token,
             result = InstallResult(
                 success = isSuccess,
@@ -151,7 +154,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
                     append("Android PackageInstaller")
                 }
                 val verbPast = if (finalIsUpdate) "Updated" else "Installed"
-                postFinalResultNotification(
+                InstallNotificationHelper.postInstallResult(
                     context = appContext,
                     title = "$verbPast $appLabel",
                     text = detail,
@@ -160,7 +163,7 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
             } else {
                 val failLabel = removedMeta.displayLabel.ifBlank { finalPkg ?: "Package" }
                 val verbFail = if (finalIsUpdate) "Update failed" else "Install failed"
-                postFinalResultNotification(
+                InstallNotificationHelper.postInstallResult(
                     context = appContext,
                     title = "$verbFail: $failLabel",
                     text = message,
@@ -241,20 +244,6 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         }.onFailure { err ->
             Log.w(TAG, "Failed posting confirm notification: ${err.message}")
         }
-    }
-
-    private fun postFinalResultNotification(
-        context: Context,
-        title: String,
-        text: String,
-        launchPackageName: String?
-    ) {
-        InstallNotificationHelper.postInstallResult(
-            context = context,
-            title = title,
-            text = text,
-            launchPackageName = launchPackageName
-        )
     }
 
     companion object {

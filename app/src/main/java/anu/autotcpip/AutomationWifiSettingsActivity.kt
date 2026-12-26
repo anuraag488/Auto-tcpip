@@ -225,6 +225,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
 
         uiScope.launch {
             val result = AdbConnectionManager.getCurrentWifiSsid(this@AutomationWifiSettingsActivity)
+            if (isFinishing || isDestroyed) return@launch
             btnAddCurrentWifi.isEnabled = true
 
             when (result) {
