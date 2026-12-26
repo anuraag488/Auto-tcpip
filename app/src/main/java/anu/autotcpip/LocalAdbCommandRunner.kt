@@ -603,7 +603,24 @@ object LocalAdbCommandRunner {
         manager: AbsAdbConnectionManager,
         source: String
     ): String? {
-        if (AdbConnectionManager.isTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
+        var portOpen = AdbConnectionManager.isTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT)
+        if (!portOpen &&
+            !AdbConnectionManager.isAdbEnabled(context) &&
+            AdbConnectionManager.hasWriteSecureSettings(context)
+        ) {
+            AdbLogStore.logDebug(
+                context,
+                source,
+                "adb_enabled=1 (offline reopen)",
+                "Port 5555 closed while USB debugging is off; enabling USB debugging to reopen port 5555 offline..."
+            )
+            portOpen = AdbConnectionManager.tryReopenTcpipViaUsbDebugging(
+                context,
+                AdbConnectionManager.DEFAULT_TCPIP_PORT
+            )
+        }
+
+        if (portOpen) {
             runCatching { manager.disconnect() }
             val ok = connectWithWatchdog(manager, CONNECT_TIMEOUT_MS) {
                 manager.connect("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)

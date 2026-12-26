@@ -610,6 +610,54 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             isAdbEnabled(appContext)
         }
 
+        /**
+         * Offline fast-path to reopen TCP/IP port 5555 without Wi-Fi or Wireless Debugging.
+         * When `adbd` was already switched to TCP/IP mode in this boot session, `service.adb.tcp.port`
+         * remains set across restarts, so simply turning USB debugging (`adb_enabled=1`) back on
+         * via WRITE_SECURE_SETTINGS reopens port 5555 immediately.
+         */
+        suspend fun tryReopenTcpipViaUsbDebugging(
+            context: Context,
+            port: Int = DEFAULT_TCPIP_PORT,
+            waitTimeoutMs: Long = 3_500L
+        ): Boolean = withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext
+            if (isTcpipPortOpen(appContext, port)) return@withContext true
+            if (isAdbEnabled(appContext)) return@withContext false
+            if (!hasWriteSecureSettings(appContext)) return@withContext false
+
+            runCatching {
+                if (!DebuggingGuardManager.isDeveloperOptionsEnabled(appContext)) {
+                    Settings.Global.putInt(
+                        appContext.contentResolver,
+                        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                        1
+                    )
+                }
+                Settings.Global.putLong(
+                    appContext.contentResolver,
+                    "adb_allowed_connection_time",
+                    0L
+                )
+                Settings.Global.putInt(
+                    appContext.contentResolver,
+                    Settings.Global.ADB_ENABLED,
+                    1
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Failed enabling USB debugging for offline tcpip:$port reopen: ${err.message}")
+            }
+
+            if (!isAdbEnabled(appContext)) return@withContext false
+            DebuggingGuardManager.onUsbDebuggingReenabledExternally(appContext)
+            waitForTcpipPortOpen(
+                context = appContext,
+                port = port,
+                timeoutMs = waitTimeoutMs,
+                pollIntervalMs = 200L
+            )
+        }
+
         suspend fun disableWirelessDebuggingAfterTcpipIfEnabled(
             context: Context,
             connectedManager: AbsAdbConnectionManager? = null

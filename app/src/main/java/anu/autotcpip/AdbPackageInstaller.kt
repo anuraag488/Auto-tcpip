@@ -1527,7 +1527,19 @@ object AdbPackageInstaller {
         manager: AbsAdbConnectionManager,
         onLog: (String) -> Unit
     ): AdbEndpoint? {
-        if (AdbConnectionManager.isTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
+        var portOpen = AdbConnectionManager.isTcpipPortOpen(context, AdbConnectionManager.DEFAULT_TCPIP_PORT)
+        if (!portOpen &&
+            !AdbConnectionManager.isAdbEnabled(context) &&
+            AdbConnectionManager.hasWriteSecureSettings(context)
+        ) {
+            onLog("Port 5555 is closed and USB debugging is off; enabling USB debugging to reopen port 5555 offline...")
+            portOpen = AdbConnectionManager.tryReopenTcpipViaUsbDebugging(
+                context,
+                AdbConnectionManager.DEFAULT_TCPIP_PORT
+            )
+        }
+
+        if (portOpen) {
             onLog("Port 5555 is open; connecting to 127.0.0.1:5555...")
             val tcp = AdbEndpoint.Tcp("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
             if (connectToEndpoint(context, manager, tcp)) {

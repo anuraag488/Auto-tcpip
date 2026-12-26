@@ -14,10 +14,12 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
@@ -50,30 +52,14 @@ class EnableTcpipWorker(
     }
 
     override suspend fun doWork(): Result {
-        val portAlreadyOpen = AdbConnectionManager.isTcpipPortOpen(
-            applicationContext,
-            AdbConnectionManager.DEFAULT_TCPIP_PORT
-        )
         return LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
-            val needsPromptAssist = !portAlreadyOpen &&
-                AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext) &&
-                (AdbConnectionManager.isAllowAnyWifi(applicationContext) ||
-                    AdbConnectionManager.getTrustedWifiEntries(applicationContext).isNotEmpty())
-            if (needsPromptAssist) {
-                DebuggingGuardManager.setTcpipPromptAssistActive(applicationContext, true)
-            }
-            try {
-                doWorkInternal()
-            } finally {
-                if (needsPromptAssist) {
-                    DebuggingGuardManager.setTcpipPromptAssistActive(applicationContext, false)
-                }
-            }
+            doWorkInternal()
         }
     }
 
     private suspend fun doWorkInternal(): Result {
         var hasPerm = AdbConnectionManager.hasWriteSecureSettings(applicationContext)
+        var promptAssistActivated = false
         var enabledAccessibilityInThisRun = false
         var disabledA11yAfterSuccess = false
         var keepProgressNotificationOnExit = false
@@ -141,6 +127,37 @@ class EnableTcpipWorker(
                 return Result.success(workDataOf(KEY_RESULT_MESSAGE to msg))
             }
 
+            // Fast offline reopen: if USB debugging was turned off after port 5555 was already set
+            // in this boot session, turning USB debugging back on reopens port 5555 without Wi-Fi.
+            if (hasPerm && !AdbConnectionManager.isAdbEnabled(applicationContext)) {
+                updateProgress("Re-enabling USB debugging to reopen port 5555...")
+                val reopenedOffline = AdbConnectionManager.tryReopenTcpipViaUsbDebugging(
+                    context = applicationContext,
+                    port = AdbConnectionManager.DEFAULT_TCPIP_PORT
+                )
+                if (reopenedOffline) {
+                    Log.i(TAG, "Re-enabled USB debugging; TCP port 5555 reopened offline without Wi-Fi.")
+                    AdbLogStore.logInfo(
+                        applicationContext,
+                        "TcpipWorker",
+                        "adb_enabled=1 (offline reopen)",
+                        "Re-enabled USB debugging; TCP port 5555 reopened without Wi-Fi.",
+                        exitCode = 0,
+                        endpoint = "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
+                    )
+                    val disabledWireless = AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(
+                        applicationContext
+                    )
+                    AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
+
+                    val msg = buildString {
+                        append("Re-enabled USB debugging. Port 5555 reopened without Wi-Fi.")
+                        if (disabledWireless) append(" Wireless debugging turned off.")
+                    }
+                    return Result.success(workDataOf(KEY_RESULT_MESSAGE to msg))
+                }
+            }
+
             // Always show a visible notification with Stop button while waiting for Wi-Fi
             if (!AdbConnectionManager.isWifiConnected(applicationContext)) {
                 updateProgress(
@@ -162,6 +179,14 @@ class EnableTcpipWorker(
             }
 
             currentCoroutineContext().ensureActive()
+
+            val needsPromptAssist = AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext) &&
+                (AdbConnectionManager.isAllowAnyWifi(applicationContext) ||
+                    AdbConnectionManager.getTrustedWifiEntries(applicationContext).isNotEmpty())
+            if (needsPromptAssist) {
+                DebuggingGuardManager.setTcpipPromptAssistActive(applicationContext, true)
+                promptAssistActivated = true
+            }
 
             if (hasPerm) {
                 if (AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext)) {
@@ -295,6 +320,11 @@ class EnableTcpipWorker(
             Result.retry()
         } finally {
             runCatching { manager.disconnect() }
+            if (promptAssistActivated) {
+                withContext(NonCancellable) {
+                    DebuggingGuardManager.setTcpipPromptAssistActive(applicationContext, false)
+                }
+            }
             if (!keepProgressNotificationOnExit) {
                 AdbConnectionManager.cancelProgressNotification(applicationContext)
             }

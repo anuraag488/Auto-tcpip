@@ -271,6 +271,11 @@ object DebuggingGuardManager {
         prefs(context).edit().putBoolean(KEY_USB_DEBUG_DISABLED_BY_GUARD, value).apply()
     }
 
+    internal fun onUsbDebuggingReenabledExternally(context: Context) {
+        resetGuardTriggerCooldown()
+        setUsbDebugDisabledByGuard(context.applicationContext, false)
+    }
+
     fun isAutoManageAccessibilityEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, false)
 
@@ -636,13 +641,19 @@ object DebuggingGuardManager {
     }
 
     private suspend fun restoreTcpipIfConfigured(appContext: Context) {
+        if (AdbConnectionManager.waitForTcpipPortOpen(
+                context = appContext,
+                port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
+                timeoutMs = 2_500L,
+                pollIntervalMs = 250L
+            )
+        ) {
+            AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(appContext)
+            return
+        }
         if (!AdbConnectionManager.isPaired(appContext)) return
         if (!AdbConnectionManager.isWifiConnected(appContext)) return
         if (!AdbConnectionManager.hasLocalNetworkPermission(appContext)) return
-        delay(800L)
-        if (AdbConnectionManager.isTcpipPortOpen(appContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
-            return
-        }
         val req = OneTimeWorkRequestBuilder<EnableTcpipWorker>()
             .addTag(EnableTcpipWorker.WORK_TAG)
             .setInputData(workDataOf(EnableTcpipWorker.KEY_IS_BACKGROUND_AUTO to true))
@@ -1266,3 +1277,4 @@ object DebuggingGuardManager {
         nm?.cancel(ACCESSIBILITY_NOTIFICATION_ID)
     }
 }
+
