@@ -1092,7 +1092,6 @@ object AdbPackageInstaller {
         }
 
         val usbDebugWasEnabled = AdbConnectionManager.isAdbEnabled(appContext)
-        val devOptionsWasEnabled = DebuggingGuardManager.isDeveloperOptionsEnabled(appContext)
         val shouldRestoreUsbDebug = restoreUsbDebugIfOriginallyOff && !usbDebugWasEnabled
 
         if (isBackgroundInstall && !usbDebugWasEnabled) {
@@ -1279,12 +1278,7 @@ object AdbPackageInstaller {
                 AdbConnectionManager.markSelfUpdatePending(appContext, prevVer)
 
                 val postCommitRestore = if (shouldRestoreUsbDebug) {
-                    buildString {
-                        append("; settings put global adb_enabled 0")
-                        if (!devOptionsWasEnabled) {
-                            append("; settings put global development_settings_enabled 0")
-                        }
-                    }
+                    "; settings put global adb_enabled 0"
                 } else {
                     ""
                 }
@@ -1398,12 +1392,7 @@ object AdbPackageInstaller {
                 if (activeShell != null) {
                     withContext(NonCancellable) {
                         runCatching {
-                            val cmd = if (!devOptionsWasEnabled) {
-                                "settings put global adb_enabled 0; settings put global development_settings_enabled 0"
-                            } else {
-                                "settings put global adb_enabled 0"
-                            }
-                            activeShell.runCommand(cmd, 5_000L)
+                            activeShell.runCommand("settings put global adb_enabled 0", 5_000L)
                         }
                         restoredUsbOff = !AdbConnectionManager.isAdbEnabled(appContext)
                     }
@@ -1415,8 +1404,7 @@ object AdbPackageInstaller {
                 if (!restoredUsbOff && AdbConnectionManager.isAdbEnabled(appContext)) {
                     withContext(NonCancellable) {
                         restoredUsbOff = AdbConnectionManager.restoreUsbDebuggingOffAfterTemporaryEnable(
-                            context = appContext,
-                            restoreDeveloperOptionsOff = !devOptionsWasEnabled
+                            context = appContext
                         )
                     }
                 }

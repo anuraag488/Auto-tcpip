@@ -653,13 +653,6 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             if (!hasWriteSecureSettings(appContext)) return@withContext false
 
             runCatching {
-                if (!DebuggingGuardManager.isDeveloperOptionsEnabled(appContext)) {
-                    Settings.Global.putInt(
-                        appContext.contentResolver,
-                        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
-                        1
-                    )
-                }
                 Settings.Global.putLong(
                     appContext.contentResolver,
                     "adb_allowed_connection_time",
@@ -687,12 +680,11 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         }
 
         /**
-         * Restores USB debugging (and optionally Developer options) back OFF after a temporary
-         * enablement for an install, without overwriting App Guard's disabled-by-guard state.
+         * Restores USB debugging back OFF after a temporary enablement for an install,
+         * without overwriting App Guard's disabled-by-guard state.
          */
         fun restoreUsbDebuggingOffAfterTemporaryEnable(
-            context: Context,
-            restoreDeveloperOptionsOff: Boolean = false
+            context: Context
         ): Boolean {
             val appContext = context.applicationContext
             if (!hasWriteSecureSettings(appContext)) return !isAdbEnabled(appContext)
@@ -702,13 +694,6 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     Settings.Global.putInt(
                         appContext.contentResolver,
                         Settings.Global.ADB_ENABLED,
-                        0
-                    )
-                }
-                if (restoreDeveloperOptionsOff && DebuggingGuardManager.isDeveloperOptionsEnabled(appContext)) {
-                    Settings.Global.putInt(
-                        appContext.contentResolver,
-                        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
                         0
                     )
                 }

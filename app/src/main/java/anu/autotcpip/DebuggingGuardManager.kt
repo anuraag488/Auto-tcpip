@@ -905,14 +905,6 @@ object DebuggingGuardManager {
     ): ToggleActionResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         debugToggleMutex.withLock {
-            if (enable && !isDeveloperOptionsEnabled(appContext)) {
-                writeGlobalIntSetting(
-                    appContext,
-                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
-                    1,
-                    "Developer options"
-                )
-            }
             val res = writeGlobalIntSetting(
                 appContext,
                 Settings.Global.ADB_ENABLED,
