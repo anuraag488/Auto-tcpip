@@ -48,7 +48,6 @@ import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 data class PostPairingResult(
@@ -1189,31 +1188,51 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             service: String,
             timeoutMs: Long
         ): AdbStream? {
-            val handedOff = AtomicBoolean(false)
+            val lock = Any()
+            var callerAbandoned = false
+            var openedStream: AdbStream? = null
+
             val openJob = ioWatchdogScope.async {
-                runCatching { manager.openStream(service) }.getOrNull()
-            }
-            openJob.invokeOnCompletion {
-                if (!handedOff.get()) {
-                    val lateStream = runCatching { openJob.getCompleted() }.getOrNull()
-                    if (lateStream != null) {
-                        runCatching { lateStream.close() }
+                val stream = runCatching { manager.openStream(service) }.getOrNull() ?: return@async null
+                val shouldClose = synchronized(lock) {
+                    if (callerAbandoned) {
+                        true
+                    } else {
+                        openedStream = stream
+                        false
                     }
                 }
+                if (shouldClose) {
+                    runCatching { stream.close() }
+                    null
+                } else {
+                    stream
+                }
             }
+
+            fun abandonAndCleanup() {
+                val toClose = synchronized(lock) {
+                    callerAbandoned = true
+                    openedStream.also { openedStream = null }
+                }
+                if (toClose != null) {
+                    runCatching { toClose.close() }
+                }
+                runCatching { manager.disconnect() }
+                openJob.cancel()
+            }
+
             return try {
                 val stream = withTimeoutOrNull(timeoutMs) { openJob.await() }
-                if (stream != null && handedOff.compareAndSet(false, true)) {
+                if (stream != null) {
+                    synchronized(lock) { openedStream = null }
                     stream
                 } else {
-                    runCatching { stream?.close() }
-                    runCatching { manager.disconnect() }
-                    openJob.cancel()
+                    abandonAndCleanup()
                     null
                 }
             } catch (e: CancellationException) {
-                runCatching { manager.disconnect() }
-                openJob.cancel()
+                abandonAndCleanup()
                 throw e
             }
         }
