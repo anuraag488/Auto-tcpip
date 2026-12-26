@@ -28,6 +28,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -61,6 +62,8 @@ class AdbLogsActivity : AppCompatActivity() {
     private val filteredEntries = ArrayList<AdbLogEntry>()
     private lateinit var adapter: LogListAdapter
     private var pendingExportEntries: List<AdbLogEntry> = emptyList()
+    private var updatingUi: Boolean = false
+    private var loadLogsJob: Job? = null
 
     private val exportLogsLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -119,6 +122,7 @@ class AdbLogsActivity : AppCompatActivity() {
         swVerboseLogging.isChecked = initialVerbose
         updateVerboseHint(initialVerbose)
         swVerboseLogging.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AdbConnectionManager.setVerboseLoggingEnabled(this, isChecked)
             updateVerboseHint(isChecked)
             if (isChecked) {
@@ -159,7 +163,8 @@ class AdbLogsActivity : AppCompatActivity() {
 
 
     private fun loadLogs() {
-        uiScope.launch {
+        loadLogsJob?.cancel()
+        loadLogsJob = uiScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 AdbLogStore.getEntries(applicationContext).map { e ->
                     val blob = buildString(
@@ -356,8 +361,11 @@ class AdbLogsActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        swVerboseLogging.isChecked = AdbConnectionManager.isVerboseLoggingEnabled(this)
-        updateVerboseHint(swVerboseLogging.isChecked)
+        val verbose = AdbConnectionManager.isVerboseLoggingEnabled(this)
+        updatingUi = true
+        swVerboseLogging.isChecked = verbose
+        updatingUi = false
+        updateVerboseHint(verbose)
         loadLogs()
     }
 
@@ -367,6 +375,7 @@ class AdbLogsActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        loadLogsJob?.cancel()
         uiScope.cancel()
         super.onDestroy()
     }

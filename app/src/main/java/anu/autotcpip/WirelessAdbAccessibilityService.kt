@@ -45,6 +45,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var lastPromptHandledAtMs: Long = 0L
+    private var lastPromptWindowStateAtMs: Long = 0L
     private var lastNavStepAtMs: Long = 0L
     private var autoScrollCount: Int = 0
     private var scrollForward: Boolean = true
@@ -321,6 +322,21 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         val autoAllowEnabled = AdbConnectionManager.isAutoAllowDialogEnabled(this)
         if (!autoPairingActive && !autoAllowEnabled) return
 
+        if (!autoPairingActive) {
+            val now = SystemClock.elapsedRealtime()
+            when (event.eventType) {
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                    lastPromptWindowStateAtMs = now
+                }
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                    if (now - lastPromptWindowStateAtMs > PROMPT_CONTENT_WINDOW_MS) {
+                        return
+                    }
+                }
+                else -> return
+            }
+        }
+
         val snapshot = collectRelevantWindowNodes()
         try {
             // 1. Inspect relevant windows for the Wireless Debugging network prompt first
@@ -374,6 +390,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             val checkedClick = clickNodeOrParent(checkboxNode) || tapNodeCenterGesture(checkboxNode)
             Log.i(TAG, "Clicked 'Always allow on this network' checkbox: $checkedClick")
             mainHandler.postDelayed({
+                if (!isConnected) return@postDelayed
                 val snapshot = collectRelevantWindowNodes()
                 try {
                     val freshNodes = snapshot.windowNodeLists
@@ -1269,6 +1286,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         private const val PKG_SYSTEMUI = "com.android.systemui"
         private const val PKG_SETTINGS = "com.android.settings"
         private const val PROMPT_COOLDOWN_MS = 1_500L
+        private const val PROMPT_CONTENT_WINDOW_MS = 3_000L
         private const val NAV_STEP_COOLDOWN_MS = 600L
         private const val MAX_AUTO_SCROLLS = 24
         private val FORMAT_SPEC_REGEX = Regex("""%\d*\$?[sd]""")

@@ -172,6 +172,9 @@ object DebuggingGuardManager {
     @Volatile
     private var pendingUnlockGuardJob: Job? = null
 
+    @Volatile
+    private var pendingGuardDisableJob: Job? = null
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -214,6 +217,7 @@ object DebuggingGuardManager {
             activeGuardedPackage = null
             lastGuardedBeforeScreenOff = null
             resetGuardTriggerCooldown()
+            pendingGuardDisableJob?.cancel()
             pendingBackgroundReenableJob?.cancel()
             pendingScreenOffReenableJob?.cancel()
             pendingUnlockGuardJob?.cancel()
@@ -586,6 +590,7 @@ object DebuggingGuardManager {
         activeGuardedPackage = null
         lastGuardedBeforeScreenOff = null
         resetGuardTriggerCooldown()
+        pendingGuardDisableJob?.cancel()
 
         if (!disabledByGuard || !isReenableUsbDebugOnAppBackgroundEnabled(appContext)) return
 
@@ -650,7 +655,9 @@ object DebuggingGuardManager {
         lastGuardedTriggerPkg = pkg
         lastGuardedTriggerMs = now
 
-        guardScope.launch {
+        pendingGuardDisableJob?.cancel()
+        pendingGuardDisableJob = guardScope.launch {
+            if (activeGuardedPackage != pkg) return@launch
             val res = setUsbDebuggingEnabled(
                 context = appContext,
                 enable = false,
@@ -744,6 +751,7 @@ object DebuggingGuardManager {
                         lastGuardedBeforeScreenOff = activeGuardedPackage
                         activeGuardedPackage = null
                         resetGuardTriggerCooldown()
+                        pendingGuardDisableJob?.cancel()
                         pendingBackgroundReenableJob?.cancel()
                         pendingUnlockGuardJob?.cancel()
                         if (isReenableUsbDebugOnScreenOffEnabled(appContext) &&

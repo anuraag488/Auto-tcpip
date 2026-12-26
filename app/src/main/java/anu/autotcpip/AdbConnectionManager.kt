@@ -24,6 +24,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.AdbStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +48,7 @@ import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 data class PostPairingResult(
@@ -607,25 +609,8 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 }
             }
 
-            if (isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
-                LocalAdbCommandRunner.withExclusiveAdbAccess(appContext) {
-                    val manager = getInstance(appContext)
-                    try {
-                        runCatching { manager.disconnect() }
-                        val connected = runCatching {
-                            manager.connect("127.0.0.1", DEFAULT_TCPIP_PORT)
-                        }.getOrDefault(false) || manager.isConnected()
-                        if (connected) {
-                            runCatching {
-                                manager.openStream("exec:settings put global adb_enabled 1").use { stream ->
-                                    readStreamText(stream)
-                                }
-                            }
-                        }
-                    } finally {
-                        runCatching { manager.disconnect() }
-                    }
-                }
+            if (connectedManager == null && isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
+                runLocalTcpipExec(appContext, "settings put global adb_enabled 1")
             }
 
             val enabledNow = isAdbEnabled(appContext)
@@ -750,25 +735,8 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 }
             }
 
-            if (isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
-                LocalAdbCommandRunner.withExclusiveAdbAccess(appContext) {
-                    val manager = getInstance(appContext)
-                    try {
-                        runCatching { manager.disconnect() }
-                        val connected = runCatching {
-                            manager.connect("127.0.0.1", DEFAULT_TCPIP_PORT)
-                        }.getOrDefault(false) || manager.isConnected()
-                        if (connected) {
-                            runCatching {
-                                manager.openStream("exec:settings put global adb_wifi_enabled 0").use { stream ->
-                                    readStreamText(stream)
-                                }
-                            }
-                        }
-                    } finally {
-                        runCatching { manager.disconnect() }
-                    }
-                }
+            if (connectedManager == null && isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
+                runLocalTcpipExec(appContext, "settings put global adb_wifi_enabled 0")
                 if (!DebuggingGuardManager.isWirelessDebuggingEnabled(appContext)) {
                     AdbLogStore.logInfo(
                         appContext,
@@ -1164,6 +1132,22 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
         }
 
+        private suspend fun runLocalTcpipExec(appContext: Context, command: String) {
+            LocalAdbCommandRunner.withExclusiveAdbAccess(appContext) {
+                val manager = getInstance(appContext)
+                try {
+                    val tcp = LocalAdbEndpoint.Tcp("127.0.0.1", DEFAULT_TCPIP_PORT)
+                    if (connectToEndpoint(appContext, manager, tcp, connectTimeoutMs = 4_000L, mdnsDiscoveryTimeoutMs = 4_000L)) {
+                        openStreamWithTimeout(manager, "exec:$command", timeoutMs = 3_000L)?.use { stream ->
+                            readStreamText(stream)
+                        }
+                    }
+                } finally {
+                    runCatching { manager.disconnect() }
+                }
+            }
+        }
+
         suspend fun connectToEndpoint(
             context: Context,
             manager: AbsAdbConnectionManager,
@@ -1184,11 +1168,20 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     }
                 }
             }
-            val ok = withTimeoutOrNull(connectTimeoutMs) { connectJob.await() }
-            if (ok == true) return true
-            runCatching { manager.disconnect() }
-            connectJob.cancel()
-            return false
+            return try {
+                val ok = withTimeoutOrNull(connectTimeoutMs) { connectJob.await() }
+                if (ok == true) {
+                    true
+                } else {
+                    runCatching { manager.disconnect() }
+                    connectJob.cancel()
+                    false
+                }
+            } catch (e: CancellationException) {
+                runCatching { manager.disconnect() }
+                connectJob.cancel()
+                throw e
+            }
         }
 
         suspend fun openStreamWithTimeout(
@@ -1196,14 +1189,33 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             service: String,
             timeoutMs: Long
         ): AdbStream? {
+            val handedOff = AtomicBoolean(false)
             val openJob = ioWatchdogScope.async {
                 runCatching { manager.openStream(service) }.getOrNull()
             }
-            val stream = withTimeoutOrNull(timeoutMs) { openJob.await() }
-            if (stream != null) return stream
-            runCatching { manager.disconnect() }
-            openJob.cancel()
-            return null
+            openJob.invokeOnCompletion {
+                if (!handedOff.get()) {
+                    val lateStream = runCatching { openJob.getCompleted() }.getOrNull()
+                    if (lateStream != null) {
+                        runCatching { lateStream.close() }
+                    }
+                }
+            }
+            return try {
+                val stream = withTimeoutOrNull(timeoutMs) { openJob.await() }
+                if (stream != null && handedOff.compareAndSet(false, true)) {
+                    stream
+                } else {
+                    runCatching { stream?.close() }
+                    runCatching { manager.disconnect() }
+                    openJob.cancel()
+                    null
+                }
+            } catch (e: CancellationException) {
+                runCatching { manager.disconnect() }
+                openJob.cancel()
+                throw e
+            }
         }
 
         /**

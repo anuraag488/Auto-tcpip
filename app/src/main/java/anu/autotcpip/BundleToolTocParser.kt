@@ -366,7 +366,7 @@ object BundleToolTocParser {
         return raw.trim().lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')
     }
 
-    private fun getDeviceLanguages(context: Context): Set<String> {
+    internal fun getDeviceLanguages(context: Context): Set<String> {
         val langs = HashSet<String>()
         langs.add("en")
         val locales = context.resources.configuration.locales
@@ -765,10 +765,12 @@ object BundleToolTocParser {
         }
 
         fun readBytes(): ByteArray {
-            val len = readVarint().toInt()
-            if (len < 0 || pos + len > data.size) {
-                throw IllegalArgumentException("Invalid length-delimited field ($len) at offset $pos")
+            val rawLen = readVarint()
+            val remaining = (data.size - pos).toLong()
+            if (rawLen < 0L || rawLen > remaining) {
+                throw IllegalArgumentException("Invalid length-delimited field ($rawLen) at offset $pos")
             }
+            val len = rawLen.toInt()
             val slice = data.copyOfRange(pos, pos + len)
             pos += len
             return slice
@@ -776,23 +778,27 @@ object BundleToolTocParser {
 
         fun readString(): String = String(readBytes(), Charsets.UTF_8)
 
-        fun skipField(wireType: Int) {
+        fun skipField(wireType: Int, depth: Int = 0) {
+            if (depth > 32) {
+                throw IllegalArgumentException("Protobuf nesting depth exceeded")
+            }
             when (wireType) {
                 0 -> readVarint()
                 1 -> pos = (pos + 8).coerceAtMost(data.size)
                 2 -> {
-                    val len = readVarint().toInt()
-                    if (len < 0 || pos + len > data.size) {
-                        throw IllegalArgumentException("Invalid skip length $len")
+                    val rawLen = readVarint()
+                    val remaining = (data.size - pos).toLong()
+                    if (rawLen < 0L || rawLen > remaining) {
+                        throw IllegalArgumentException("Invalid skip length $rawLen")
                     }
-                    pos += len
+                    pos += rawLen.toInt()
                 }
                 3 -> {
                     while (!isAtEnd()) {
                         val t = readVarint()
                         val wt = (t and 0x7L).toInt()
                         if (wt == 4) break
-                        skipField(wt)
+                        skipField(wt, depth + 1)
                     }
                 }
                 5 -> pos = (pos + 4).coerceAtMost(data.size)
@@ -801,3 +807,4 @@ object BundleToolTocParser {
         }
     }
 }
+

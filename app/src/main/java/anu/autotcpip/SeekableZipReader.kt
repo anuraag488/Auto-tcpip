@@ -35,16 +35,25 @@ class FileZipSource(
 
     private val zipFile = ZipFile(file)
 
-    override val entries: List<ZipEntryMeta> = zipFile.entries().asSequence().map { e ->
-        ZipEntryMeta(
-            name = e.name,
-            isDirectory = e.isDirectory,
-            compressionMethod = e.method,
-            compressedSize = e.compressedSize,
-            uncompressedSize = e.size,
-            localHeaderOffset = -1L
-        )
-    }.toList()
+    override val entries: List<ZipEntryMeta>
+
+    init {
+        entries = try {
+            zipFile.entries().asSequence().map { e ->
+                ZipEntryMeta(
+                    name = e.name,
+                    isDirectory = e.isDirectory,
+                    compressionMethod = e.method,
+                    compressedSize = e.compressedSize,
+                    uncompressedSize = e.size,
+                    localHeaderOffset = -1L
+                )
+            }.toList()
+        } catch (e: Exception) {
+            close()
+            throw e
+        }
+    }
 
     override fun openEntry(entry: ZipEntryMeta): InputStream {
         val ze = zipFile.getEntry(entry.name)
@@ -227,20 +236,28 @@ class ChannelZipSource(
         val localNameLen = lfhBuf.getShort(26).toInt() and 0xFFFF
         val localExtraLen = lfhBuf.getShort(28).toInt() and 0xFFFF
         val dataOffset = entry.localHeaderOffset + 30L + localNameLen + localExtraLen
+        if (dataOffset < 0L || entry.compressedSize < 0L || dataOffset > fileSize - entry.compressedSize) {
+            throw IOException("Invalid ZIP entry bounds for ${entry.name} (offset=$dataOffset, size=${entry.compressedSize}).")
+        }
 
         return when (entry.compressionMethod) {
             0 -> BoundedChannelInputStream(channel, dataOffset, entry.compressedSize, appendDummyByte = false)
             8 -> {
                 val raw = BoundedChannelInputStream(channel, dataOffset, entry.compressedSize, appendDummyByte = true)
                 val inflater = Inflater(true)
-                object : InflaterInputStream(raw, inflater, 16384) {
-                    override fun close() {
-                        try {
-                            super.close()
-                        } finally {
-                            inflater.end()
+                try {
+                    object : InflaterInputStream(raw, inflater, 16384) {
+                        override fun close() {
+                            try {
+                                super.close()
+                            } finally {
+                                inflater.end()
+                            }
                         }
                     }
+                } catch (e: Throwable) {
+                    inflater.end()
+                    throw e
                 }
             }
             else -> throw IOException("Unsupported ZIP compression method ${entry.compressionMethod} for ${entry.name}")
@@ -322,7 +339,7 @@ object AxmlManifestParser {
             val chunkType = buf.getShort(pos).toInt() and 0xFFFF
             val chunkHeaderSize = buf.getShort(pos + 2).toInt() and 0xFFFF
             val chunkSize = buf.getInt(pos + 4)
-            if (chunkSize < 8 || pos + chunkSize > bytes.size) break
+            if (chunkHeaderSize < 8 || chunkSize < chunkHeaderSize || chunkSize > bytes.size - pos) break
 
             when (chunkType) {
                 RES_STRING_POOL_TYPE -> {
@@ -343,9 +360,11 @@ object AxmlManifestParser {
                             var verCodeMajor: Long? = null
 
                             val attrsBase = pos + chunkHeaderSize + attrStart
+                            val chunkEnd = pos + chunkSize
+                            if (attrsBase < pos || attrsBase > chunkEnd) break
                             for (i in 0 until attrCount) {
                                 val aPos = attrsBase + i * attrSize
-                                if (aPos + 20 > pos + chunkSize) break
+                                if (aPos < attrsBase || aPos > chunkEnd - 20) break
                                 val aNameIdx = buf.getInt(aPos + 4)
                                 val aRawValIdx = buf.getInt(aPos + 8)
                                 val aDataType = bytes[aPos + 15].toInt() and 0xFF
@@ -463,3 +482,4 @@ object AxmlManifestParser {
         return String(bytes, p, byteLen, Charsets.UTF_16LE)
     }
 }
+

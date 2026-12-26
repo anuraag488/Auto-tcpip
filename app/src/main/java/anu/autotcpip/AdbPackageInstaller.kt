@@ -1688,7 +1688,7 @@ object AdbPackageInstaller {
         }
         val presentLangs = langByItem.values.filterNotNull().distinct()
         val allowedLangs = if (presentLangs.size >= 3) {
-            val deviceLangs = getDeviceAllowedLanguages(context)
+            val deviceLangs = BundleToolTocParser.getDeviceLanguages(context)
             if (presentLangs.any { it in deviceLangs }) deviceLangs else null
         } else {
             null
@@ -1705,35 +1705,6 @@ object AdbPackageInstaller {
         }
 
         return filtered.ifEmpty { workingApks }
-    }
-
-    private fun getDeviceAllowedLanguages(context: Context): Set<String> {
-        val allowed = HashSet<String>()
-        allowed.add("en")
-
-        val locales = context.resources.configuration.locales
-        for (i in 0 until locales.size()) {
-            val lang = locales.get(i)?.language?.lowercase(Locale.ROOT).orEmpty()
-            if (lang.isNotEmpty()) addLangWithLegacyAliases(allowed, lang)
-        }
-        val defaultLang = Locale.getDefault().language.lowercase(Locale.ROOT)
-        if (defaultLang.isNotEmpty()) addLangWithLegacyAliases(allowed, defaultLang)
-
-        return allowed
-    }
-
-    private fun addLangWithLegacyAliases(target: MutableSet<String>, lang: String) {
-        target.add(lang)
-        when (lang) {
-            "id" -> target.add("in")
-            "in" -> target.add("id")
-            "he" -> target.add("iw")
-            "iw" -> target.add("he")
-            "yi" -> target.add("ji")
-            "ji" -> target.add("yi")
-            "fil" -> target.add("tl")
-            "tl" -> target.add("fil")
-        }
     }
 
     private fun detectAbi(fileName: String): String? {

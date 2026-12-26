@@ -211,6 +211,7 @@ object SessionPackageInstaller {
         var sessionId = -1
         var session: PackageInstaller.Session? = null
         var committed = false
+        var markedSelfUpdate = false
 
         try {
             onProgress(5, "Creating Android PackageInstaller session...")
@@ -279,6 +280,7 @@ object SessionPackageInstaller {
                 bundle.packageName.equals(appContext.packageName, ignoreCase = true)
             if (isSelfUpdate) {
                 AdbConnectionManager.markSelfUpdatePending(appContext, appContext.readSelfVersionLabel())
+                markedSelfUpdate = true
             }
 
             onProgress(94, "Committing session (confirm system prompt if shown)...")
@@ -310,6 +312,7 @@ object SessionPackageInstaller {
             }
 
             if (result == null) {
+                if (markedSelfUpdate) AdbConnectionManager.clearSelfUpdatePending(appContext)
                 waiters.remove(token)
                 removeSessionMeta(appContext, token)
                 return@withContext InstallResult(
@@ -337,10 +340,12 @@ object SessionPackageInstaller {
                 onProgress(100, doneStep)
                 onLog(result.message)
             } else {
+                if (markedSelfUpdate) AdbConnectionManager.clearSelfUpdatePending(appContext)
                 onLog("FAILED: ${result.message}")
             }
             result
         } catch (e: CancellationException) {
+            if (markedSelfUpdate) AdbConnectionManager.clearSelfUpdatePending(appContext)
             waiters.remove(token)
             removeSessionMeta(appContext, token)
             if (!committed && sessionId >= 0) {
@@ -356,6 +361,7 @@ object SessionPackageInstaller {
                 e.message ?: e.javaClass.simpleName,
                 exitCode = -1
             )
+            if (markedSelfUpdate) AdbConnectionManager.clearSelfUpdatePending(appContext)
             waiters.remove(token)
             removeSessionMeta(appContext, token)
             if (!committed && sessionId >= 0) {
