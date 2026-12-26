@@ -49,12 +49,6 @@ class EnableTcpipWorker(
         return screenOff || locked
     }
 
-    /**
-     * Sends `tcpip:<port>` to adbd without hanging when adbd restarts and drops the TLS socket
-     * before sending a clean CLSE packet. Returns early as soon as adbd replies, port 5555 opens,
-     * or 3.5 seconds elapse.
-     */
-
     override suspend fun doWork(): Result {
         val portAlreadyOpen = AdbConnectionManager.isTcpipPortOpen(
             applicationContext,
@@ -62,6 +56,7 @@ class EnableTcpipWorker(
         )
         return LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
             val needsPromptAssist = !portAlreadyOpen &&
+                AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext) &&
                 (AdbConnectionManager.isAllowAnyWifi(applicationContext) ||
                     AdbConnectionManager.getTrustedWifiEntries(applicationContext).isNotEmpty())
             if (needsPromptAssist) {
@@ -82,7 +77,6 @@ class EnableTcpipWorker(
         var enabledAccessibilityInThisRun = false
         var disabledA11yAfterSuccess = false
         var keepProgressNotificationOnExit = false
-        LocalAdbCommandRunner.releaseSession(applicationContext)
         val manager = AdbConnectionManager.getInstance(applicationContext)
 
         return try {
@@ -130,7 +124,7 @@ class EnableTcpipWorker(
                     )
                 }
 
-                val disabledA11y = disableAccessibilityHelperIfEnabled()
+                val disabledA11y = disableAccessibilityHelperIfUnneeded(enabledAccessibilityInThisRun)
                 disabledA11yAfterSuccess = disabledA11y
                 AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = true)
 
@@ -262,7 +256,7 @@ class EnableTcpipWorker(
             }
 
             if (portOpen) {
-                disabledA11yAfterSuccess = disableAccessibilityHelperIfEnabled()
+                disabledA11yAfterSuccess = disableAccessibilityHelperIfUnneeded(enabledAccessibilityInThisRun)
                 AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
             }
 
@@ -296,12 +290,15 @@ class EnableTcpipWorker(
                 AdbConnectionManager.cancelProgressNotification(applicationContext)
             }
             if (enabledAccessibilityInThisRun && !disabledA11yAfterSuccess && !keepProgressNotificationOnExit) {
-                disableAccessibilityHelperIfEnabled()
+                disableAccessibilityHelperIfUnneeded(enabledByThisRun = true)
             }
         }
     }
 
-    private fun disableAccessibilityHelperIfEnabled(): Boolean {
+    private fun disableAccessibilityHelperIfUnneeded(enabledByThisRun: Boolean): Boolean {
+        if (!enabledByThisRun) return false
+        if (DebuggingGuardManager.isAutoManageAccessibilityEnabled(applicationContext)) return false
+        if (DebuggingGuardManager.isAccessibilityServiceNeeded(applicationContext)) return false
         if (!AdbConnectionManager.hasWriteSecureSettings(applicationContext)) return false
         if (!AdbConnectionManager.isAccessibilityServiceEnabled(applicationContext)) return false
 
@@ -309,7 +306,7 @@ class EnableTcpipWorker(
             applicationContext,
             false
         )
-        Log.i(TAG, "Disabled Accessibility helper after tcpip 5555: $disabledOk")
+        Log.i(TAG, "Disabled temporary Accessibility helper after tcpip 5555: $disabledOk")
         return disabledOk
     }
 
@@ -329,13 +326,17 @@ class EnableTcpipWorker(
                 val callback = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         if (cont.isActive) {
-                            cm.unregisterNetworkCallback(this)
+                            runCatching { cm.unregisterNetworkCallback(this) }
                             cont.resume(true)
                         }
                     }
                 }
 
-                cm.registerNetworkCallback(request, callback)
+                runCatching {
+                    cm.registerNetworkCallback(request, callback)
+                }.onFailure {
+                    if (cont.isActive) cont.resume(false)
+                }
                 cont.invokeOnCancellation {
                     runCatching { cm.unregisterNetworkCallback(callback) }
                 }
@@ -352,3 +353,4 @@ class EnableTcpipWorker(
         const val KEY_IS_BACKGROUND_AUTO = "is_background_auto"
     }
 }
+

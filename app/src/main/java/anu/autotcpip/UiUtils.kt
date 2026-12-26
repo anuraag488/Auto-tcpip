@@ -30,6 +30,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.LifecycleOwner
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -55,6 +56,28 @@ fun View.applyEdgeToEdgeInsets() {
         windowInsets
     }
     ViewCompat.requestApplyInsets(this)
+}
+
+/**
+ * Shows a MaterialAlertDialog and binds it to [owner]'s lifecycle so the dialog is
+ * automatically dismissed on ON_DESTROY, preventing WindowLeaked crashes on rotation/finish.
+ */
+fun MaterialAlertDialogBuilder.showLifecycleAware(owner: LifecycleOwner?): AlertDialog {
+    val dialog = show()
+    if (owner != null) {
+        val observer = object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                if (dialog.isShowing) {
+                    runCatching { dialog.dismiss() }
+                }
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        dialog.setOnDismissListener {
+            owner.lifecycle.removeObserver(observer)
+        }
+    }
+    return dialog
 }
 
 fun Context.showAppToast(message: String, longDuration: Boolean = true) {
@@ -211,7 +234,9 @@ object AppPackagePickerDialog {
     private data class InstalledAppEntry(
         val packageName: String,
         val label: String,
-        val isSystemApp: Boolean
+        val isSystemApp: Boolean,
+        val labelLower: String = label.lowercase(Locale.getDefault()),
+        val packageLower: String = packageName.lowercase(Locale.ROOT)
     )
 
     fun show(
@@ -343,13 +368,13 @@ object AppPackagePickerDialog {
                     .filter { entry ->
                         val visibleByType = includeSystem || !entry.isSystemApp || entry.packageName in selectedSet
                         val visibleByQuery = query.isEmpty() ||
-                            entry.label.lowercase(Locale.getDefault()).contains(query) ||
-                            entry.packageName.lowercase(Locale.ROOT).contains(query)
+                            entry.labelLower.contains(query) ||
+                            entry.packageLower.contains(query)
                         visibleByType && visibleByQuery
                     }
                     .sortedWith(
                         compareByDescending<InstalledAppEntry> { it.packageName in selectedSet }
-                            .thenBy { it.label.lowercase(Locale.getDefault()) }
+                            .thenBy { it.labelLower }
                             .thenBy { it.packageName }
                     )
 
@@ -422,29 +447,14 @@ object AppPackagePickerDialog {
 
             refreshList()
 
-            val dialog = MaterialAlertDialogBuilder(activity)
+            MaterialAlertDialogBuilder(activity)
                 .setTitle(title)
                 .setView(container)
                 .setPositiveButton("Save") { _, _ ->
                     onSave(selectedSet.toSet())
                 }
                 .setNegativeButton("Cancel", null)
-                .show()
-
-            val lifecycleOwner = activity as? LifecycleOwner
-            if (lifecycleOwner != null) {
-                val observer = object : DefaultLifecycleObserver {
-                    override fun onDestroy(owner: LifecycleOwner) {
-                        if (dialog.isShowing) {
-                            runCatching { dialog.dismiss() }
-                        }
-                    }
-                }
-                lifecycleOwner.lifecycle.addObserver(observer)
-                dialog.setOnDismissListener {
-                    lifecycleOwner.lifecycle.removeObserver(observer)
-                }
-            }
+                .showLifecycleAware(activity as? LifecycleOwner)
         }
     }
 
@@ -475,3 +485,4 @@ object AppPackagePickerDialog {
         return map.values.toList()
     }
 }
+

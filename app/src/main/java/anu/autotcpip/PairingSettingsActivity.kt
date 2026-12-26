@@ -191,11 +191,12 @@ class PairingSettingsActivity : AppCompatActivity() {
         discoveredPort = -1
         tvMdnsStatus.text = "mDNS pairing port: Waiting for pairing dialog..."
         runCatching {
-            adbMdns = AdbMdns(this, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
+            adbMdns = AdbMdns(applicationContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
                 val host = hostAddress?.hostAddress
                 if (host == null || port <= 0) return@AdbMdns
 
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     val currentPortText = etPairingPort.text.toString().trim()
                     val shouldAutoFill = currentPortText.isEmpty() ||
                         currentPortText == discoveredPort.toString()
@@ -305,22 +306,23 @@ class PairingSettingsActivity : AppCompatActivity() {
 
         uiScope.launch {
             val resultMessage = withContext(Dispatchers.IO) {
-                LocalAdbCommandRunner.releaseSession(applicationContext)
-                val manager = AdbConnectionManager.getInstance(applicationContext)
-                try {
-                    val paired = manager.pair(host, port, code)
-                    if (!paired) {
-                        AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", "Pairing failed (wrong code or pairing dialog closed).")
-                        return@withContext "Status: Pairing failed (wrong code or pairing dialog closed)."
+                LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
+                    val manager = AdbConnectionManager.getInstance(applicationContext)
+                    try {
+                        val paired = manager.pair(host, port, code)
+                        if (!paired) {
+                            AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", "Pairing failed (wrong code or pairing dialog closed).")
+                            return@withExclusiveAdbAccess "Status: Pairing failed (wrong code or pairing dialog closed)."
+                        }
+                        AdbConnectionManager.setPaired(applicationContext, true)
+                        val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
+                        "Status: ${setup.detail}"
+                    } catch (e: Exception) {
+                        AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", e.message ?: e.javaClass.simpleName)
+                        "Status: Pairing error - ${e.message ?: "Unknown error"}"
+                    } finally {
+                        runCatching { manager.disconnect() }
                     }
-                    AdbConnectionManager.setPaired(applicationContext, true)
-                    val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
-                    "Status: ${setup.detail}"
-                } catch (e: Exception) {
-                    AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", e.message ?: e.javaClass.simpleName)
-                    "Status: Pairing error - ${e.message ?: "Unknown error"}"
-                } finally {
-                    runCatching { manager.disconnect() }
                 }
             }
 
@@ -358,3 +360,4 @@ class PairingSettingsActivity : AppCompatActivity() {
     }
 
 }
+

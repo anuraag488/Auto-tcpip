@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -221,18 +220,14 @@ class MainActivity : AppCompatActivity() {
         val allowAnyWifi = AdbConnectionManager.isAllowAnyWifi(this)
         val trustedWifiCount = AdbConnectionManager.getTrustedWifiEntries(this).size
 
-        val timeoutMs = runCatching {
-            Settings.Global.getLong(contentResolver, "adb_allowed_connection_time", -1L)
-        }.getOrDefault(-1L)
+        val timeoutMs = DebuggingGuardManager.getAdbAuthTimeoutMs(this)
         val timeoutLabel = when (timeoutMs) {
             0L -> "0 (Disabled)"
             -1L -> "Default / Unset"
             else -> "${timeoutMs}ms"
         }
 
-        val wirelessAdbOn = runCatching {
-            Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
-        }.getOrDefault(false)
+        val wirelessAdbOn = DebuggingGuardManager.isWirelessDebuggingEnabled(this)
 
         val wifiIp = AdbConnectionManager.getLocalWifiIpv4(this)
 
@@ -390,3 +385,4 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
+

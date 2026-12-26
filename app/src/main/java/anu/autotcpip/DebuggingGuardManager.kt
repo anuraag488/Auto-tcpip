@@ -82,7 +82,20 @@ object DebuggingGuardManager {
     private const val AUTO_RESTORE_COOLDOWN_MS = 45_000L
     private const val AUTH_TIMEOUT_DEBOUNCE_MS = 500L
     private const val BACKGROUND_REENABLE_DEBOUNCE_MS = 700L
+    private const val GUARD_DISABLE_COOLDOWN_MS = 1_500L
     private const val BROADCAST_SYNC_TIMEOUT_MS = 8_000L
+
+    private val AUTH_TIMEOUT_SETTING_KEYS = setOf(
+        SETTING_ADB_AUTH_TIMEOUT,
+        Settings.Global.ADB_ENABLED,
+        SETTING_ADB_WIFI_ENABLED,
+        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED
+    )
+
+    private val ACCESSIBILITY_SETTING_KEYS = setOf(
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+        Settings.Secure.ACCESSIBILITY_ENABLED
+    )
 
     private val TRANSIENT_OVERLAY_PACKAGES = setOf(
         "android",
@@ -113,6 +126,7 @@ object DebuggingGuardManager {
     private val guardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
     private val tcpipPromptAssistActive = AtomicBoolean(false)
+    private val debugToggleMutex = Mutex()
     private val authTimeoutMutex = Mutex()
     private val accessibilitySyncMutex = Mutex()
 
@@ -121,6 +135,9 @@ object DebuggingGuardManager {
 
     @Volatile
     private var cachedGuardPackages: Set<String>? = null
+
+    @Volatile
+    private var cachedUsbDebugDisabledByGuard: Boolean? = null
 
     @Volatile
     private var cachedDefaultImePackage: String? = null
@@ -149,8 +166,16 @@ object DebuggingGuardManager {
     @Volatile
     private var pendingBackgroundReenableJob: Job? = null
 
+    @Volatile
+    private var pendingScreenOffReenableJob: Job? = null
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun resetGuardTriggerCooldown() {
+        lastGuardedTriggerPkg = null
+        lastGuardedTriggerMs = 0L
+    }
 
     // --- Preferences ---
 
@@ -185,7 +210,10 @@ object DebuggingGuardManager {
         } else {
             activeGuardedPackage = null
             lastGuardedBeforeScreenOff = null
+            resetGuardTriggerCooldown()
             pendingBackgroundReenableJob?.cancel()
+            pendingScreenOffReenableJob?.cancel()
+            cachedUsbDebugDisabledByGuard = false
             editor.putBoolean(KEY_USB_DEBUG_DISABLED_BY_GUARD, false)
             editor.apply()
             syncBackgroundWatchdogWorker(appContext)
@@ -231,10 +259,15 @@ object DebuggingGuardManager {
         if (enabled) ensureStarted(context)
     }
 
-    fun isUsbDebugDisabledByGuard(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_USB_DEBUG_DISABLED_BY_GUARD, false)
+    fun isUsbDebugDisabledByGuard(context: Context): Boolean {
+        cachedUsbDebugDisabledByGuard?.let { return it }
+        val stored = prefs(context).getBoolean(KEY_USB_DEBUG_DISABLED_BY_GUARD, false)
+        cachedUsbDebugDisabledByGuard = stored
+        return stored
+    }
 
     private fun setUsbDebugDisabledByGuard(context: Context, value: Boolean) {
+        cachedUsbDebugDisabledByGuard = value
         prefs(context).edit().putBoolean(KEY_USB_DEBUG_DISABLED_BY_GUARD, value).apply()
     }
 
@@ -440,19 +473,23 @@ object DebuggingGuardManager {
     }
 
     private fun isTransientWindowType(event: AccessibilityEvent): Boolean {
-        val svc = accessibilityServiceRef?.get()
+        val svc = accessibilityServiceRef?.get() ?: return false
         val windowId = event.windowId
-        if (svc != null && windowId >= 0) {
-            val matchedType = runCatching {
-                svc.windows?.firstOrNull { it.id == windowId }?.type
-            }.getOrNull()
-            if (matchedType != null) {
-                return matchedType == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
-                    matchedType == AccessibilityWindowInfo.TYPE_SYSTEM ||
-                    matchedType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+        if (windowId < 0) return false
+        val windows = runCatching { svc.windows }.getOrNull() ?: return false
+        return try {
+            val matchedType = windows.firstOrNull { it.id == windowId }?.type
+            matchedType == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                matchedType == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                matchedType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+        } finally {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                @Suppress("DEPRECATION")
+                for (w in windows) {
+                    runCatching { w.recycle() }
+                }
             }
         }
-        return false
     }
 
     private fun isTransientWindowEvent(event: AccessibilityEvent, pkg: String): Boolean {
@@ -495,14 +532,20 @@ object DebuggingGuardManager {
             return
         }
 
+        // Fast zero-IPC exit when no guarded app is active and USB debugging was not disabled by guard
+        val disabledByGuard = isUsbDebugDisabledByGuard(appContext)
+        if (activeGuardedPackage == null && lastGuardedBeforeScreenOff == null && !disabledByGuard) {
+            return
+        }
+
         if (isTransientWindowEvent(event, pkg)) return
 
         // Non-transient window from another app became active
         activeGuardedPackage = null
         lastGuardedBeforeScreenOff = null
+        resetGuardTriggerCooldown()
 
-        if (!isReenableUsbDebugOnAppBackgroundEnabled(appContext)) return
-        if (!isUsbDebugDisabledByGuard(appContext)) return
+        if (!disabledByGuard || !isReenableUsbDebugOnAppBackgroundEnabled(appContext)) return
 
         pendingBackgroundReenableJob?.cancel()
         pendingBackgroundReenableJob = guardScope.launch {
@@ -551,10 +594,11 @@ object DebuggingGuardManager {
 
     private fun triggerGuardDisableForPackage(appContext: Context, pkg: String, reason: String) {
         pendingBackgroundReenableJob?.cancel()
+        pendingScreenOffReenableJob?.cancel()
         activeGuardedPackage = pkg
 
         val now = SystemClock.elapsedRealtime()
-        if (pkg == lastGuardedTriggerPkg && now - lastGuardedTriggerMs < 1_500L) {
+        if (pkg == lastGuardedTriggerPkg && now - lastGuardedTriggerMs < GUARD_DISABLE_COOLDOWN_MS) {
             return
         }
         // If USB debugging is already off (e.g. user manually disabled it), do NOT set disabledByGuard=true.
@@ -620,22 +664,10 @@ object DebuggingGuardManager {
                     refreshCachedDefaultIme(appContext)
                     return
                 }
-                if (isAutoDisableAuthTimeoutEnabled(appContext) &&
-                    key in setOf(
-                        SETTING_ADB_AUTH_TIMEOUT,
-                        Settings.Global.ADB_ENABLED,
-                        SETTING_ADB_WIFI_ENABLED,
-                        Settings.Global.DEVELOPMENT_SETTINGS_ENABLED
-                    )
-                ) {
+                if (isAutoDisableAuthTimeoutEnabled(appContext) && key in AUTH_TIMEOUT_SETTING_KEYS) {
                     scheduleDebouncedAuthTimeoutCheck(appContext, "observer:$key")
                 }
-                if (isAutoManageAccessibilityEnabled(appContext) &&
-                    key in setOf(
-                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                        Settings.Secure.ACCESSIBILITY_ENABLED
-                    )
-                ) {
+                if (isAutoManageAccessibilityEnabled(appContext) && key in ACCESSIBILITY_SETTING_KEYS) {
                     scheduleDebouncedAccessibilitySync(appContext, "observer:$key", delayMs = 2_000L)
                 }
             }
@@ -663,12 +695,14 @@ object DebuggingGuardManager {
                     Intent.ACTION_SCREEN_OFF -> {
                         lastGuardedBeforeScreenOff = activeGuardedPackage
                         activeGuardedPackage = null
+                        resetGuardTriggerCooldown()
                         pendingBackgroundReenableJob?.cancel()
                         if (isReenableUsbDebugOnScreenOffEnabled(appContext) &&
                             isUsbDebugDisabledByGuard(appContext) &&
                             !isUsbDebuggingEnabled(appContext)
                         ) {
-                            guardScope.launch {
+                            pendingScreenOffReenableJob?.cancel()
+                            pendingScreenOffReenableJob = guardScope.launch {
                                 val res = setUsbDebuggingEnabled(
                                     context = appContext,
                                     enable = true,
@@ -697,6 +731,7 @@ object DebuggingGuardManager {
                         }
                     }
                     Intent.ACTION_USER_PRESENT -> {
+                        pendingScreenOffReenableJob?.cancel()
                         guardScope.launch {
                             if (isAutoDisableAuthTimeoutEnabled(appContext)) {
                                 enforceDisableAuthTimeoutIfNeeded(appContext, "screen-unlocked")
@@ -782,32 +817,34 @@ object DebuggingGuardManager {
         }
     }
 
-    // --- Toggle Actions ---
+    // --- Toggle Actions (Mutex-serialized) ---
 
     suspend fun setDeveloperOptionsEnabled(
         context: Context,
         enable: Boolean
     ): ToggleActionResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        if (!enable) {
-            if (isUsbDebuggingEnabled(appContext)) {
-                writeGlobalIntSetting(appContext, Settings.Global.ADB_ENABLED, 0, "USB debugging")
+        debugToggleMutex.withLock {
+            if (!enable) {
+                if (isUsbDebuggingEnabled(appContext)) {
+                    writeGlobalIntSetting(appContext, Settings.Global.ADB_ENABLED, 0, "USB debugging")
+                }
+                if (isWirelessDebuggingEnabled(appContext)) {
+                    writeGlobalIntSetting(appContext, SETTING_ADB_WIFI_ENABLED, 0, "Wireless debugging")
+                }
+                setUsbDebugDisabledByGuard(appContext, false)
             }
-            if (isWirelessDebuggingEnabled(appContext)) {
-                writeGlobalIntSetting(appContext, SETTING_ADB_WIFI_ENABLED, 0, "Wireless debugging")
+            val res = writeGlobalIntSetting(
+                appContext,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                if (enable) 1 else 0,
+                "Developer options"
+            )
+            if (res.success && enable && isAutoDisableAuthTimeoutEnabled(appContext)) {
+                enforceDisableAuthTimeoutIfNeeded(appContext, "developer-options-enabled")
             }
-            setUsbDebugDisabledByGuard(appContext, false)
+            res
         }
-        val res = writeGlobalIntSetting(
-            appContext,
-            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
-            if (enable) 1 else 0,
-            "Developer options"
-        )
-        if (res.success && enable && isAutoDisableAuthTimeoutEnabled(appContext)) {
-            enforceDisableAuthTimeoutIfNeeded(appContext, "developer-options-enabled")
-        }
-        res
     }
 
     suspend fun setUsbDebuggingEnabled(
@@ -817,31 +854,34 @@ object DebuggingGuardManager {
         reason: String = "manual"
     ): ToggleActionResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        if (enable && !isDeveloperOptionsEnabled(appContext)) {
-            writeGlobalIntSetting(
-                appContext,
-                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
-                1,
-                "Developer options"
-            )
-        }
-        val res = writeGlobalIntSetting(
-            appContext,
-            Settings.Global.ADB_ENABLED,
-            if (enable) 1 else 0,
-            "USB debugging"
-        )
-        if (res.success) {
-            if (enable) {
-                setUsbDebugDisabledByGuard(appContext, false)
-                if (isAutoDisableAuthTimeoutEnabled(appContext)) {
-                    enforceDisableAuthTimeoutIfNeeded(appContext, "usb-debugging-enabled:$reason")
-                }
-            } else {
-                setUsbDebugDisabledByGuard(appContext, triggeredByGuard)
+        debugToggleMutex.withLock {
+            if (enable && !isDeveloperOptionsEnabled(appContext)) {
+                writeGlobalIntSetting(
+                    appContext,
+                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                    1,
+                    "Developer options"
+                )
             }
+            val res = writeGlobalIntSetting(
+                appContext,
+                Settings.Global.ADB_ENABLED,
+                if (enable) 1 else 0,
+                "USB debugging"
+            )
+            if (res.success) {
+                if (enable) {
+                    resetGuardTriggerCooldown()
+                    setUsbDebugDisabledByGuard(appContext, false)
+                    if (isAutoDisableAuthTimeoutEnabled(appContext)) {
+                        enforceDisableAuthTimeoutIfNeeded(appContext, "usb-debugging-enabled:$reason")
+                    }
+                } else {
+                    setUsbDebugDisabledByGuard(appContext, triggeredByGuard)
+                }
+            }
+            res
         }
-        res
     }
 
     suspend fun setWirelessDebuggingEnabled(
@@ -849,24 +889,26 @@ object DebuggingGuardManager {
         enable: Boolean
     ): ToggleActionResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        if (enable && !isDeveloperOptionsEnabled(appContext)) {
-            writeGlobalIntSetting(
+        debugToggleMutex.withLock {
+            if (enable && !isDeveloperOptionsEnabled(appContext)) {
+                writeGlobalIntSetting(
+                    appContext,
+                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                    1,
+                    "Developer options"
+                )
+            }
+            val res = writeGlobalIntSetting(
                 appContext,
-                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
-                1,
-                "Developer options"
+                SETTING_ADB_WIFI_ENABLED,
+                if (enable) 1 else 0,
+                "Wireless debugging"
             )
+            if (res.success && enable && isAutoDisableAuthTimeoutEnabled(appContext)) {
+                enforceDisableAuthTimeoutIfNeeded(appContext, "wireless-debugging-enabled")
+            }
+            res
         }
-        val res = writeGlobalIntSetting(
-            appContext,
-            SETTING_ADB_WIFI_ENABLED,
-            if (enable) 1 else 0,
-            "Wireless debugging"
-        )
-        if (res.success && enable && isAutoDisableAuthTimeoutEnabled(appContext)) {
-            enforceDisableAuthTimeoutIfNeeded(appContext, "wireless-debugging-enabled")
-        }
-        res
     }
 
     suspend fun disableAdbAuthTimeoutNow(

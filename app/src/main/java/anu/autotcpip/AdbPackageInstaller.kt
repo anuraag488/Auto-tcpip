@@ -3,7 +3,6 @@ package anu.autotcpip
 import android.content.ContentUris
 import android.content.Context
 import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -19,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -112,6 +112,9 @@ object AdbPackageInstaller {
     private const val STEP_TIMEOUT_MS = 30_000L
     private const val STREAM_INACTIVITY_TIMEOUT_MS = 45_000L
     private const val COMMIT_TIMEOUT_MS = 120_000L
+    private const val MAX_LINE_BYTES = 64 * 1024
+    private const val CHANNEL_LINE_CAPACITY = 512
+    private val watchdogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     const val PLAY_STORE_PACKAGE = "com.android.vending"
 
     private val SAFE_PKG_REGEX = Regex("""^[A-Za-z0-9._]+$""")
@@ -149,13 +152,7 @@ object AdbPackageInstaller {
     fun getInstalledPackageSnapshot(context: Context, packageName: String?): InstalledPackageSnapshot? {
         val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return runCatching {
-            val pm = context.applicationContext.packageManager
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(pkg, 0)
-            }
+            val info = context.applicationContext.packageManager.getPackageInfoCompat(pkg, 0L)
             InstalledPackageSnapshot(
                 versionName = info.versionName?.trim()?.takeIf { it.isNotEmpty() },
                 versionCode = info.longVersionCode
@@ -204,12 +201,7 @@ object AdbPackageInstaller {
         val pkg = packageName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return runCatching {
             val pm = context.applicationContext.packageManager
-            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getApplicationInfo(pkg, 0)
-            }
+            val appInfo = pm.getApplicationInfoCompat(pkg, 0L)
             pm.getApplicationLabel(appInfo)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
         }.getOrNull()
     }
@@ -871,7 +863,7 @@ object AdbPackageInstaller {
         private val stream: AdbStream
     ) : Closeable {
         private val out = stream.openOutputStream()
-        private val linesChannel = Channel<String>(capacity = Channel.UNLIMITED)
+        private val linesChannel = Channel<String>(capacity = CHANNEL_LINE_CAPACITY)
         private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private var cmdSeq = 0
 
@@ -880,8 +872,9 @@ object AdbPackageInstaller {
                 val input = stream.openInputStream()
                 val lineBuf = ByteArrayOutputStream()
                 val buf = ByteArray(4096)
+                var lineTruncated = false
                 try {
-                    while (isActive) {
+                    while (isActive && !stream.isClosed) {
                         val read = try {
                             input.read(buf)
                         } catch (e: IOException) {
@@ -895,16 +888,21 @@ object AdbPackageInstaller {
                         for (i in 0 until read) {
                             val b = buf[i].toInt() and 0xFF
                             if (b == '\n'.code) {
-                                val line = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
+                                val raw = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
+                                val line = if (lineTruncated) "$raw ... [line truncated]" else raw
                                 lineBuf.reset()
-                                linesChannel.trySend(line)
-                            } else {
+                                lineTruncated = false
+                                linesChannel.send(line)
+                            } else if (lineBuf.size() < MAX_LINE_BYTES) {
                                 lineBuf.write(b)
+                            } else {
+                                lineTruncated = true
                             }
                         }
                     }
                     if (lineBuf.size() > 0) {
-                        linesChannel.trySend(lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r'))
+                        val raw = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
+                        linesChannel.send(if (lineTruncated) "$raw ... [line truncated]" else raw)
                     }
                 } catch (_: Throwable) {
                     // Closing linesChannel unblocks waiting receivers
@@ -943,7 +941,7 @@ object AdbPackageInstaller {
         suspend fun runStreamCommand(
             command: String,
             expectedSize: Long,
-            inputStream: InputStream,
+            openInputStream: () -> InputStream,
             inactivityTimeoutMs: Long = STREAM_INACTIVITY_TIMEOUT_MS,
             onBytesWritten: (Int) -> Unit
         ): String {
@@ -987,7 +985,7 @@ object AdbPackageInstaller {
             try {
                 val buf = ByteArray(WRITE_CHUNK_SIZE)
                 var remaining = expectedSize
-                inputStream.use { input ->
+                openInputStream().use { input ->
                     while (remaining > 0L) {
                         coroutineContext.ensureActive()
 
@@ -1050,12 +1048,6 @@ object AdbPackageInstaller {
         }
 
         override fun close() {
-            runCatching {
-                if (!stream.isClosed) {
-                    out.write("exit\n".toByteArray(Charsets.UTF_8))
-                    out.flush()
-                }
-            }
             runCatching { stream.close() }
             ioScope.cancel()
             linesChannel.close()
@@ -1089,7 +1081,6 @@ object AdbPackageInstaller {
         var streamedSoFar = 0L
 
         onProgress(2, "Connecting to local ADB...")
-        LocalAdbCommandRunner.releaseSession(appContext)
         val manager = AdbConnectionManager.getInstance(appContext)
         var endpoint = ensureAdbReadyForInstall(appContext, manager, onLog)
             ?: return@withContext InstallResult(
@@ -1103,9 +1094,15 @@ object AdbPackageInstaller {
         var sessionId: String? = null
 
         suspend fun openPersistentShell(): PersistentAdbShell {
-            val adbStream = withTimeoutOrNull(STEP_TIMEOUT_MS) {
+            val openJob = watchdogScope.async {
                 manager.openStream("exec:sh -s")
-            } ?: throw IOException("Timed out opening exec:sh -s on ${endpoint.describe()}.")
+            }
+            val adbStream = withTimeoutOrNull(STEP_TIMEOUT_MS) { openJob.await() }
+            if (adbStream == null) {
+                runCatching { manager.disconnect() }
+                openJob.cancel()
+                throw IOException("Timed out opening exec:sh -s on ${endpoint.describe()}.")
+            }
             return PersistentAdbShell(adbStream)
         }
 
@@ -1159,22 +1156,22 @@ object AdbPackageInstaller {
                 onLog("Streaming [${idx + 1}/${apksToInstall.size}] $label...")
 
                 val writeCmd = "cmd package install-write -S ${item.sizeBytes} $parsedSessionId ${item.splitName} -"
-                val inputStream: InputStream = when {
-                    item.localFile != null -> FileInputStream(item.localFile)
-                    item.sourceUri != null -> {
-                        appContext.contentResolver.openInputStream(item.sourceUri)
-                            ?: error("Unable to open stream for ${item.sourceLabel}")
-                    }
-                    item.zipEntry != null && bundle.zipArchive != null -> {
-                        bundle.zipArchive.openEntry(item.zipEntry)
-                    }
-                    else -> error("Invalid APK source for ${item.sourceLabel}")
-                }
-
                 val writeResponse = activeShell.runStreamCommand(
                     command = writeCmd,
                     expectedSize = item.sizeBytes,
-                    inputStream = inputStream,
+                    openInputStream = {
+                        when {
+                            item.localFile != null -> FileInputStream(item.localFile)
+                            item.sourceUri != null -> {
+                                appContext.contentResolver.openInputStream(item.sourceUri)
+                                    ?: error("Unable to open stream for ${item.sourceLabel}")
+                            }
+                            item.zipEntry != null && bundle.zipArchive != null -> {
+                                bundle.zipArchive.openEntry(item.zipEntry)
+                            }
+                            else -> error("Invalid APK source for ${item.sourceLabel}")
+                        }
+                    },
                     inactivityTimeoutMs = STREAM_INACTIVITY_TIMEOUT_MS
                 ) { delta ->
                     streamedSoFar += delta
@@ -1210,7 +1207,7 @@ object AdbPackageInstaller {
                     val obbResponse = activeShell.runStreamCommand(
                         command = obbCmd,
                         expectedSize = obb.sizeBytes,
-                        inputStream = bundle.zipArchive.openEntry(obb.zipEntry),
+                        openInputStream = { bundle.zipArchive.openEntry(obb.zipEntry) },
                         inactivityTimeoutMs = STREAM_INACTIVITY_TIMEOUT_MS
                     ) { delta ->
                         streamedSoFar += delta
@@ -1506,7 +1503,7 @@ object AdbPackageInstaller {
         endpoint: AdbEndpoint
     ): Boolean {
         runCatching { manager.disconnect() }
-        return withTimeoutOrNull(CONNECT_TIMEOUT_MS) {
+        val connectJob = watchdogScope.async {
             when (endpoint) {
                 is AdbEndpoint.Tcp -> {
                     runCatching { manager.connect(endpoint.host, endpoint.port) }.getOrDefault(false) ||
@@ -1517,10 +1514,12 @@ object AdbPackageInstaller {
                         manager.isConnected()
                 }
             }
-        } ?: run {
-            runCatching { manager.disconnect() }
-            false
         }
+        val ok = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { connectJob.await() }
+        if (ok == true) return true
+        runCatching { manager.disconnect() }
+        connectJob.cancel()
+        return false
     }
 
     private suspend fun ensureAdbReadyForInstall(
@@ -1763,15 +1762,8 @@ object AdbPackageInstaller {
     private fun readPackageArchiveMetadata(context: Context, apkFile: File): ArchiveMetadata? {
         return runCatching {
             val pm = context.packageManager
-            val info: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageArchiveInfo(
-                    apkFile.absolutePath,
-                    PackageManager.PackageInfoFlags.of(0L)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(apkFile.absolutePath, 0)
-            } ?: return@runCatching null
+            val info: PackageInfo = pm.getPackageArchiveInfoCompat(apkFile.absolutePath, 0L)
+                ?: return@runCatching null
 
             val appInfo = info.applicationInfo?.apply {
                 sourceDir = apkFile.absolutePath
@@ -1865,3 +1857,4 @@ object AdbPackageInstaller {
         }
     }
 }
+

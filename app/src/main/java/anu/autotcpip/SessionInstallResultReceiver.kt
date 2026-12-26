@@ -249,68 +249,22 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         text: String,
         launchPackageName: String?
     ) {
-        if (!AdbConnectionManager.hasNotificationPermission(context)) return
-        runCatching {
-            val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            val channel = NotificationChannel(
-                RESULT_CHANNEL_ID,
-                "ADB Package Installer Results",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Notifies when background package installation succeeds or fails."
-            }
-            nm.createNotificationChannel(channel)
-
-            val notifId = nextResultNotifId.getAndIncrement()
-            val launchIntent = launchPackageName?.let { pkg ->
-                context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            }
-            val tapIntent = launchIntent ?: Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val contentPi = PendingIntent.getActivity(
-                context,
-                notifId,
-                tapIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-
-            val builder = NotificationCompat.Builder(context, RESULT_CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_stat_adb)
-                .setContentTitle(title)
-                .setContentText(text)
-                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-                .setContentIntent(contentPi)
-                .setAutoCancel(true)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-
-            if (launchIntent != null) {
-                val openPi = PendingIntent.getActivity(
-                    context,
-                    notifId + 10_000,
-                    launchIntent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-                builder.addAction(android.R.drawable.ic_media_play, "Open", openPi)
-            }
-
-            nm.notify(notifId, builder.build())
-        }.onFailure { err ->
-            Log.w(TAG, "Failed posting final session result notification: ${err.message}")
-        }
+        InstallNotificationHelper.postInstallResult(
+            context = context,
+            title = title,
+            text = text,
+            launchPackageName = launchPackageName
+        )
     }
 
     companion object {
         private const val TAG = "SessionInstallReceiver"
         private const val CONFIRM_CHANNEL_ID = "adb_pkg_install_confirm_channel"
-        private const val RESULT_CHANNEL_ID = AdbConnectionManager.INSTALLER_RESULT_CHANNEL_ID
 
         const val ACTION_INSTALL_RESULT = "anu.autotcpip.action.SESSION_INSTALL_RESULT"
         const val EXTRA_TOKEN = "extra_session_token"
 
         private val nextConfirmNotifId = AtomicInteger(3500)
-        private val nextResultNotifId = AtomicInteger(3600)
     }
 }
+

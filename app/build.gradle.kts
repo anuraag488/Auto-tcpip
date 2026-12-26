@@ -42,8 +42,13 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             signingConfig = signingConfigs.getByName("debug")
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 
@@ -80,6 +85,4 @@ dependencies {
 
     implementation("com.github.MuntashirAkon:libadb-android:$libadbVersion")
     implementation("org.conscrypt:conscrypt-android:2.10.0")
-    implementation("org.bouncycastle:bcprov-jdk15to18:1.87")
-    implementation("org.bouncycastle:bcpkix-jdk15to18:1.87")
 }

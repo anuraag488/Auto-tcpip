@@ -363,7 +363,10 @@ class SilentInstallBridgeService : Service() {
                         selfUpdateDetached = result.selfUpdateDetached
                     )
 
-                    if (showNotifications && !result.awaitingUserConfirmation && !result.selfUpdateDetached) {
+                    if (showNotifications &&
+                        !result.awaitingUserConfirmation &&
+                        !result.selfUpdateDetached
+                    ) {
                         postBridgeResultNotification(
                             appContext = appContext,
                             isSuccess = result.success,
@@ -501,3 +504,4 @@ class SilentInstallBridgeService : Service() {
         }
     }
 }
+

@@ -54,10 +54,11 @@ object SessionPackageInstaller {
         context.applicationContext.getSharedPreferences(META_PREFS_NAME, Context.MODE_PRIVATE)
 
     private fun saveMeta(context: Context, token: String, meta: SessionMeta) {
+        val now = System.currentTimeMillis()
+        sessionMetas.entries.removeIf { now - it.value.createdAtMs > META_TTL_MS }
         sessionMetas[token] = meta
         runCatching {
             val sp = metaPrefs(context)
-            val now = System.currentTimeMillis()
             val editor = sp.edit()
             // Prune stale entries older than 24 hours
             for ((k, v) in sp.all) {
@@ -241,20 +242,19 @@ object SessionPackageInstaller {
                 val label = "${item.sourceLabel} (${AdbPackageInstaller.formatBytes(item.sizeBytes)})"
                 onLog("Writing [${idx + 1}/${apksToInstall.size}] $label...")
 
-                val inputStream: InputStream = when {
-                    item.localFile != null -> FileInputStream(item.localFile)
-                    item.sourceUri != null -> {
-                        appContext.contentResolver.openInputStream(item.sourceUri)
-                            ?: error("Unable to open stream for ${item.sourceLabel}")
-                    }
-                    item.zipEntry != null && bundle.zipArchive != null -> {
-                        bundle.zipArchive.openEntry(item.zipEntry)
-                    }
-                    else -> error("Invalid APK source for ${item.sourceLabel}")
-                }
-
                 val sizeHint = if (item.sizeBytes > 0L) item.sizeBytes else -1L
                 session.openWrite(item.splitName, 0L, sizeHint).use { out ->
+                    val inputStream: InputStream = when {
+                        item.localFile != null -> FileInputStream(item.localFile)
+                        item.sourceUri != null -> {
+                            appContext.contentResolver.openInputStream(item.sourceUri)
+                                ?: error("Unable to open stream for ${item.sourceLabel}")
+                        }
+                        item.zipEntry != null && bundle.zipArchive != null -> {
+                            bundle.zipArchive.openEntry(item.zipEntry)
+                        }
+                        else -> error("Invalid APK source for ${item.sourceLabel}")
+                    }
                     inputStream.use { input ->
                         while (true) {
                             coroutineContext.ensureActive()
@@ -372,3 +372,4 @@ object SessionPackageInstaller {
         }
     }
 }
+

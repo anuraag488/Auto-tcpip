@@ -40,7 +40,6 @@ Android utility that enables ADB over TCP/IP (`5555`) automatically on boot/Wi-F
 ## Credits
 
 - [libadb-android](https://github.com/MuntashirAkon/libadb-android) by Muntashir Al-Islam — local ADB protocol, TLS pairing, and mDNS discovery.
-- [Bouncy Castle](https://www.bouncycastle.org/) — RSA keypair and X.509 certificate generation for ADB authentication.
 - [AndroidX](https://developer.android.com/jetpack/androidx) & [Material Components for Android](https://github.com/material-components/material-components-android) — WorkManager, Core/AppCompat, and Material 3 UI.
 
 ## AI Disclaimer

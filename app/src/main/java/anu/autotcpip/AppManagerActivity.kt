@@ -43,7 +43,9 @@ class AppManagerActivity : AppCompatActivity() {
         val isUpdatedSystemApp: Boolean,
         val isLaunchable: Boolean,
         val isEnabled: Boolean,
-        val enabledStateLabel: String
+        val enabledStateLabel: String,
+        val labelLower: String = label.lowercase(Locale.getDefault()),
+        val packageLower: String = packageName.lowercase(Locale.ROOT)
     )
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -188,7 +190,7 @@ class AppManagerActivity : AppCompatActivity() {
             list.add(buildManagedAppItem(app, app.packageName in launchablePkgs))
         }
         list.sortWith(
-            compareBy<ManagedAppItem> { it.label.lowercase(Locale.getDefault()) }
+            compareBy<ManagedAppItem> { it.labelLower }
                 .thenBy { it.packageName }
         )
         return list
@@ -222,8 +224,8 @@ class AppManagerActivity : AppCompatActivity() {
                 else -> true
             }
             val matchesQuery = query.isEmpty() ||
-                app.label.lowercase(Locale.getDefault()).contains(query) ||
-                app.packageName.lowercase(Locale.ROOT).contains(query)
+                app.labelLower.contains(query) ||
+                app.packageLower.contains(query)
 
             if (matchesFilter && matchesQuery) {
                 filteredApps.add(app)
@@ -245,7 +247,7 @@ class AppManagerActivity : AppCompatActivity() {
                 .setMessage("Disabling this app will stop it immediately and you will need ADB from a PC to re-enable it.")
                 .setPositiveButton("Disable Anyway") { _, _ -> performToggleAppEnabled(item, false) }
                 .setNegativeButton("Cancel", null)
-                .show()
+                .showLifecycleAware(this)
             return
         }
         if (!targetEnable && item.isSystemApp) {
@@ -254,7 +256,7 @@ class AppManagerActivity : AppCompatActivity() {
                 .setMessage("Disable \"${item.label}\" (${item.packageName}) for user 0?\n\nDisabling core Android system packages can cause crashes or boot issues.")
                 .setPositiveButton("Disable") { _, _ -> performToggleAppEnabled(item, false) }
                 .setNegativeButton("Cancel", null)
-                .show()
+                .showLifecycleAware(this)
             return
         }
         performToggleAppEnabled(item, targetEnable)
@@ -307,7 +309,7 @@ class AppManagerActivity : AppCompatActivity() {
                 } else {
                     allApps.add(refreshed)
                     allApps.sortWith(
-                        compareBy<ManagedAppItem> { it.label.lowercase(Locale.getDefault()) }
+                        compareBy<ManagedAppItem> { it.labelLower }
                             .thenBy { it.packageName }
                     )
                 }
@@ -408,3 +410,4 @@ class AppManagerActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+

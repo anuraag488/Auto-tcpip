@@ -63,7 +63,7 @@ class AdbPairingService : Service() {
         )
 
         adbMdns?.stop()
-        adbMdns = AdbMdns(this, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
+        adbMdns = AdbMdns(applicationContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
             val host = hostAddress?.hostAddress
             if (host == null || port <= 0) return@AdbMdns
             if (host == discoveredHost && port == discoveredPort) return@AdbMdns
@@ -104,22 +104,27 @@ class AdbPairingService : Service() {
 
         serviceScope.launch {
             try {
-                val manager = AdbConnectionManager.getInstance(applicationContext)
-                val paired = manager.pair(host, port, code)
-                if (!paired) {
-                    postFinalNotification("Pairing failed", "Wrong pairing code or expired dialog.")
-                    stopSelf()
-                    return@launch
-                }
+                LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
+                    val manager = AdbConnectionManager.getInstance(applicationContext)
+                    val paired = try {
+                        manager.pair(host, port, code)
+                    } finally {
+                        runCatching { manager.disconnect() }
+                    }
+                    if (!paired) {
+                        postFinalNotification("Pairing failed", "Wrong pairing code or expired dialog.")
+                        return@withExclusiveAdbAccess
+                    }
 
-                AdbConnectionManager.setPaired(applicationContext, true)
-                val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
-                val title = if (setup.connected && setup.writeSecureGranted) {
-                    "Pairing successful"
-                } else {
-                    "Paired (setup partial)"
+                    AdbConnectionManager.setPaired(applicationContext, true)
+                    val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
+                    val title = if (setup.connected && setup.writeSecureGranted) {
+                        "Pairing successful"
+                    } else {
+                        "Paired (setup partial)"
+                    }
+                    postFinalNotification(title, setup.detail)
                 }
-                postFinalNotification(title, setup.detail)
             } catch (e: Exception) {
                 Log.e(TAG, "Pairing error", e)
                 postFinalNotification("Pairing error", e.message ?: "Unknown error")
@@ -260,3 +265,4 @@ class AdbPairingService : Service() {
         }
     }
 }
+

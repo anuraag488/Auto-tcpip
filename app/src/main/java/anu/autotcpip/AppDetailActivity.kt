@@ -49,13 +49,18 @@ class AppDetailActivity : AppCompatActivity() {
         val shortName: String,
         val protectionLabel: String,
         val isRuntimeOrDev: Boolean,
-        val isGranted: Boolean
+        val isGranted: Boolean,
+        val nameLower: String = name.lowercase(Locale.ROOT),
+        val shortNameLower: String = shortName.lowercase(Locale.ROOT),
+        val protectionLower: String = protectionLabel.lowercase(Locale.ROOT)
     )
 
     private data class AppOpItem(
         val opName: String,
         val mode: String,
-        val isExplicitlySet: Boolean
+        val isExplicitlySet: Boolean,
+        val opNameLower: String = opName.lowercase(Locale.ROOT),
+        val modeLower: String = mode.lowercase(Locale.ROOT)
     )
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -185,7 +190,7 @@ class AppDetailActivity : AppCompatActivity() {
                 .setTitle("Last ADB Output")
                 .setMessage(lastFullStatusText)
                 .setPositiveButton("Close", null)
-                .show()
+                .showLifecycleAware(this)
         }
 
         updateTabControls()
@@ -356,7 +361,7 @@ class AppDetailActivity : AppCompatActivity() {
         perms.sortWith(
             compareByDescending<PermItem> { it.isRuntimeOrDev }
                 .thenByDescending { it.isGranted }
-                .thenBy { it.shortName.lowercase(Locale.ROOT) }
+                .thenBy { it.shortNameLower }
         )
 
         return LoadedPkgDetails(
@@ -418,8 +423,8 @@ class AppDetailActivity : AppCompatActivity() {
             filteredAppOps.clear()
             for (item in allAppOps) {
                 if (q.isEmpty() ||
-                    item.opName.lowercase(Locale.ROOT).contains(q) ||
-                    item.mode.lowercase(Locale.ROOT).contains(q)
+                    item.opNameLower.contains(q) ||
+                    item.modeLower.contains(q)
                 ) {
                     filteredAppOps.add(item)
                 }
@@ -428,9 +433,9 @@ class AppDetailActivity : AppCompatActivity() {
             filteredPerms.clear()
             for (item in allPerms) {
                 if (q.isEmpty() ||
-                    item.name.lowercase(Locale.ROOT).contains(q) ||
-                    item.shortName.lowercase(Locale.ROOT).contains(q) ||
-                    item.protectionLabel.lowercase(Locale.ROOT).contains(q)
+                    item.nameLower.contains(q) ||
+                    item.shortNameLower.contains(q) ||
+                    item.protectionLower.contains(q)
                 ) {
                     filteredPerms.add(item)
                 }
@@ -447,7 +452,7 @@ class AppDetailActivity : AppCompatActivity() {
                 .setMessage("Disabling this app will stop it immediately.")
                 .setPositiveButton("Disable Anyway") { _, _ -> runToggleEnable(false) }
                 .setNegativeButton("Cancel", null)
-                .show()
+                .showLifecycleAware(this)
             return
         }
         if (!targetEnable && isSystemApp) {
@@ -456,7 +461,7 @@ class AppDetailActivity : AppCompatActivity() {
                 .setMessage("Disable \"$appLabel\" ($targetPackageName) for user 0?")
                 .setPositiveButton("Disable") { _, _ -> runToggleEnable(false) }
                 .setNegativeButton("Cancel", null)
-                .show()
+                .showLifecycleAware(this)
             return
         }
         runToggleEnable(targetEnable)
@@ -521,7 +526,7 @@ class AppDetailActivity : AppCompatActivity() {
                 runSetAppOp(opItem.opName, modes[selectedIdx])
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showLifecycleAware(this)
     }
 
     private fun runSetAppOp(opName: String, mode: String) {
@@ -567,7 +572,7 @@ class AppDetailActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showLifecycleAware(this)
     }
 
     private fun showCustomPermissionDialog() {
@@ -595,7 +600,7 @@ class AppDetailActivity : AppCompatActivity() {
                 if (p.isNotEmpty()) runTogglePermission(p, false)
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showLifecycleAware(this)
     }
 
     private fun showCustomAppOpDialog() {
@@ -638,7 +643,7 @@ class AppDetailActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showLifecycleAware(this)
     }
 
     private inner class DetailListAdapter : BaseAdapter() {
@@ -740,3 +745,4 @@ class AppDetailActivity : AppCompatActivity() {
         }
     }
 }
+

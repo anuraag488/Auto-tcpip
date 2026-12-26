@@ -15,10 +15,10 @@ import androidx.work.workDataOf
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
-        if (!AdbConnectionManager.isStartOnBootEnabled(context)) return
 
         val appContext = context.applicationContext
         DebuggingGuardManager.onBootCompleted(appContext)
+        if (!AdbConnectionManager.isStartOnBootEnabled(appContext)) return
         AdbLogStore.logDebug(appContext, "Boot", "ACTION_BOOT_COMPLETED", "Enqueuing EnableTcpipWorker (wifiConnected=${AdbConnectionManager.isWifiConnected(appContext)}).")
 
         if (!AdbConnectionManager.isWifiConnected(appContext)) {
@@ -50,3 +50,4 @@ class BootReceiver : BroadcastReceiver() {
         )
     }
 }
+

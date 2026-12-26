@@ -213,7 +213,7 @@ class PackageInstallService : Service() {
                 bundle = bundle,
                 options = options,
                 onProgress = { pct, step ->
-            if (updateProgressUi) {
+                    if (updateProgressUi) {
                         updateProgressNotification(
                             title = "$verbIng $preInstallLabel",
                             text = step,
@@ -237,7 +237,7 @@ class PackageInstallService : Service() {
                     return
                 }
 
-            if (updateProgressUi) {
+                if (updateProgressUi) {
                     updateProgressNotification(
                         title = "$verbIng $preInstallLabel (No ADB)",
                         text = "ADB unavailable; using Android PackageInstaller...",
@@ -252,7 +252,7 @@ class PackageInstallService : Service() {
                     bundle = bundle,
                     options = options,
                     onProgress = { pct, step ->
-            if (updateProgressUi) {
+                        if (updateProgressUi) {
                             updateProgressNotification(
                                 title = "$verbIng $preInstallLabel (No ADB)",
                                 text = step,
@@ -275,7 +275,7 @@ class PackageInstallService : Service() {
             }
 
             if (result.success && result.selfUpdateDetached) {
-            if (updateProgressUi) {
+                if (updateProgressUi) {
                     updateProgressNotification(
                         title = "Updating $preInstallLabel...",
                         text = "Finalizing self-update; notification will appear when Android finishes.",
@@ -527,6 +527,7 @@ class PackageInstallService : Service() {
     override fun onDestroy() {
         pendingQueue.clear()
         workerJob?.cancel()
+        mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -547,7 +548,7 @@ class PackageInstallService : Service() {
         const val EXTRA_SHOW_NOTIFICATIONS = "extra_show_notifications"
         const val EXTRA_USE_FOREGROUND = "extra_use_foreground"
 
-        private val nextResultNotificationId = AtomicInteger(3100)
+        private val nextResultNotificationId = AtomicInteger(3800)
 
         fun createInstallIntent(
             context: Context,
@@ -575,3 +576,4 @@ class PackageInstallService : Service() {
         }
     }
 }
+

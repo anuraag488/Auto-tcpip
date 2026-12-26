@@ -100,7 +100,9 @@ object LocalAdbCommandRunner {
     ): T {
         val appContext = context.applicationContext
         return withAdbLock {
-            releaseSessionLocked(appContext)
+            tearDownSessionLocked(
+                manager = if (cachedShell != null) AdbConnectionManager.getInstance(appContext) else null
+            )
             block()
         }
     }
@@ -109,22 +111,27 @@ object LocalAdbCommandRunner {
      * Releases the cached persistent shell under the shared ADB transport lock.
      */
     suspend fun releaseSession(context: Context? = null) {
+        val appContext = context?.applicationContext
         withAdbLock {
-            releaseSessionLocked(context?.applicationContext)
+            tearDownSessionLocked(
+                manager = if (cachedShell != null && appContext != null) {
+                    AdbConnectionManager.getInstance(appContext)
+                } else {
+                    null
+                }
+            )
         }
     }
 
-    private fun releaseSessionLocked(appContext: Context?) {
+    private fun tearDownSessionLocked(manager: AbsAdbConnectionManager?) {
         idleCloseJob?.cancel()
         idleCloseJob = null
         val prev = cachedShell
         cachedShell = null
         cachedEndpoint = null
-        if (prev != null) {
-            runCatching { prev.close() }
-            if (appContext != null) {
-                runCatching { AdbConnectionManager.getInstance(appContext).disconnect() }
-            }
+        runCatching { prev?.close() }
+        if (manager != null) {
+            runCatching { manager.disconnect() }
         }
     }
 
@@ -136,7 +143,7 @@ object LocalAdbCommandRunner {
                 try {
                     val ep = cachedEndpoint
                     if (cachedShell != null) {
-                        releaseSessionLocked(appContext)
+                        tearDownSessionLocked(AdbConnectionManager.getInstance(appContext))
                         AdbLogStore.logDebug(
                             appContext,
                             "Shell",
@@ -281,12 +288,6 @@ object LocalAdbCommandRunner {
 
         override fun close() {
             alive.set(false)
-            runCatching {
-                if (!stream.isClosed) {
-                    out.write("exit\n".toByteArray(Charsets.UTF_8))
-                    out.flush()
-                }
-            }
             runCatching { stream.close() }
             readerJob.cancel()
             linesChannel.close()
@@ -543,16 +544,6 @@ object LocalAdbCommandRunner {
                 )
             }
         }
-    }
-
-    private fun tearDownSessionLocked(manager: AbsAdbConnectionManager) {
-        idleCloseJob?.cancel()
-        idleCloseJob = null
-        val prev = cachedShell
-        cachedShell = null
-        cachedEndpoint = null
-        runCatching { prev?.close() }
-        runCatching { manager.disconnect() }
     }
 
     private suspend fun openFreshShellLocked(

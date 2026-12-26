@@ -31,14 +31,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.bouncycastle.asn1.x500.X500Name
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
-import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.math.BigInteger
 import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -50,7 +45,6 @@ import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
-import java.util.Date
 import kotlin.coroutines.resume
 
 data class PostPairingResult(
@@ -86,8 +80,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         if (keyFile.exists() && certFile.exists()) {
             val keySpec = PKCS8EncodedKeySpec(keyFile.readBytes())
             privateKey = KeyFactory.getInstance("RSA").generatePrivate(keySpec)
-            certificate = CertificateFactory.getInstance("X.509")
-                .generateCertificate(certFile.inputStream())
+            certificate = certFile.inputStream().use { input ->
+                CertificateFactory.getInstance("X.509").generateCertificate(input)
+            }
         } else {
             val keyPair = KeyPairGenerator.getInstance("RSA").apply {
                 initialize(2048, SecureRandom())
@@ -102,22 +97,10 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
     }
 
     private fun generateSelfSignedCert(publicKey: PublicKey, privateKey: PrivateKey): Certificate {
-        val now = System.currentTimeMillis()
-        val tenYearsMs = 10L * 365 * 24 * 60 * 60 * 1000
-        val subject = X500Name("CN=AutoTcpipApp")
-        val serial = BigInteger(64, SecureRandom())
-
-        val builder = JcaX509v3CertificateBuilder(
-            subject,
-            serial,
-            Date(now),
-            Date(now + tenYearsMs),
-            subject,
-            publicKey
+        return SelfSignedX509Generator.generate(
+            keyPair = java.security.KeyPair(publicKey, privateKey),
+            commonName = "AutoTcpipApp"
         )
-
-        val signer = JcaContentSignerBuilder("SHA512withRSA").build(privateKey)
-        return JcaX509CertificateConverter().getCertificate(builder.build(signer))
     }
 
     override fun getPrivateKey(): PrivateKey = privateKey
@@ -595,22 +578,23 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
 
             if (isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) {
-                LocalAdbCommandRunner.releaseSession(appContext)
-                val manager = getInstance(appContext)
-                try {
-                    runCatching { manager.disconnect() }
-                    val connected = runCatching {
-                        manager.connect("127.0.0.1", DEFAULT_TCPIP_PORT)
-                    }.getOrDefault(false) || manager.isConnected()
-                    if (connected) {
-                        runCatching {
-                            manager.openStream("exec:settings put global adb_enabled 1").use { stream ->
-                                readStreamText(stream)
+                LocalAdbCommandRunner.withExclusiveAdbAccess(appContext) {
+                    val manager = getInstance(appContext)
+                    try {
+                        runCatching { manager.disconnect() }
+                        val connected = runCatching {
+                            manager.connect("127.0.0.1", DEFAULT_TCPIP_PORT)
+                        }.getOrDefault(false) || manager.isConnected()
+                        if (connected) {
+                            runCatching {
+                                manager.openStream("exec:settings put global adb_enabled 1").use { stream ->
+                                    readStreamText(stream)
+                                }
                             }
                         }
+                    } finally {
+                        runCatching { manager.disconnect() }
                     }
-                } finally {
-                    runCatching { manager.disconnect() }
                 }
             }
 
@@ -1067,29 +1051,21 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }.getOrNull()
         }
 
+        private val WIFI_STATUS_SSID_REGEX = Regex("""Wifi is connected to "(.+)"""")
+
         private suspend fun readSsidViaLocalAdb5555(context: Context): String? =
             withContext(Dispatchers.IO) {
-                if (!isTcpipPortOpen(context, DEFAULT_TCPIP_PORT)) return@withContext null
-                LocalAdbCommandRunner.releaseSession(context.applicationContext)
-                val manager = getInstance(context.applicationContext)
-                try {
-                    runCatching { manager.disconnect() }
-                    val connected = runCatching {
-                        manager.connect("127.0.0.1", DEFAULT_TCPIP_PORT)
-                    }.getOrDefault(false) || manager.isConnected()
-                    if (!connected) return@withContext null
-
-                    val output = manager.openStream("exec:cmd wifi status").use { stream ->
-                        readStreamText(stream)
-                    }
-                    val match = Regex("""Wifi is connected to "(.+)"""").find(output)
-                    cleanSsid(match?.groupValues?.getOrNull(1))
-                } catch (e: Exception) {
-                    Log.w(TAG, "ADB Wi-Fi SSID fallback failed: ${e.message}")
-                    null
-                } finally {
-                    runCatching { manager.disconnect() }
-                }
+                val appContext = context.applicationContext
+                if (!isTcpipPortOpen(appContext, DEFAULT_TCPIP_PORT)) return@withContext null
+                val res = LocalAdbCommandRunner.runShellCommand(
+                    context = appContext,
+                    command = "cmd wifi status",
+                    timeoutMs = 8_000L,
+                    source = "WiFi"
+                )
+                if (!res.success) return@withContext null
+                val match = WIFI_STATUS_SSID_REGEX.find(res.output)
+                cleanSsid(match?.groupValues?.getOrNull(1))
             }
 
         suspend fun getCurrentWifiSsid(context: Context): CurrentWifiSsidResult =
@@ -1178,47 +1154,48 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
         suspend fun applyPostPairingSetup(context: Context): PostPairingResult {
             val appContext = context.applicationContext
-            LocalAdbCommandRunner.releaseSession(appContext)
-            val manager = getInstance(appContext)
-            var connected = false
+            return LocalAdbCommandRunner.withExclusiveAdbAccess(appContext) {
+                val manager = getInstance(appContext)
+                var connected = false
 
-            for (attempt in 1..3) {
-                delay(if (attempt == 1) 800L else 1_500L)
-                runCatching { manager.disconnect() }
-                connected = runCatching { manager.autoConnect(appContext, 10_000L) }.getOrDefault(false)
-                if (connected) break
-            }
-
-            if (!connected) {
-                return PostPairingResult(
-                    connected = false,
-                    writeSecureGranted = hasWriteSecureSettings(appContext),
-                    timeoutDisabled = isAdbTimeoutDisabled(appContext),
-                    detail = "Paired, but auto-connect failed. Keep Wireless Debugging ON and tap Test tcpip 5555."
-                ).also { AdbLogStore.logError(appContext, "Pairing", "applyPostPairingSetup", it.detail) }
-            }
-
-            return try {
-                applySelfPermissionsOverConnectedAdb(appContext, manager)
-
-                val granted = hasWriteSecureSettings(appContext)
-                val timeoutDisabled = isAdbTimeoutDisabled(appContext)
-
-                val detail = buildString {
-                    append("Paired.")
-                    append(if (granted) " Self permissions granted." else " WRITE_SECURE_SETTINGS pending.")
-                    append(if (timeoutDisabled) " adb_allowed_connection_time=0." else " Timeout setting pending.")
+                for (attempt in 1..3) {
+                    delay(if (attempt == 1) 800L else 1_500L)
+                    runCatching { manager.disconnect() }
+                    connected = runCatching { manager.autoConnect(appContext, 10_000L) }.getOrDefault(false)
+                    if (connected) break
                 }
 
-                AdbLogStore.logInfo(appContext, "Pairing", "applyPostPairingSetup", detail, exitCode = 0)
-                PostPairingResult(
-                    connected = true,
-                    writeSecureGranted = granted,
-                    timeoutDisabled = timeoutDisabled,
-                    detail = detail
-                )
-            } finally {
-                runCatching { manager.disconnect() }
+                if (!connected) {
+                    return@withExclusiveAdbAccess PostPairingResult(
+                        connected = false,
+                        writeSecureGranted = hasWriteSecureSettings(appContext),
+                        timeoutDisabled = isAdbTimeoutDisabled(appContext),
+                        detail = "Paired, but auto-connect failed. Keep Wireless Debugging ON and tap Test tcpip 5555."
+                    ).also { AdbLogStore.logError(appContext, "Pairing", "applyPostPairingSetup", it.detail) }
+                }
+
+                try {
+                    applySelfPermissionsOverConnectedAdb(appContext, manager)
+
+                    val granted = hasWriteSecureSettings(appContext)
+                    val timeoutDisabled = isAdbTimeoutDisabled(appContext)
+
+                    val detail = buildString {
+                        append("Paired.")
+                        append(if (granted) " Self permissions granted." else " WRITE_SECURE_SETTINGS pending.")
+                        append(if (timeoutDisabled) " adb_allowed_connection_time=0." else " Timeout setting pending.")
+                    }
+
+                    AdbLogStore.logInfo(appContext, "Pairing", "applyPostPairingSetup", detail, exitCode = 0)
+                    PostPairingResult(
+                        connected = true,
+                        writeSecureGranted = granted,
+                        timeoutDisabled = timeoutDisabled,
+                        detail = detail
+                    )
+                } finally {
+                    runCatching { manager.disconnect() }
+                }
             }
         }
 
@@ -1236,3 +1213,4 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         }
     }
 }
+

@@ -175,9 +175,9 @@ class AdbLogsActivity : AppCompatActivity() {
                 R.id.chipLogErrors -> e.level == AdbLogStore.LEVEL_ERROR || e.level == AdbLogStore.LEVEL_CRASH
                 R.id.chipLogCrashes -> e.level == AdbLogStore.LEVEL_CRASH
                 R.id.chipLogShell -> e.source.equals("Shell", ignoreCase = true)
-                R.id.chipLogInstaller -> e.source in setOf("Installer", "IPCBridge")
-                R.id.chipLogAppManager -> e.source in setOf("AppManager", "Permissions", "AppOps")
-                R.id.chipLogAdbSystem -> e.source in setOf("TcpipWorker", "Pairing", "Accessibility", "Boot", "DebugGuard")
+                R.id.chipLogInstaller -> e.source in INSTALLER_SOURCES
+                R.id.chipLogAppManager -> e.source in APP_MANAGER_SOURCES
+                R.id.chipLogAdbSystem -> e.source in ADB_SYSTEM_SOURCES
                 else -> true
             }
             val matchesQuery = q.isEmpty() ||
@@ -250,7 +250,7 @@ class AdbLogsActivity : AppCompatActivity() {
                 Toast.makeText(applicationContext, "ADB logs cleared", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .showLifecycleAware(this)
     }
 
     private fun showEntryDetailDialog(entry: AdbLogEntry) {
@@ -262,7 +262,7 @@ class AdbLogsActivity : AppCompatActivity() {
                 copyToClipboard("ADB Log Entry", formatted)
             }
             .setNegativeButton("Close", null)
-            .show()
+            .showLifecycleAware(this)
     }
 
     private inner class LogListAdapter : BaseAdapter() {
@@ -348,4 +348,11 @@ class AdbLogsActivity : AppCompatActivity() {
         uiScope.cancel()
         super.onDestroy()
     }
+
+    companion object {
+        private val INSTALLER_SOURCES = setOf("Installer", "IPCBridge")
+        private val APP_MANAGER_SOURCES = setOf("AppManager", "Permissions", "AppOps")
+        private val ADB_SYSTEM_SOURCES = setOf("TcpipWorker", "Pairing", "Accessibility", "Boot", "DebugGuard")
+    }
 }
+

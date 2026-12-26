@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -69,17 +71,21 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             return@Runnable
         }
 
-        // First scan all interactive windows for the SystemUI/Settings network allow prompt
-        for (windowNodes in collectRelevantWindowNodes()) {
-            if (isWirelessDebuggingNetworkPrompt(windowNodes)) {
-                handleNetworkAllowPrompt(windowNodes, allowDuringActivePairing = true)
-                return@Runnable
+        val snapshot = collectRelevantWindowNodes()
+        try {
+            // First scan all interactive windows for the SystemUI/Settings network allow prompt
+            for (windowNodes in snapshot.windowNodeLists) {
+                if (isWirelessDebuggingNetworkPrompt(windowNodes)) {
+                    handleNetworkAllowPrompt(windowNodes, allowDuringActivePairing = true)
+                    return@Runnable
+                }
             }
-        }
 
-        val root = rootInActiveWindow ?: return@Runnable
-        if (root.packageName?.toString() == PKG_SETTINGS) {
-            handleAutoPairingFlow(collectNodes(root))
+            if (snapshot.activeSettingsNodes != null) {
+                handleAutoPairingFlow(snapshot.activeSettingsNodes)
+            }
+        } finally {
+            snapshot.recycleCompat()
         }
     }
 
@@ -87,10 +93,10 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private var labels: LocalizedLabels? = null
 
     override fun onServiceConnected() {
-        DebuggingGuardManager.onAccessibilityServiceConnected(this)
         super.onServiceConnected()
-        instance = this
+        instanceRef = WeakReference(this)
         isConnected = true
+        DebuggingGuardManager.onAccessibilityServiceConnected(this)
         reloadExternalLabels()
         Log.i(TAG, "WirelessAdbAccessibilityService connected")
         mainHandler.post {
@@ -204,7 +210,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 val id = res.getIdentifier(name, "string", pkgName)
                 if (id == 0) return@runCatching null
                 val value = res.getString(id)
-                    .replace(Regex("""%\d*\$?[sd]"""), "")
+                    .replace(FORMAT_SPEC_REGEX, "")
                     .trim()
                     .trimEnd('?', ':', '.')
                     .lowercase(Locale.getDefault())
@@ -234,27 +240,72 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         mainHandler.postDelayed(sessionTimeoutRunnable, remaining + 300L)
     }
 
-    private fun collectRelevantWindowNodes(): List<List<AccessibilityNodeInfo>> {
-        val windowsNodes = ArrayList<List<AccessibilityNodeInfo>>()
-        val activeRoot = rootInActiveWindow
-        if (activeRoot != null) {
-            val activePkg = activeRoot.packageName?.toString()
-            if (activePkg == PKG_SYSTEMUI || activePkg == PKG_SETTINGS) {
-                windowsNodes.add(collectNodes(activeRoot))
-            }
-        }
-
-        runCatching {
-            for (win in windows.orEmpty()) {
-                val winRoot = win.root ?: continue
-                if (activeRoot != null && winRoot == activeRoot) continue
-                val winPkg = winRoot.packageName?.toString()
-                if (winPkg == PKG_SYSTEMUI || winPkg == PKG_SETTINGS) {
-                    windowsNodes.add(collectNodes(winRoot))
+    private class RelevantWindowSnapshot(
+        val windowNodeLists: List<List<AccessibilityNodeInfo>>,
+        val activeSettingsNodes: List<AccessibilityNodeInfo>?
+    ) {
+        fun recycleCompat() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+            for (list in windowNodeLists) {
+                for (node in list) {
+                    @Suppress("DEPRECATION")
+                    runCatching { node.recycle() }
                 }
             }
         }
-        return windowsNodes
+    }
+
+    private fun recycleNodeCompat(node: AccessibilityNodeInfo?) {
+        if (node == null || Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        @Suppress("DEPRECATION")
+        runCatching { node.recycle() }
+    }
+
+    private fun collectRelevantWindowNodes(): RelevantWindowSnapshot {
+        val windowsNodes = ArrayList<List<AccessibilityNodeInfo>>()
+        var activeSettingsNodes: List<AccessibilityNodeInfo>? = null
+
+        val activeRoot = rootInActiveWindow
+        var activeRootCollected = false
+        if (activeRoot != null) {
+            val activePkg = activeRoot.packageName?.toString()
+            if (activePkg == PKG_SYSTEMUI || activePkg == PKG_SETTINGS) {
+                val collected = collectNodes(activeRoot)
+                windowsNodes.add(collected)
+                activeRootCollected = true
+                if (activePkg == PKG_SETTINGS) {
+                    activeSettingsNodes = collected
+                }
+            }
+        }
+
+        val liveWindows = runCatching { windows.orEmpty() }.getOrDefault(emptyList())
+        try {
+            for (win in liveWindows) {
+                val winRoot = runCatching { win.root }.getOrNull() ?: continue
+                if (activeRoot != null && winRoot == activeRoot) {
+                    if (winRoot !== activeRoot) recycleNodeCompat(winRoot)
+                    continue
+                }
+                val winPkg = winRoot.packageName?.toString()
+                if (winPkg == PKG_SYSTEMUI || winPkg == PKG_SETTINGS) {
+                    windowsNodes.add(collectNodes(winRoot))
+                } else {
+                    recycleNodeCompat(winRoot)
+                }
+            }
+        } finally {
+            if (!activeRootCollected) {
+                recycleNodeCompat(activeRoot)
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                for (win in liveWindows) {
+                    @Suppress("DEPRECATION")
+                    runCatching { win.recycle() }
+                }
+            }
+        }
+        return RelevantWindowSnapshot(windowsNodes, activeSettingsNodes)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -265,22 +316,25 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         if (pkg != PKG_SYSTEMUI && pkg != PKG_SETTINGS) return
 
         val autoPairingActive = AdbConnectionManager.isAutoPairingActive(this)
+        val autoAllowEnabled = AdbConnectionManager.isAutoAllowDialogEnabled(this)
+        if (!autoPairingActive && !autoAllowEnabled) return
 
-        // 1. Always inspect relevant windows for the Wireless Debugging network prompt first
-        val allWindowNodeLists = collectRelevantWindowNodes()
-        for (windowNodes in allWindowNodeLists) {
-            if (isWirelessDebuggingNetworkPrompt(windowNodes)) {
-                if (autoPairingActive || AdbConnectionManager.isAutoAllowDialogEnabled(this)) {
+        val snapshot = collectRelevantWindowNodes()
+        try {
+            // 1. Inspect relevant windows for the Wireless Debugging network prompt first
+            for (windowNodes in snapshot.windowNodeLists) {
+                if (isWirelessDebuggingNetworkPrompt(windowNodes)) {
                     handleNetworkAllowPrompt(windowNodes, allowDuringActivePairing = autoPairingActive)
                     return
                 }
             }
-        }
 
-        // 2. If user started Auto-Pair via Accessibility, automate Settings navigation & pairing
-        val root = rootInActiveWindow ?: return
-        if (autoPairingActive && (pkg == PKG_SETTINGS || root.packageName?.toString() == PKG_SETTINGS)) {
-            handleAutoPairingFlow(collectNodes(root))
+            // 2. If user started Auto-Pair via Accessibility, reuse collected Settings nodes
+            if (autoPairingActive && snapshot.activeSettingsNodes != null) {
+                handleAutoPairingFlow(snapshot.activeSettingsNodes)
+            }
+        } finally {
+            snapshot.recycleCompat()
         }
     }
 
@@ -318,21 +372,25 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             val checkedClick = clickNodeOrParent(checkboxNode) || tapNodeCenterGesture(checkboxNode)
             Log.i(TAG, "Clicked 'Always allow on this network' checkbox: $checkedClick")
             mainHandler.postDelayed({
-                val freshNodes = collectRelevantWindowNodes()
-                    .firstOrNull { isWirelessDebuggingNetworkPrompt(it) }
-                    ?: rootInActiveWindow?.let { collectNodes(it) }
-                    ?: return@postDelayed
-                val freshAllow = findAllowButton(freshNodes) ?: return@postDelayed
-                val allowed = clickNodeOrParent(freshAllow) || tapNodeCenterGesture(freshAllow)
-                val msg = if (allowed) {
-                    "Allowed on $matchedNetwork (checked Always allow)"
-                } else {
-                    "Checkbox clicked on $matchedNetwork, but Allow tap failed"
-                }
-                Log.i(TAG, msg)
-                AdbConnectionManager.setLastAccessibilityAction(this, msg)
-                if (allowDuringActivePairing) {
-                    scheduleAutoPairingCheck(700L)
+                val snapshot = collectRelevantWindowNodes()
+                try {
+                    val freshNodes = snapshot.windowNodeLists
+                        .firstOrNull { isWirelessDebuggingNetworkPrompt(it) }
+                        ?: return@postDelayed
+                    val freshAllow = findAllowButton(freshNodes) ?: return@postDelayed
+                    val allowed = clickNodeOrParent(freshAllow) || tapNodeCenterGesture(freshAllow)
+                    val msg = if (allowed) {
+                        "Allowed on $matchedNetwork (checked Always allow)"
+                    } else {
+                        "Checkbox clicked on $matchedNetwork, but Allow tap failed"
+                    }
+                    Log.i(TAG, msg)
+                    AdbConnectionManager.setLastAccessibilityAction(this, msg)
+                    if (allowDuringActivePairing) {
+                        scheduleAutoPairingCheck(700L)
+                    }
+                } finally {
+                    snapshot.recycleCompat()
                 }
             }, 200L)
         } else {
@@ -676,19 +734,18 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             }
         }
         if (code == null) {
-            val match = Regex("""\b(\d{6})\b""").find(allText.joinToString(" "))
+            val match = SIX_DIGIT_REGEX.find(allText.joinToString(" "))
             code = match?.groupValues?.getOrNull(1)
         }
         if (code == null) return null
 
         // 2. Extract IP & port (prefer explicit ip_addr view ID)
-        val ipPortRegex = Regex("""(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})""")
         val idIpText = nodes.firstOrNull {
             it.viewIdResourceName?.lowercase(Locale.ROOT)?.contains("ip_addr") == true
         }?.text?.toString().orEmpty()
 
-        val ipMatch = ipPortRegex.find(idIpText)
-            ?: allText.firstNotNullOfOrNull { ipPortRegex.find(it) }
+        val ipMatch = IP_PORT_REGEX.find(idIpText)
+            ?: allText.firstNotNullOfOrNull { IP_PORT_REGEX.find(it) }
             ?: return null
 
         val host = ipMatch.groupValues[1]
@@ -708,45 +765,52 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         )
 
         activePairingJob = serviceScope.launch {
-            val manager = AdbConnectionManager.getInstance(applicationContext)
             try {
-                var paired = runCatching { manager.pair(host, port, code) }.getOrDefault(false)
-                if (!paired && host != "127.0.0.1") {
-                    paired = runCatching { manager.pair("127.0.0.1", port, code) }.getOrDefault(false)
-                }
+                LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
+                    val manager = AdbConnectionManager.getInstance(applicationContext)
+                    val paired = try {
+                        var ok = runCatching { manager.pair(host, port, code) }.getOrDefault(false)
+                        if (!ok && host != "127.0.0.1") {
+                            ok = runCatching { manager.pair("127.0.0.1", port, code) }.getOrDefault(false)
+                        }
+                        ok
+                    } finally {
+                        runCatching { manager.disconnect() }
+                    }
 
-                if (!paired) {
-                    val msg = "Auto-pairing failed on $host:$port."
-                    AdbConnectionManager.setLastAccessibilityAction(applicationContext, msg)
+                    if (!paired) {
+                        val msg = "Auto-pairing failed on $host:$port."
+                        AdbConnectionManager.setLastAccessibilityAction(applicationContext, msg)
+                        AdbConnectionManager.postStatusNotification(
+                            applicationContext,
+                            "Auto-pairing failed",
+                            msg
+                        )
+                        return@withExclusiveAdbAccess
+                    }
+
+                    AdbConnectionManager.setPaired(applicationContext, true)
+                    AdbConnectionManager.showAutoPairingNotification(
+                        applicationContext,
+                        "Paired! Granting permissions and setting adb timeout..."
+                    )
+
+                    val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
+                    val summary = "Auto-paired: ${setup.detail}"
+                    AdbConnectionManager.setLastAccessibilityAction(applicationContext, summary)
                     AdbConnectionManager.postStatusNotification(
                         applicationContext,
-                        "Auto-pairing failed",
-                        msg
+                        "Auto-pairing successful",
+                        setup.detail
                     )
-                    return@launch
-                }
 
-                AdbConnectionManager.setPaired(applicationContext, true)
-                AdbConnectionManager.showAutoPairingNotification(
-                    applicationContext,
-                    "Paired! Granting permissions and setting adb timeout..."
-                )
-
-                val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
-                val summary = "Auto-paired: ${setup.detail}"
-                AdbConnectionManager.setLastAccessibilityAction(applicationContext, summary)
-                AdbConnectionManager.postStatusNotification(
-                    applicationContext,
-                    "Auto-pairing successful",
-                    setup.detail
-                )
-
-                // Return user to Auto TCP/IP UI if allowed
-                runCatching {
-                    val returnIntent = Intent(applicationContext, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    // Return user to Auto TCP/IP UI if allowed
+                    runCatching {
+                        val returnIntent = Intent(applicationContext, MainActivity::class.java).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        }
+                        startActivity(returnIntent)
                     }
-                    startActivity(returnIntent)
                 }
             } catch (e: CancellationException) {
                 Log.i(TAG, "Auto-pairing job cancelled.")
@@ -761,7 +825,6 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                     msg
                 )
             } finally {
-                runCatching { manager.disconnect() }
                 AdbConnectionManager.stopAutoPairingSession(applicationContext)
                 AdbConnectionManager.cancelAutoPairingNotification(applicationContext)
                 isPairingRunning.set(false)
@@ -786,8 +849,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         DebuggingGuardManager.onAccessibilityServiceDisconnected(applicationContext)
         cancelPairingInternal()
         isConnected = false
-        if (instance === this) {
-            instance = null
+        if (instanceRef?.get() === this) {
+            instanceRef = null
         }
         mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
@@ -1156,16 +1219,19 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         private const val PROMPT_COOLDOWN_MS = 1_500L
         private const val NAV_STEP_COOLDOWN_MS = 600L
         private const val MAX_AUTO_SCROLLS = 24
+        private val FORMAT_SPEC_REGEX = Regex("""%\d*\$?[sd]""")
+        private val SIX_DIGIT_REGEX = Regex("""\b(\d{6})\b""")
+        private val IP_PORT_REGEX = Regex("""(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})""")
 
         @Volatile
         var isConnected: Boolean = false
             private set
 
         @Volatile
-        private var instance: WirelessAdbAccessibilityService? = null
+        private var instanceRef: WeakReference<WirelessAdbAccessibilityService>? = null
 
         fun cancelActiveAutoPairing() {
-            instance?.cancelPairingInternal()
+            instanceRef?.get()?.cancelPairingInternal()
         }
     }
 }
@@ -1178,3 +1244,4 @@ private fun android.view.accessibility.AccessibilityNodeInfo.isCheckedCompat(): 
         isChecked
     }
 }
+

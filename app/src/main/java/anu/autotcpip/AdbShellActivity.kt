@@ -194,7 +194,7 @@ class AdbShellActivity : AppCompatActivity() {
                 Toast.makeText(applicationContext, "Command history cleared", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Close", null)
-            .show()
+            .showLifecycleAware(this)
     }
 
     private fun copyOutput() {
@@ -269,3 +269,4 @@ class AdbShellActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+

@@ -249,8 +249,10 @@ object AdbLogStore {
     }
 
     fun getStats(context: Context): AdbLogStats {
-        val entries = getEntries(context)
-        return computeStats(entries)
+        val appContext = context.applicationContext
+        return synchronized(stateLock) {
+            computeStats(getOrLoadEntriesLocked(appContext))
+        }
     }
 
     fun getCachedStatsOrNull(): AdbLogStats? {
@@ -316,12 +318,6 @@ object AdbLogStore {
         }
     }
 
-    private fun formatAllForClipboard(entries: List<AdbLogEntry>): String {
-        return entries.joinToString("\n\n----------------------------------------\n\n") {
-            formatEntryText(it)
-        }
-    }
-
     fun formatExportDocument(context: Context, entries: List<AdbLogEntry>): String {
         val appContext = context.applicationContext
         val versionStr = runCatching {
@@ -342,7 +338,11 @@ object AdbLogStore {
             if (entries.isEmpty()) {
                 appendLine("(No log entries)")
             } else {
-                append(formatAllForClipboard(entries))
+                append(
+                    entries.joinToString("\n\n----------------------------------------\n\n") {
+                        formatEntryText(it)
+                    }
+                )
                 appendLine()
             }
         }
@@ -428,11 +428,12 @@ object AdbLogStore {
                     }
                     arr.put(o)
                 }
+                val json = arr.toString()
                 val target = File(context.filesDir, LOG_FILE_NAME)
                 val tmp = File(context.filesDir, "$LOG_FILE_NAME.tmp")
-                tmp.writeText(arr.toString(), Charsets.UTF_8)
+                tmp.writeText(json, Charsets.UTF_8)
                 if (!tmp.renameTo(target)) {
-                    target.writeText(arr.toString(), Charsets.UTF_8)
+                    target.writeText(json, Charsets.UTF_8)
                     runCatching { tmp.delete() }
                 }
             }.onFailure { err ->

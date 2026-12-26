@@ -72,7 +72,6 @@ jobs:
           retention-days: 1
 
       - name: Publish Debug APK to GitHub Release
-        if: ${{ github.event_name != 'pull_request' }}
         env:
           GH_TOKEN: ${{ github.token }}
           APK_FILE: ${{ steps.apk.outputs.apk_file }}
@@ -87,3 +86,4 @@ jobs:
               --title "$RELEASE_TITLE" \
               --notes "Debug and Release APKs for Auto TCP/IP 5555 (signed with the project debug keystore)."
           fi
+
