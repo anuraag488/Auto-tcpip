@@ -19,12 +19,12 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.ArrayAdapter
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.TextViewCompat
@@ -33,7 +33,10 @@ import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.LifecycleOwner
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,6 +81,57 @@ fun MaterialAlertDialogBuilder.showLifecycleAware(owner: LifecycleOwner?): Alert
         }
     }
     return dialog
+}
+
+enum class StatusPillState {
+    OK,
+    OFF,
+    NEUTRAL
+}
+
+fun TextView.applyStatusPill(label: String, state: StatusPillState) {
+    text = label
+    when (state) {
+        StatusPillState.OK -> {
+            setBackgroundResource(R.drawable.bg_status_pill_ok)
+            setTextColor(ContextCompat.getColor(context, R.color.status_ok_fg))
+        }
+        StatusPillState.OFF -> {
+            setBackgroundResource(R.drawable.bg_status_pill_off)
+            setTextColor(ContextCompat.getColor(context, R.color.status_off_fg))
+        }
+        StatusPillState.NEUTRAL -> {
+            setBackgroundResource(R.drawable.bg_status_pill_neutral)
+            setTextColor(ContextCompat.getColor(context, R.color.status_neutral_fg))
+        }
+    }
+}
+
+fun createOutlinedTextInput(
+    context: Context,
+    hint: String
+): Pair<TextInputLayout, TextInputEditText> {
+    val layout = TextInputLayout(
+        context,
+        null,
+        com.google.android.material.R.attr.textInputOutlinedDenseStyle
+    ).apply {
+        this.hint = hint
+        boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    }
+    val editText = TextInputEditText(layout.context).apply {
+        isSingleLine = true
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+    }
+    layout.addView(editText)
+    return layout to editText
 }
 
 fun Context.showAppToast(message: String, longDuration: Boolean = true) {
@@ -222,6 +276,78 @@ object InstallNotificationHelper {
 
         nm.notify(notifId, builder.build())
     }
+
+    fun postInstallOutcome(
+        context: Context,
+        isSuccess: Boolean,
+        isUpdate: Boolean,
+        packageName: String?,
+        fallbackLabel: String,
+        previousSnapshot: InstalledPackageSnapshot?,
+        targetVersionName: String?,
+        targetVersionCode: Long?,
+        usedFallbackSession: Boolean,
+        setPlayStoreInstaller: Boolean,
+        failureMessage: String,
+        defaultSuccessDetail: String? = null
+    ) {
+        val appContext = context.applicationContext
+        val titleLabel = if (isSuccess) {
+            AdbPackageInstaller.resolveInstalledAppLabel(appContext, packageName)
+                ?: fallbackLabel.takeIf { it.isNotBlank() }
+                ?: packageName
+                ?: "Package"
+        } else {
+            fallbackLabel.ifBlank { packageName ?: "Package" }
+        }
+
+        val title = when {
+            isSuccess && isUpdate -> "Updated $titleLabel"
+            isSuccess -> "Installed $titleLabel"
+            isUpdate -> "Update failed: $titleLabel"
+            else -> "Install failed: $titleLabel"
+        }
+
+        val detail = if (isSuccess) {
+            val installedAfter = AdbPackageInstaller.getInstalledPackageSnapshot(appContext, packageName)
+            val versionText = AdbPackageInstaller.formatVersionTransition(
+                previous = previousSnapshot,
+                newVersionName = installedAfter?.versionName ?: targetVersionName,
+                newVersionCode = installedAfter?.versionCode ?: targetVersionCode
+            )
+            buildString {
+                if (!packageName.isNullOrBlank() && !titleLabel.equals(packageName, ignoreCase = true)) {
+                    append(packageName)
+                }
+                if (!versionText.isNullOrBlank()) {
+                    if (isNotEmpty()) append(" \u2022 ")
+                    append(versionText)
+                }
+                if (usedFallbackSession) {
+                    if (isNotEmpty()) append(" \u2022 ")
+                    append("Android PackageInstaller")
+                } else if (setPlayStoreInstaller) {
+                    if (isNotEmpty()) append(" \u2022 ")
+                    append("Play Store")
+                }
+                if (isEmpty()) {
+                    append(
+                        defaultSuccessDetail
+                            ?: if (isUpdate) "Updated successfully" else "Installed successfully"
+                    )
+                }
+            }
+        } else {
+            failureMessage
+        }
+
+        postInstallResult(
+            context = appContext,
+            title = title,
+            text = detail,
+            launchPackageName = if (isSuccess) packageName else null
+        )
+    }
 }
 
 /**
@@ -265,18 +391,24 @@ object AppPackagePickerDialog {
 
             val container = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dpPx(18), dpPx(12), dpPx(18), dpPx(4))
+                setPadding(dpPx(20), dpPx(12), dpPx(20), dpPx(4))
             }
 
-            val etSearch = EditText(activity).apply {
-                hint = "Search apps or type a package name"
-                isSingleLine = true
-            }
-            container.addView(etSearch)
+            val (searchInputLayout, etSearch) = createOutlinedTextInput(
+                activity,
+                "Search apps or type a package name"
+            )
+            container.addView(searchInputLayout)
 
             val cbShowSystem = MaterialCheckBox(activity).apply {
                 text = "Show system apps"
                 isChecked = false
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dpPx(4)
+                }
             }
             container.addView(cbShowSystem)
 
@@ -334,6 +466,13 @@ object AppPackagePickerDialog {
 
             val tvCount = TextView(activity).apply {
                 textSize = 12f
+                setTextColor(
+                    MaterialColors.getColor(
+                        this,
+                        com.google.android.material.R.attr.colorOnSurfaceVariant,
+                        currentTextColor
+                    )
+                )
                 setPadding(0, dpPx(4), 0, dpPx(6))
             }
             container.addView(tvCount)
@@ -348,9 +487,12 @@ object AppPackagePickerDialog {
                 choiceMode = ListView.CHOICE_MODE_MULTIPLE
                 adapter = listAdapter
             }
+            val listHeightPx = (activity.resources.displayMetrics.heightPixels * 0.42f)
+                .toInt()
+                .coerceIn(dpPx(160), dpPx(320))
             container.addView(
                 listView,
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dpPx(320))
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, listHeightPx)
             )
 
             val workingApps = allApps.toMutableList()
@@ -485,4 +627,3 @@ object AppPackagePickerDialog {
         return map.values.toList()
     }
 }
-

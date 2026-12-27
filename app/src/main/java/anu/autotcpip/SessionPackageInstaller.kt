@@ -13,8 +13,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.io.FileInputStream
-import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -242,21 +240,11 @@ object SessionPackageInstaller {
                 coroutineContext.ensureActive()
                 val label = "${item.sourceLabel} (${AdbPackageInstaller.formatBytes(item.sizeBytes)})"
                 onLog("Writing [${idx + 1}/${apksToInstall.size}] $label...")
+                var lastReportedPct = -1
 
                 val sizeHint = if (item.sizeBytes > 0L) item.sizeBytes else -1L
                 session.openWrite(item.splitName, 0L, sizeHint).use { out ->
-                    val inputStream: InputStream = when {
-                        item.localFile != null -> FileInputStream(item.localFile)
-                        item.sourceUri != null -> {
-                            appContext.contentResolver.openInputStream(item.sourceUri)
-                                ?: error("Unable to open stream for ${item.sourceLabel}")
-                        }
-                        item.zipEntry != null && bundle.zipArchive != null -> {
-                            bundle.zipArchive.openEntry(item.zipEntry)
-                        }
-                        else -> error("Invalid APK source for ${item.sourceLabel}")
-                    }
-                    inputStream.use { input ->
+                    item.openInputStream(appContext, bundle.zipArchive).use { input ->
                         while (true) {
                             coroutineContext.ensureActive()
                             val read = input.read(buf)
@@ -269,7 +257,10 @@ object SessionPackageInstaller {
                             } else {
                                 50
                             }
-                            onProgress(pct, "Writing [${idx + 1}/${apksToInstall.size}] ${item.sourceLabel} ($pct%)...")
+                            if (pct != lastReportedPct) {
+                                lastReportedPct = pct
+                                onProgress(pct, "Writing [${idx + 1}/${apksToInstall.size}] ${item.sourceLabel} ($pct%)...")
+                            }
                         }
                     }
                     session.fsync(out)
@@ -378,4 +369,3 @@ object SessionPackageInstaller {
         }
     }
 }
-

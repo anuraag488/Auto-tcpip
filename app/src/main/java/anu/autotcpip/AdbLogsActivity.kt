@@ -2,6 +2,7 @@ package anu.autotcpip
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
@@ -19,11 +20,9 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
-import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.CoroutineScope
@@ -55,11 +54,12 @@ class AdbLogsActivity : AppCompatActivity() {
 
     private data class SearchableLogItem(
         val entry: AdbLogEntry,
+        val formattedTimestamp: String,
         val searchBlobLower: String
     )
 
     private val allEntries = ArrayList<SearchableLogItem>()
-    private val filteredEntries = ArrayList<AdbLogEntry>()
+    private val filteredEntries = ArrayList<SearchableLogItem>()
     private lateinit var adapter: LogListAdapter
     private var pendingExportEntries: List<AdbLogEntry> = emptyList()
     private var updatingUi: Boolean = false
@@ -75,17 +75,19 @@ class AdbLogsActivity : AppCompatActivity() {
         uiScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val content = AdbLogStore.formatExportDocument(applicationContext, entriesToExport)
+                    val resolvedEntries = entriesToExport.ifEmpty { AdbLogStore.getEntries(applicationContext) }
+                    val content = AdbLogStore.formatExportDocument(applicationContext, resolvedEntries)
                     contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(content.toByteArray(Charsets.UTF_8))
                         out.flush()
                     } ?: error("Unable to open destination file.")
+                    resolvedEntries.size
                 }
             }
             if (result.isSuccess) {
                 Toast.makeText(
                     applicationContext,
-                    "Exported ${entriesToExport.size} log entry(s)",
+                    "Exported ${result.getOrDefault(0)} log entry(s)",
                     Toast.LENGTH_SHORT
                 ).show()
             } else {
@@ -96,7 +98,6 @@ class AdbLogsActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_adb_logs)
@@ -182,7 +183,11 @@ class AdbLogsActivity : AppCompatActivity() {
                             append(e.output)
                         }
                     }.lowercase(Locale.ROOT)
-                    SearchableLogItem(e, blob)
+                    SearchableLogItem(
+                        entry = e,
+                        formattedTimestamp = AdbLogStore.formatTimestamp(e.timestampMs),
+                        searchBlobLower = blob
+                    )
                 }
             }
             if (isFinishing || isDestroyed) return@launch
@@ -216,7 +221,7 @@ class AdbLogsActivity : AppCompatActivity() {
             val matchesQuery = q.isEmpty() || item.searchBlobLower.contains(q)
 
             if (matchesChip && matchesQuery) {
-                filteredEntries.add(e)
+                filteredEntries.add(item)
             }
         }
 
@@ -232,13 +237,13 @@ class AdbLogsActivity : AppCompatActivity() {
             Toast.makeText(applicationContext, "No logs to copy", Toast.LENGTH_SHORT).show()
             return
         }
-        val text = AdbLogStore.formatExportDocument(applicationContext, filteredEntries)
+        val text = AdbLogStore.formatExportDocument(applicationContext, filteredEntries.map { it.entry })
         copyToClipboard("ADB Logs", text)
     }
 
     private fun startExportLogs() {
         val toExport = if (filteredEntries.isNotEmpty()) {
-            ArrayList(filteredEntries)
+            filteredEntries.map { it.entry }
         } else {
             allEntries.map { it.entry }
         }
@@ -282,7 +287,7 @@ class AdbLogsActivity : AppCompatActivity() {
 
     private fun showEntryDetailDialog(entry: AdbLogEntry) {
         val formatted = AdbLogStore.formatEntryText(entry)
-        MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(this)
             .setTitle("${entry.level} • ${entry.source}")
             .setMessage(formatted)
             .setPositiveButton("Copy") { _, _ ->
@@ -290,13 +295,18 @@ class AdbLogsActivity : AppCompatActivity() {
             }
             .setNegativeButton("Close", null)
             .showLifecycleAware(this)
+        dialog.findViewById<TextView>(android.R.id.message)?.apply {
+            setTextIsSelectable(true)
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+        }
     }
 
     private inner class LogListAdapter : BaseAdapter() {
         private val inflater = LayoutInflater.from(this@AdbLogsActivity)
 
         override fun getCount(): Int = filteredEntries.size
-        override fun getItem(position: Int): AdbLogEntry = filteredEntries[position]
+        override fun getItem(position: Int): AdbLogEntry = filteredEntries[position].entry
         override fun getItemId(position: Int): Long = position.toLong()
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
@@ -309,25 +319,17 @@ class AdbLogsActivity : AppCompatActivity() {
                 tvPreview = view.findViewById(R.id.tvLogOutputPreview)
             ).also { view.tag = it }
 
-            val entry = filteredEntries[position]
-            holder.tvLevel.text = entry.level
-            when (entry.level) {
-                AdbLogStore.LEVEL_CRASH, AdbLogStore.LEVEL_ERROR -> {
-                    holder.tvLevel.setBackgroundResource(R.drawable.bg_status_pill_off)
-                    holder.tvLevel.setTextColor(ContextCompat.getColor(this@AdbLogsActivity, R.color.status_off_fg))
-                }
-                AdbLogStore.LEVEL_INFO -> {
-                    holder.tvLevel.setBackgroundResource(R.drawable.bg_status_pill_ok)
-                    holder.tvLevel.setTextColor(ContextCompat.getColor(this@AdbLogsActivity, R.color.status_ok_fg))
-                }
-                else -> {
-                    holder.tvLevel.setBackgroundResource(R.drawable.bg_status_pill_neutral)
-                    holder.tvLevel.setTextColor(ContextCompat.getColor(this@AdbLogsActivity, R.color.status_neutral_fg))
-                }
+            val item = filteredEntries[position]
+            val entry = item.entry
+            val pillState = when (entry.level) {
+                AdbLogStore.LEVEL_CRASH, AdbLogStore.LEVEL_ERROR -> StatusPillState.OFF
+                AdbLogStore.LEVEL_INFO -> StatusPillState.OK
+                else -> StatusPillState.NEUTRAL
             }
+            holder.tvLevel.applyStatusPill(entry.level, pillState)
 
             holder.tvMeta.text = buildString {
-                append(AdbLogStore.formatTimestamp(entry.timestampMs))
+                append(item.formattedTimestamp)
                 append(" • ")
                 append(entry.source)
                 entry.exitCode?.let { append(" • exit $it") }
@@ -386,4 +388,3 @@ class AdbLogsActivity : AppCompatActivity() {
         private val ADB_SYSTEM_SOURCES = setOf("TcpipWorker", "Pairing", "Accessibility", "Boot", "DebugGuard")
     }
 }
-

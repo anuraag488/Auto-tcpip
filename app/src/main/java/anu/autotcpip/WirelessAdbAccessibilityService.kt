@@ -666,22 +666,27 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     ): AccessibilityNodeInfo? {
         var current: AccessibilityNodeInfo? = switchNode
         var depth = 0
-        while (current != null && depth < 5) {
-            val id = current.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
-            if (id.contains("main_switch_bar") || id.contains("switch_bar")) {
-                val ownedMatch = if (current === switchNode) {
-                    switchNode
-                } else {
-                    allNodes.firstOrNull { it == current }
+        try {
+            while (current != null && depth < 5) {
+                val id = current.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+                if (id.contains("main_switch_bar") || id.contains("switch_bar")) {
+                    val ownedMatch = if (current === switchNode) {
+                        switchNode
+                    } else {
+                        allNodes.firstOrNull { it == current }
+                    }
+                    if (ownedMatch != null) return ownedMatch
+                    break
                 }
+                val next = current.parent
                 if (current !== switchNode) recycleNodeCompat(current)
-                if (ownedMatch != null) return ownedMatch
-                break
+                current = next
+                depth++
             }
-            val next = current.parent
-            if (current !== switchNode) recycleNodeCompat(current)
-            current = next
-            depth++
+        } finally {
+            if (current != null && current !== switchNode) {
+                recycleNodeCompat(current)
+            }
         }
         return allNodes.firstOrNull { node ->
             val id = node.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
@@ -924,24 +929,29 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private fun isInsideToolbarOrHeader(node: AccessibilityNodeInfo): Boolean {
         var current: AccessibilityNodeInfo? = node
         var depth = 0
-        while (current != null && depth < 4) {
-            val id = current.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
-            val cls = current.className?.toString()?.lowercase(Locale.ROOT).orEmpty()
-            val matched = id.contains("action_bar") ||
-                id.contains("toolbar") ||
-                id.contains("collapsing_toolbar") ||
-                id.contains("app_bar") ||
-                cls.contains("toolbar")
-            if (matched) {
+        return try {
+            while (current != null && depth < 4) {
+                val id = current.viewIdResourceName?.lowercase(Locale.ROOT).orEmpty()
+                val cls = current.className?.toString()?.lowercase(Locale.ROOT).orEmpty()
+                val matched = id.contains("action_bar") ||
+                    id.contains("toolbar") ||
+                    id.contains("collapsing_toolbar") ||
+                    id.contains("app_bar") ||
+                    cls.contains("toolbar")
+                if (matched) {
+                    return true
+                }
+                val next = current.parent
                 if (current !== node) recycleNodeCompat(current)
-                return true
+                current = next
+                depth++
             }
-            val next = current.parent
-            if (current !== node) recycleNodeCompat(current)
-            current = next
-            depth++
+            false
+        } finally {
+            if (current != null && current !== node) {
+                recycleNodeCompat(current)
+            }
         }
-        return false
     }
 
     private fun hasToolbarTitle(
@@ -1033,17 +1043,22 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private fun isNodeOrParentEnabled(node: AccessibilityNodeInfo): Boolean {
         var current: AccessibilityNodeInfo? = node
         var depth = 0
-        while (current != null && depth < 4) {
-            if (!current.isEnabled) {
+        return try {
+            while (current != null && depth < 4) {
+                if (!current.isEnabled) {
+                    return false
+                }
+                val next = current.parent
                 if (current !== node) recycleNodeCompat(current)
-                return false
+                current = next
+                depth++
             }
-            val next = current.parent
-            if (current !== node) recycleNodeCompat(current)
-            current = next
-            depth++
+            true
+        } finally {
+            if (current != null && current !== node) {
+                recycleNodeCompat(current)
+            }
         }
-        return true
     }
 
     private fun containsToggleDescendant(root: AccessibilityNodeInfo): Boolean {
@@ -1266,19 +1281,24 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
         var current: AccessibilityNodeInfo? = node
         var depth = 0
-        while (current != null && depth < 4) {
-            if (current.isClickable && current.isEnabled) {
-                if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    if (current !== node) recycleNodeCompat(current)
-                    return true
+        return try {
+            while (current != null && depth < 4) {
+                if (current.isClickable && current.isEnabled) {
+                    if (current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return true
+                    }
                 }
+                val next = current.parent
+                if (current !== node) recycleNodeCompat(current)
+                current = next
+                depth++
             }
-            val next = current.parent
-            if (current !== node) recycleNodeCompat(current)
-            current = next
-            depth++
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } finally {
+            if (current != null && current !== node) {
+                recycleNodeCompat(current)
+            }
         }
-        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     companion object {
@@ -1314,4 +1334,3 @@ private fun android.view.accessibility.AccessibilityNodeInfo.isCheckedCompat(): 
         isChecked
     }
 }
-

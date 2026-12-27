@@ -22,7 +22,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
@@ -33,9 +32,9 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.checkbox.MaterialCheckBox
-import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.google.android.material.radiobutton.MaterialRadioButton
 import com.google.android.material.tabs.TabLayout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -120,7 +119,6 @@ class AppDetailActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_app_detail)
@@ -258,14 +256,10 @@ class AppDetailActivity : AppCompatActivity() {
             tvDetailAppMeta.text = result.metaSummary
 
             if (isAppEnabled) {
-                tvDetailEnabledBadge.text = "ENABLED"
-                tvDetailEnabledBadge.setBackgroundResource(R.drawable.bg_status_pill_ok)
-                tvDetailEnabledBadge.setTextColor(ContextCompat.getColor(this@AppDetailActivity, R.color.status_ok_fg))
+                tvDetailEnabledBadge.applyStatusPill("ENABLED", StatusPillState.OK)
                 btnDetailToggleEnable.text = "Disable App"
             } else {
-                tvDetailEnabledBadge.text = result.stateLabel.uppercase(Locale.ROOT)
-                tvDetailEnabledBadge.setBackgroundResource(R.drawable.bg_status_pill_off)
-                tvDetailEnabledBadge.setTextColor(ContextCompat.getColor(this@AppDetailActivity, R.color.status_off_fg))
+                tvDetailEnabledBadge.applyStatusPill(result.stateLabel.uppercase(Locale.ROOT), StatusPillState.OFF)
                 btnDetailToggleEnable.text = "Enable App"
             }
 
@@ -628,10 +622,10 @@ class AppDetailActivity : AppCompatActivity() {
     private fun onUninstallClicked() {
         val label = appLabel.ifBlank { targetPackageName }
         val dp = resources.displayMetrics.density
-        val pad = (20 * dp).toInt()
+        val pad = (24 * dp).toInt()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, (10 * dp).toInt(), pad, 0)
+            setPadding(pad, (12 * dp).toInt(), pad, 0)
         }
         val tvMsg = TextView(this).apply {
             text = when {
@@ -649,7 +643,7 @@ class AppDetailActivity : AppCompatActivity() {
             text = "Keep app data and cache (-k)"
             isChecked = false
             gravity = Gravity.CENTER_VERTICAL
-            maxLines = 1
+            maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -785,26 +779,26 @@ class AppDetailActivity : AppCompatActivity() {
 
     private fun showCustomPermissionDialog() {
         val dp = resources.displayMetrics.density
-        val pad = (18 * dp).toInt()
+        val pad = (24 * dp).toInt()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, (12 * dp).toInt(), pad, 0)
         }
-        val etPerm = EditText(this).apply {
-            hint = "android.permission.WRITE_SECURE_SETTINGS"
-            isSingleLine = true
-        }
-        container.addView(etPerm)
+        val (permInputLayout, etPerm) = createOutlinedTextInput(
+            this,
+            "android.permission.WRITE_SECURE_SETTINGS"
+        )
+        container.addView(permInputLayout)
 
         MaterialAlertDialogBuilder(this)
             .setTitle("Custom Permission")
             .setView(container)
             .setPositiveButton("Grant") { _, _ ->
-                val p = etPerm.text.toString().trim()
+                val p = etPerm.text?.toString()?.trim().orEmpty()
                 if (p.isNotEmpty()) runTogglePermission(p, true)
             }
             .setNeutralButton("Revoke") { _, _ ->
-                val p = etPerm.text.toString().trim()
+                val p = etPerm.text?.toString()?.trim().orEmpty()
                 if (p.isNotEmpty()) runTogglePermission(p, false)
             }
             .setNegativeButton("Cancel", null)
@@ -813,26 +807,33 @@ class AppDetailActivity : AppCompatActivity() {
 
     private fun showCustomAppOpDialog() {
         val dp = resources.displayMetrics.density
-        val pad = (18 * dp).toInt()
+        val pad = (24 * dp).toInt()
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, (12 * dp).toInt(), pad, 0)
         }
-        val etOp = EditText(this).apply {
-            hint = "AppOp name (e.g. RUN_IN_BACKGROUND)"
-            isSingleLine = true
-        }
-        container.addView(etOp)
+        val (opInputLayout, etOp) = createOutlinedTextInput(
+            this,
+            "AppOp name (e.g. RUN_IN_BACKGROUND)"
+        )
+        container.addView(opInputLayout)
 
         val modes = listOf("allow", "ignore", "deny", "default", "foreground")
         val rg = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = (8 * dp).toInt()
+            }
         }
         modes.forEachIndexed { idx, mode ->
-            val rb = RadioButton(this).apply {
+            val rb = MaterialRadioButton(this).apply {
                 id = View.generateViewId()
                 text = mode
                 tag = mode
+                minHeight = (44 * dp).toInt()
                 isChecked = idx == 0
             }
             rg.addView(rb)
@@ -843,8 +844,8 @@ class AppDetailActivity : AppCompatActivity() {
             .setTitle("Custom AppOp")
             .setView(container)
             .setPositiveButton("Apply") { _, _ ->
-                val op = etOp.text.toString().trim()
-                val checkedView = rg.findViewById<RadioButton>(rg.checkedRadioButtonId)
+                val op = etOp.text?.toString()?.trim().orEmpty()
+                val checkedView = rg.findViewById<MaterialRadioButton>(rg.checkedRadioButtonId)
                 val mode = checkedView?.tag?.toString() ?: "allow"
                 if (op.isNotEmpty()) {
                     runSetAppOp(op, mode)
@@ -953,4 +954,3 @@ class AppDetailActivity : AppCompatActivity() {
         }
     }
 }
-

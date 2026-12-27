@@ -1184,11 +1184,10 @@ object DebuggingGuardManager {
 
         return runCatching {
             val cr = appContext.contentResolver
-            val existingRaw = Settings.Secure.getString(
+            fun readOtherServices(): List<String> = Settings.Secure.getString(
                 cr,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ).orEmpty()
-            val others = existingRaw
                 .split(':')
                 .map { it.trim() }
                 .filter {
@@ -1198,13 +1197,16 @@ object DebuggingGuardManager {
                 }
 
             if (!enable) {
-                Settings.Secure.putString(
-                    cr,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    others.joinToString(":")
-                )
-                if (others.isEmpty()) {
-                    Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+                synchronized(AdbConnectionManager.accessibilitySettingsLock) {
+                    val others = readOtherServices()
+                    Settings.Secure.putString(
+                        cr,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        others.joinToString(":")
+                    )
+                    if (others.isEmpty()) {
+                        Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 0)
+                    }
                 }
                 AdbLogStore.logInfo(
                     appContext,
@@ -1217,17 +1219,21 @@ object DebuggingGuardManager {
             }
 
             if (bounceIfAlreadyListed) {
-                Settings.Secure.putString(
-                    cr,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    others.joinToString(":")
-                )
+                synchronized(AdbConnectionManager.accessibilitySettingsLock) {
+                    Settings.Secure.putString(
+                        cr,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        readOtherServices().joinToString(":")
+                    )
+                }
                 delay(400L)
             }
 
-            val updated = (others + fullFlat).joinToString(":")
-            Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
-            Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            synchronized(AdbConnectionManager.accessibilitySettingsLock) {
+                val updated = (readOtherServices() + fullFlat).joinToString(":")
+                Settings.Secure.putString(cr, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, updated)
+                Settings.Secure.putInt(cr, Settings.Secure.ACCESSIBILITY_ENABLED, 1)
+            }
 
             AdbLogStore.logInfo(
                 appContext,
@@ -1316,4 +1322,3 @@ object DebuggingGuardManager {
         nm?.cancel(ACCESSIBILITY_NOTIFICATION_ID)
     }
 }
-

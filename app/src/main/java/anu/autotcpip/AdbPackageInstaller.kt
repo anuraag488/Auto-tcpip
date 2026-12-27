@@ -57,7 +57,19 @@ data class StagedApkItem(
     val localFile: File? = null,
     val zipEntry: ZipEntryMeta? = null,
     val isBaseCandidate: Boolean = false
-)
+) {
+    fun openInputStream(context: Context, zipArchive: ZipArchiveSource?): InputStream {
+        return when {
+            localFile != null -> FileInputStream(localFile)
+            sourceUri != null -> {
+                context.contentResolver.openInputStream(sourceUri)
+                    ?: error("Unable to open stream for $sourceLabel")
+            }
+            zipEntry != null && zipArchive != null -> zipArchive.openEntry(zipEntry)
+            else -> error("Invalid APK source for $sourceLabel")
+        }
+    }
+}
 
 data class StagedObbItem(
     val packageName: String,
@@ -106,7 +118,7 @@ object AdbPackageInstaller {
 
     private const val TAG = "AdbPackageInstaller"
     private const val BUFFER_SIZE = 32 * 1024
-    private const val WRITE_CHUNK_SIZE = 16 * 1024
+    private const val WRITE_CHUNK_SIZE = 32 * 1024
     private const val CONNECT_TIMEOUT_MS = 12_000L
     private const val STEP_TIMEOUT_MS = 30_000L
     private const val STREAM_INACTIVITY_TIMEOUT_MS = 45_000L
@@ -1200,24 +1212,13 @@ object AdbPackageInstaller {
                 coroutineContext.ensureActive()
                 val label = "${item.sourceLabel} (${formatBytes(item.sizeBytes)})"
                 onLog("Streaming [${idx + 1}/${apksToInstall.size}] $label...")
+                var lastReportedPct = -1
 
                 val writeCmd = "cmd package install-write -S ${item.sizeBytes} $parsedSessionId ${item.splitName} -"
                 val writeResponse = activeShell.runStreamCommand(
                     command = writeCmd,
                     expectedSize = item.sizeBytes,
-                    openInputStream = {
-                        when {
-                            item.localFile != null -> FileInputStream(item.localFile)
-                            item.sourceUri != null -> {
-                                appContext.contentResolver.openInputStream(item.sourceUri)
-                                    ?: error("Unable to open stream for ${item.sourceLabel}")
-                            }
-                            item.zipEntry != null && bundle.zipArchive != null -> {
-                                bundle.zipArchive.openEntry(item.zipEntry)
-                            }
-                            else -> error("Invalid APK source for ${item.sourceLabel}")
-                        }
-                    },
+                    openInputStream = { item.openInputStream(appContext, bundle.zipArchive) },
                     inactivityTimeoutMs = STREAM_INACTIVITY_TIMEOUT_MS
                 ) { delta ->
                     streamedSoFar += delta
@@ -1226,7 +1227,10 @@ object AdbPackageInstaller {
                     } else {
                         50
                     }
-                    onProgress(pct, "Streaming [${idx + 1}/${apksToInstall.size}] ${item.sourceLabel} ($pct%)...")
+                    if (pct != lastReportedPct) {
+                        lastReportedPct = pct
+                        onProgress(pct, "Streaming [${idx + 1}/${apksToInstall.size}] ${item.sourceLabel} ($pct%)...")
+                    }
                 }
                 onLog(writeResponse.ifEmpty { "(no output)" })
 
@@ -1249,6 +1253,7 @@ object AdbPackageInstaller {
                     val dirPath = "/sdcard/Android/obb/${obb.packageName}"
                     val destPath = "$dirPath/${obb.fileName}"
                     activeShell.runCommand("mkdir -p \"$dirPath\"", STEP_TIMEOUT_MS)
+                    var lastObbPct = -1
                     val obbCmd = "head -c ${obb.sizeBytes} > \"$destPath\" && echo OK"
                     val obbResponse = activeShell.runStreamCommand(
                         command = obbCmd,
@@ -1262,10 +1267,17 @@ object AdbPackageInstaller {
                         } else {
                             88
                         }
-                        onProgress(pct, "Copying OBB ${obb.fileName} ($pct%)...")
+                        if (pct != lastObbPct) {
+                            lastObbPct = pct
+                            onProgress(pct, "Copying OBB ${obb.fileName} ($pct%)...")
+                        }
                     }
                     onLog("OBB result: ${obbResponse.ifEmpty { "(no output)" }}")
-                    AdbLogStore.logDebug(appContext, "Installer", "copy OBB ${obb.fileName}", obbResponse.ifEmpty { "(no output)" }, endpoint = activeEndpoint.describe())
+                    if (obbResponse.contains("OK")) {
+                        AdbLogStore.logDebug(appContext, "Installer", "copy OBB ${obb.fileName}", obbResponse, endpoint = activeEndpoint.describe())
+                    } else {
+                        AdbLogStore.logWarn(appContext, "Installer", "copy OBB ${obb.fileName}", obbResponse.ifEmpty { "(no output)" }, endpoint = activeEndpoint.describe())
+                    }
                 }
             }
 
@@ -1838,4 +1850,3 @@ object AdbPackageInstaller {
         }
     }
 }
-

@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 
 class AdbPairingService : Service() {
@@ -66,18 +67,22 @@ class AdbPairingService : Service() {
         )
 
         adbMdns?.stop()
+        discoveredHost = null
+        discoveredPort = -1
+        val serviceRef = WeakReference(this)
         adbMdns = AdbMdns(applicationContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
+            val svc = serviceRef.get() ?: return@AdbMdns
             val host = hostAddress?.hostAddress
             if (host == null || port <= 0) return@AdbMdns
-            if (host == discoveredHost && port == discoveredPort) return@AdbMdns
+            if (host == svc.discoveredHost && port == svc.discoveredPort) return@AdbMdns
 
-            discoveredHost = host
-            discoveredPort = port
+            svc.discoveredHost = host
+            svc.discoveredPort = port
             Log.i(TAG, "Discovered ADB pairing service at $host:$port")
 
-            notificationManager.notify(
+            svc.notificationManager.notify(
                 NOTIFICATION_ID,
-                buildPairingInputNotification(host, port)
+                svc.buildPairingInputNotification(host, port)
             )
         }.also { it.start() }
     }
@@ -195,7 +200,8 @@ class AdbPairingService : Service() {
     }
 
     private fun postFinalNotification(title: String, text: String) {
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        notificationManager.cancel(NOTIFICATION_ID)
         val resultNotification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_adb)
             .setContentTitle(title)
@@ -273,4 +279,3 @@ class AdbPairingService : Service() {
         }
     }
 }
-

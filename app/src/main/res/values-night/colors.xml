@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="status_ok_bg">#2E81C784</color>
+    <color name="status_ok_fg">#81C784</color>
+    <color name="status_off_bg">#2EEF9A9A</color>
+    <color name="status_off_fg">#EF9A9A</color>
+    <color name="status_neutral_bg">#2EB0BEC5</color>
+    <color name="status_neutral_fg">#B0BEC5</color>
+</resources>

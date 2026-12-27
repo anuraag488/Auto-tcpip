@@ -96,10 +96,12 @@ class EnableTcpipWorker(
                     }
                 } else {
                     try {
-                        runCatching { manager.disconnect() }
-                        val connected = runCatching {
-                            manager.connect("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT)
-                        }.getOrDefault(false) || manager.isConnected()
+                        val connected = AdbConnectionManager.connectToEndpoint(
+                            context = applicationContext,
+                            manager = manager,
+                            endpoint = LocalAdbEndpoint.Tcp("127.0.0.1", AdbConnectionManager.DEFAULT_TCPIP_PORT),
+                            connectTimeoutMs = 6_000L
+                        )
                         if (connected) {
                             AdbConnectionManager.applySelfPermissionsOverConnectedAdb(
                                 applicationContext,
@@ -249,8 +251,13 @@ class EnableTcpipWorker(
             currentCoroutineContext().ensureActive()
 
             updateProgress("Connecting to local Wireless ADB via mDNS...")
-            runCatching { manager.disconnect() }
-            val connected = manager.autoConnect(applicationContext, 15_000L)
+            val connected = AdbConnectionManager.connectToEndpoint(
+                context = applicationContext,
+                manager = manager,
+                endpoint = LocalAdbEndpoint.AutoMdns,
+                connectTimeoutMs = 16_000L,
+                mdnsDiscoveryTimeoutMs = 15_000L
+            )
             currentCoroutineContext().ensureActive()
 
             if (!connected) {
@@ -414,4 +421,3 @@ class EnableTcpipWorker(
         const val KEY_IS_BACKGROUND_AUTO = "is_background_auto"
     }
 }
-

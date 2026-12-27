@@ -368,16 +368,23 @@ class SilentInstallBridgeService : Service() {
                         !result.awaitingUserConfirmation &&
                         !result.selfUpdateDetached
                     ) {
-                        postBridgeResultNotification(
-                            appContext = appContext,
+                        InstallNotificationHelper.postInstallOutcome(
+                            context = appContext,
                             isSuccess = result.success,
                             isUpdate = isUpdate,
-                            pkgName = pkgName,
+                            packageName = pkgName,
                             fallbackLabel = preLabel,
-                            existingBefore = existingBefore,
-                            prepared = prepared,
-                            result = result,
-                            options = options
+                            previousSnapshot = existingBefore,
+                            targetVersionName = prepared.versionName,
+                            targetVersionCode = prepared.versionCode,
+                            usedFallbackSession = result.usedFallbackSession,
+                            setPlayStoreInstaller = options.setPlayStoreInstaller,
+                            failureMessage = result.message,
+                            defaultSuccessDetail = if (isUpdate) {
+                                "Updated via background bridge"
+                            } else {
+                                "Installed via background bridge"
+                            }
                         )
                     }
                 } catch (e: CancellationException) {
@@ -391,70 +398,6 @@ class SilentInstallBridgeService : Service() {
                     prepared?.cleanup()
                 }
             }
-        }
-
-        private fun postBridgeResultNotification(
-            appContext: Context,
-            isSuccess: Boolean,
-            isUpdate: Boolean,
-            pkgName: String?,
-            fallbackLabel: String,
-            existingBefore: InstalledPackageSnapshot?,
-            prepared: PreparedPackageBundle,
-            result: InstallResult,
-            options: InstallOptions
-        ) {
-            val titleLabel = if (isSuccess) {
-                AdbPackageInstaller.resolveInstalledAppLabel(appContext, pkgName)
-                    ?: prepared.appLabel?.takeIf { it.isNotBlank() }
-                    ?: fallbackLabel
-            } else {
-                fallbackLabel
-            }
-
-            val title = when {
-                isSuccess && isUpdate -> "Updated $titleLabel"
-                isSuccess -> "Installed $titleLabel"
-                isUpdate -> "Update failed: $titleLabel"
-                else -> "Install failed: $titleLabel"
-            }
-
-            val detail = if (isSuccess) {
-                val after = AdbPackageInstaller.getInstalledPackageSnapshot(appContext, pkgName)
-                val versionText = AdbPackageInstaller.formatVersionTransition(
-                    previous = existingBefore,
-                    newVersionName = after?.versionName ?: prepared.versionName,
-                    newVersionCode = after?.versionCode ?: prepared.versionCode
-                )
-                buildString {
-                    if (!pkgName.isNullOrBlank() && !titleLabel.equals(pkgName, ignoreCase = true)) {
-                        append(pkgName)
-                    }
-                    if (!versionText.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" \u2022 ")
-                        append(versionText)
-                    }
-                    if (result.usedFallbackSession) {
-                        if (isNotEmpty()) append(" \u2022 ")
-                        append("Android PackageInstaller")
-                    } else if (options.setPlayStoreInstaller) {
-                        if (isNotEmpty()) append(" \u2022 ")
-                        append("Play Store")
-                    }
-                    if (isEmpty()) {
-                        append(if (isUpdate) "Updated via background bridge" else "Installed via background bridge")
-                    }
-                }
-            } else {
-                result.message
-            }
-
-            InstallNotificationHelper.postInstallResult(
-                context = appContext,
-                title = title,
-                text = detail,
-                launchPackageName = if (isSuccess) pkgName else null
-            )
         }
 
         private fun sendInstallProgress(replyTo: Messenger?, requestId: String, percent: Int, step: String) {
@@ -505,4 +448,3 @@ class SilentInstallBridgeService : Service() {
         }
     }
 }
-

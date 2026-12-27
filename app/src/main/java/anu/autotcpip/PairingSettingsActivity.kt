@@ -2,7 +2,6 @@ package anu.autotcpip
 
 import android.Manifest
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Button
@@ -12,9 +11,7 @@ import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.color.DynamicColors
 import io.github.muntashirakon.adb.android.AdbMdns
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +19,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.lang.ref.WeakReference
 
 class PairingSettingsActivity : AppCompatActivity() {
 
@@ -95,7 +93,6 @@ class PairingSettingsActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_pairing_settings)
@@ -157,15 +154,10 @@ class PairingSettingsActivity : AppCompatActivity() {
         val paired = AdbConnectionManager.isPaired(this)
         val autoPairingActive = AdbConnectionManager.isAutoPairingActive(this)
 
-        if (paired) {
-            tvPairingBadge.text = "PAIRED"
-            tvPairingBadge.setBackgroundResource(R.drawable.bg_status_pill_ok)
-            tvPairingBadge.setTextColor(ContextCompat.getColor(this, R.color.status_ok_fg))
-        } else {
-            tvPairingBadge.text = "NOT PAIRED"
-            tvPairingBadge.setBackgroundResource(R.drawable.bg_status_pill_off)
-            tvPairingBadge.setTextColor(ContextCompat.getColor(this, R.color.status_off_fg))
-        }
+        tvPairingBadge.applyStatusPill(
+            label = if (paired) "PAIRED" else "NOT PAIRED",
+            state = if (paired) StatusPillState.OK else StatusPillState.OFF
+        )
 
         btnPairAccessibility.text = if (autoPairingActive) {
             "Stop Auto-Pairing"
@@ -192,21 +184,24 @@ class PairingSettingsActivity : AppCompatActivity() {
         discoveredPort = -1
         tvMdnsStatus.text = "mDNS pairing port: Waiting for pairing dialog..."
         runCatching {
+            val activityRef = WeakReference(this)
             adbMdns = AdbMdns(applicationContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
                 val host = hostAddress?.hostAddress
                 if (host == null || port <= 0) return@AdbMdns
+                val act = activityRef.get() ?: return@AdbMdns
 
-                runOnUiThread {
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    val currentPortText = etPairingPort.text.toString().trim()
+                act.runOnUiThread {
+                    val liveAct = activityRef.get() ?: return@runOnUiThread
+                    if (liveAct.isFinishing || liveAct.isDestroyed) return@runOnUiThread
+                    val currentPortText = liveAct.etPairingPort.text.toString().trim()
                     val shouldAutoFill = currentPortText.isEmpty() ||
-                        currentPortText == discoveredPort.toString()
+                        currentPortText == liveAct.discoveredPort.toString()
 
-                    discoveredHost = host
-                    discoveredPort = port
-                    tvMdnsStatus.text = "mDNS detected pairing service: $host:$port"
+                    liveAct.discoveredHost = host
+                    liveAct.discoveredPort = port
+                    liveAct.tvMdnsStatus.text = "mDNS detected pairing service: $host:$port"
                     if (shouldAutoFill) {
-                        etPairingPort.setText(port.toString())
+                        liveAct.etPairingPort.setText(port.toString())
                     }
                 }
             }.also { it.start() }
@@ -251,7 +246,6 @@ class PairingSettingsActivity : AppCompatActivity() {
         }
 
         if (!skipNotificationPrompt &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !AdbConnectionManager.hasNotificationPermission(this)
         ) {
             requestAutoPairNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -362,4 +356,3 @@ class PairingSettingsActivity : AppCompatActivity() {
     }
 
 }
-

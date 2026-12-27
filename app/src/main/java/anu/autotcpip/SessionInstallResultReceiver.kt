@@ -137,39 +137,19 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         // If no Activity/Service is still awaiting this token (e.g., user confirmed via notification later),
         // post the final result notification directly from the receiver.
         if (!deliveredToActiveCaller && removedMeta != null && removedMeta.showResultNotification) {
-            if (isSuccess) {
-                val appLabel = AdbPackageInstaller.resolveInstalledAppLabel(appContext, finalPkg)
-                    ?: removedMeta.displayLabel.takeIf { it.isNotBlank() }
-                    ?: finalPkg
-                    ?: "Package"
-                val detail = buildString {
-                    if (!finalPkg.isNullOrBlank() && !appLabel.equals(finalPkg, ignoreCase = true)) {
-                        append(finalPkg)
-                    }
-                    if (!versionText.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" \u2022 ")
-                        append(versionText)
-                    }
-                    if (isNotEmpty()) append(" \u2022 ")
-                    append("Android PackageInstaller")
-                }
-                val verbPast = if (finalIsUpdate) "Updated" else "Installed"
-                InstallNotificationHelper.postInstallResult(
-                    context = appContext,
-                    title = "$verbPast $appLabel",
-                    text = detail,
-                    launchPackageName = finalPkg
-                )
-            } else {
-                val failLabel = removedMeta.displayLabel.ifBlank { finalPkg ?: "Package" }
-                val verbFail = if (finalIsUpdate) "Update failed" else "Install failed"
-                InstallNotificationHelper.postInstallResult(
-                    context = appContext,
-                    title = "$verbFail: $failLabel",
-                    text = message,
-                    launchPackageName = null
-                )
-            }
+            InstallNotificationHelper.postInstallOutcome(
+                context = appContext,
+                isSuccess = isSuccess,
+                isUpdate = finalIsUpdate,
+                packageName = finalPkg,
+                fallbackLabel = removedMeta.displayLabel,
+                previousSnapshot = prevSnapshot,
+                targetVersionName = removedMeta.targetVersionName,
+                targetVersionCode = removedMeta.targetVersionCode,
+                usedFallbackSession = true,
+                setPlayStoreInstaller = false,
+                failureMessage = message
+            )
         }
     }
 
@@ -256,4 +236,3 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         private val nextConfirmNotifId = AtomicInteger(3500)
     }
 }
-

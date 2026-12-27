@@ -29,7 +29,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -48,6 +47,7 @@ import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 data class PostPairingResult(
@@ -169,6 +169,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         const val DEFAULT_TCPIP_PORT = 5555
 
         private val ioWatchdogScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        internal val accessibilitySettingsLock = Any()
 
         @Volatile
         private var instance: AbsAdbConnectionManager? = null
@@ -412,9 +413,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             if (callerPackages.any { it.equals(context.packageName, ignoreCase = true) }) return true
             if (isInstallerSkipUi(context) && !isInstallerSkipUiAllPackages(context)) {
                 val allowed = getInstallerSkipUiPackages(context)
-                if (callerPackages.any { it in allowed }) return true
+                if (callerPackages.any { pkg -> allowed.any { it.equals(pkg, ignoreCase = true) } }) return true
                 val target = targetPackageName?.trim()
-                if (!target.isNullOrEmpty() && target in allowed) return true
+                if (!target.isNullOrEmpty() && allowed.any { it.equals(target, ignoreCase = true) }) return true
                 return false
             }
             return true
@@ -1010,45 +1011,56 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             context: Context,
             enable: Boolean
         ): Boolean {
-            if (!hasWriteSecureSettings(context)) return false
+            val appContext = context.applicationContext
+            if (!hasWriteSecureSettings(appContext)) return false
 
-            return runCatching {
-                val component = ComponentName(context, WirelessAdbAccessibilityService::class.java)
-                val full = component.flattenToString()
-                val short = component.flattenToShortString()
+            return synchronized(accessibilitySettingsLock) {
+                runCatching {
+                    val component = ComponentName(appContext, WirelessAdbAccessibilityService::class.java)
+                    val full = component.flattenToString()
+                    val short = component.flattenToShortString()
 
-                val current = Settings.Secure.getString(
-                    context.contentResolver,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                ).orEmpty()
+                    val current = Settings.Secure.getString(
+                        appContext.contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+                    ).orEmpty()
 
-                val services = current.split(':')
-                    .map { it.trim() }
-                    .filter {
-                        it.isNotEmpty() &&
-                            !it.equals(full, ignoreCase = true) &&
-                            !it.equals(short, ignoreCase = true)
+                    val services = current.split(':')
+                        .map { it.trim() }
+                        .filter {
+                            it.isNotEmpty() &&
+                                !it.equals(full, ignoreCase = true) &&
+                                !it.equals(short, ignoreCase = true)
+                        }
+                        .toMutableList()
+
+                    if (enable) {
+                        services.add(full)
                     }
-                    .toMutableList()
 
-                if (enable) {
-                    services.add(full)
-                }
-
-                Settings.Secure.putString(
-                    context.contentResolver,
-                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                    services.joinToString(":")
-                )
-                Settings.Secure.putInt(
-                    context.contentResolver,
-                    Settings.Secure.ACCESSIBILITY_ENABLED,
-                    if (services.isNotEmpty()) 1 else 0
-                )
-                true
-            }.onFailure { err ->
-                Log.w(TAG, "Failed updating accessibility service setting: ${err.message}")
-            }.getOrDefault(false)
+                    Settings.Secure.putString(
+                        appContext.contentResolver,
+                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                        services.joinToString(":")
+                    )
+                    if (enable) {
+                        Settings.Secure.putInt(
+                            appContext.contentResolver,
+                            Settings.Secure.ACCESSIBILITY_ENABLED,
+                            1
+                        )
+                    } else if (services.isEmpty()) {
+                        Settings.Secure.putInt(
+                            appContext.contentResolver,
+                            Settings.Secure.ACCESSIBILITY_ENABLED,
+                            0
+                        )
+                    }
+                    true
+                }.onFailure { err ->
+                    Log.w(TAG, "Failed updating accessibility service setting: ${err.message}")
+                }.getOrDefault(false)
+            }
         }
 
         fun isWifiConnected(context: Context): Boolean {
@@ -1104,30 +1116,37 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             manager: AbsAdbConnectionManager,
             port: Int = DEFAULT_TCPIP_PORT,
             timeoutMs: Long = 3_500L
-        ): String = coroutineScope {
+        ): String {
             val appContext = context.applicationContext
-            var streamRef: AdbStream? = null
-            val sendJob = async(Dispatchers.IO) {
+            val streamRef = AtomicReference<AdbStream?>(null)
+            val sendJob = ioWatchdogScope.async {
                 runCatching {
                     val stream = manager.openStream("tcpip:$port")
-                    streamRef = stream
+                    streamRef.set(stream)
                     stream.use { s -> readStreamText(s) }
                 }.getOrDefault("")
             }
 
-            val deadline = SystemClock.elapsedRealtime() + timeoutMs
-            while (sendJob.isActive && SystemClock.elapsedRealtime() < deadline) {
-                delay(250L)
-                if (isTcpipPortOpen(appContext, port, timeoutMs = 200)) break
-            }
+            return try {
+                val deadline = SystemClock.elapsedRealtime() + timeoutMs
+                while (sendJob.isActive && SystemClock.elapsedRealtime() < deadline) {
+                    delay(250L)
+                    if (isTcpipPortOpen(appContext, port, timeoutMs = 200)) break
+                }
 
-            if (sendJob.isActive) {
-                runCatching { streamRef?.close() }
+                if (sendJob.isActive) {
+                    runCatching { streamRef.get()?.close() }
+                    runCatching { manager.disconnect() }
+                    sendJob.cancel()
+                    ""
+                } else {
+                    runCatching { sendJob.await() }.getOrDefault("")
+                }
+            } catch (e: CancellationException) {
+                runCatching { streamRef.get()?.close() }
                 runCatching { manager.disconnect() }
                 sendJob.cancel()
-                ""
-            } else {
-                runCatching { sendJob.await() }.getOrDefault("")
+                throw e
             }
         }
 
@@ -1515,8 +1534,13 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
                 for (attempt in 1..3) {
                     delay(if (attempt == 1) 800L else 1_500L)
-                    runCatching { manager.disconnect() }
-                    connected = runCatching { manager.autoConnect(appContext, 10_000L) }.getOrDefault(false)
+                    connected = connectToEndpoint(
+                        context = appContext,
+                        manager = manager,
+                        endpoint = LocalAdbEndpoint.AutoMdns,
+                        connectTimeoutMs = 11_000L,
+                        mdnsDiscoveryTimeoutMs = 10_000L
+                    )
                     if (connected) break
                 }
 
@@ -1568,4 +1592,3 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         }
     }
 }
-

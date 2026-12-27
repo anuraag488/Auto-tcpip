@@ -324,56 +324,45 @@ class PackageInstallService : Service() {
                 delay(5_000L)
             } else if (result.success) {
                 val pkgName = result.packageName ?: bundle.packageName
-                val installedAppName = AdbPackageInstaller.resolveInstalledAppLabel(applicationContext, pkgName)
+                val titleLabel = AdbPackageInstaller.resolveInstalledAppLabel(applicationContext, pkgName)
                     ?: bundle.appLabel?.takeIf { it.isNotBlank() }
-                val titleLabel = installedAppName ?: pkgName ?: bundle.displayTitle
+                    ?: pkgName
+                    ?: bundle.displayTitle
 
-                val installedAfter = AdbPackageInstaller.getInstalledPackageSnapshot(applicationContext, pkgName)
-                val newVerName = installedAfter?.versionName ?: bundle.versionName
-                val newVerCode = installedAfter?.versionCode ?: bundle.versionCode
-                val versionText = AdbPackageInstaller.formatVersionTransition(
-                    previous = existingBeforeInstall,
-                    newVersionName = newVerName,
-                    newVersionCode = newVerCode
-                )
-
-                val detail = buildString {
-                    if (!pkgName.isNullOrBlank() && !titleLabel.equals(pkgName, ignoreCase = true)) {
-                        append(pkgName)
-                    }
-                    if (!versionText.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" \u2022 ")
-                        append(versionText)
-                    }
-                    if (result.usedFallbackSession) {
-                        if (isNotEmpty()) append(" \u2022 ")
-                        append("Android PackageInstaller")
-                    } else if (options.setPlayStoreInstaller) {
-                        if (isNotEmpty()) append(" \u2022 ")
-                        append("Play Store")
-                    }
-                    if (isEmpty()) {
-                        append(if (isUpdate) "Updated successfully" else "Installed successfully")
-                    }
-                }
                 if (showNotifications) {
-                    postResultNotification(
-                        title = "$verbPast $titleLabel",
-                        text = detail,
-                        launchPackageName = pkgName
+                    InstallNotificationHelper.postInstallOutcome(
+                        context = applicationContext,
+                        isSuccess = true,
+                        isUpdate = isUpdate,
+                        packageName = pkgName,
+                        fallbackLabel = preInstallLabel,
+                        previousSnapshot = existingBeforeInstall,
+                        targetVersionName = bundle.versionName,
+                        targetVersionCode = bundle.versionCode,
+                        usedFallbackSession = result.usedFallbackSession,
+                        setPlayStoreInstaller = options.setPlayStoreInstaller,
+                        failureMessage = result.message
                     )
                     if (!AdbConnectionManager.hasNotificationPermission(applicationContext)) {
                         showToast("$verbPast $titleLabel")
                     }
                 } else {
-                    Log.i(TAG, "Silent Skip-UI complete: $verbPast $titleLabel ($detail)")
+                    Log.i(TAG, "Silent Skip-UI complete: $verbPast $titleLabel")
                 }
             } else {
                 if (showNotifications) {
-                    postResultNotification(
-                        title = "$verbFail: $preInstallLabel",
-                        text = result.message,
-                        launchPackageName = null
+                    InstallNotificationHelper.postInstallOutcome(
+                        context = applicationContext,
+                        isSuccess = false,
+                        isUpdate = isUpdate,
+                        packageName = bundle.packageName,
+                        fallbackLabel = preInstallLabel,
+                        previousSnapshot = existingBeforeInstall,
+                        targetVersionName = bundle.versionName,
+                        targetVersionCode = bundle.versionCode,
+                        usedFallbackSession = result.usedFallbackSession,
+                        setPlayStoreInstaller = options.setPlayStoreInstaller,
+                        failureMessage = result.message
                     )
                     showToast("$verbFail: $preInstallLabel")
                 } else {
@@ -619,4 +608,3 @@ class PackageInstallService : Service() {
         }
     }
 }
-

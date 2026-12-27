@@ -10,7 +10,6 @@ import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
 import androidx.work.ExistingWorkPolicy
@@ -19,7 +18,6 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.color.DynamicColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -77,7 +75,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -177,21 +174,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateTcpipBadge(openState: Boolean?) {
         when (openState) {
-            true -> {
-                tvTcpipBadge.text = "PORT 5555 OPEN"
-                tvTcpipBadge.setBackgroundResource(R.drawable.bg_status_pill_ok)
-                tvTcpipBadge.setTextColor(ContextCompat.getColor(this, R.color.status_ok_fg))
-            }
-            false -> {
-                tvTcpipBadge.text = "PORT 5555 CLOSED"
-                tvTcpipBadge.setBackgroundResource(R.drawable.bg_status_pill_off)
-                tvTcpipBadge.setTextColor(ContextCompat.getColor(this, R.color.status_off_fg))
-            }
-            null -> {
-                tvTcpipBadge.text = "CHECKING..."
-                tvTcpipBadge.setBackgroundResource(R.drawable.bg_status_pill_neutral)
-                tvTcpipBadge.setTextColor(ContextCompat.getColor(this, R.color.status_neutral_fg))
-            }
+            true -> tvTcpipBadge.applyStatusPill("PORT 5555 OPEN", StatusPillState.OK)
+            false -> tvTcpipBadge.applyStatusPill("PORT 5555 CLOSED", StatusPillState.OFF)
+            null -> tvTcpipBadge.applyStatusPill("CHECKING...", StatusPillState.NEUTRAL)
         }
     }
 
@@ -220,12 +205,7 @@ class MainActivity : AppCompatActivity() {
         val allowAnyWifi = AdbConnectionManager.isAllowAnyWifi(this)
         val trustedWifiCount = AdbConnectionManager.getTrustedWifiEntries(this).size
 
-        val timeoutMs = DebuggingGuardManager.getAdbAuthTimeoutMs(this)
-        val timeoutLabel = when (timeoutMs) {
-            0L -> "0 (Disabled)"
-            -1L -> "Default / Unset"
-            else -> "${timeoutMs}ms"
-        }
+        val timeoutLabel = DebuggingGuardManager.formatAdbAuthTimeout(this)
 
         val wirelessAdbOn = DebuggingGuardManager.isWirelessDebuggingEnabled(this)
 
@@ -392,4 +372,3 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
-

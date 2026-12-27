@@ -14,10 +14,8 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import androidx.core.widget.NestedScrollView
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -66,7 +64,6 @@ class AdbShellActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         AdbLogStore.installCrashHandler(applicationContext)
@@ -229,9 +226,7 @@ class AdbShellActivity : AppCompatActivity() {
 
     private fun updateBadgeFromEndpoint(endpoint: String?) {
         if (endpoint == "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}") {
-            tvShellAdbBadge.text = "PORT 5555 OPEN"
-            tvShellAdbBadge.setBackgroundResource(R.drawable.bg_status_pill_ok)
-            tvShellAdbBadge.setTextColor(ContextCompat.getColor(this, R.color.status_ok_fg))
+            tvShellAdbBadge.applyStatusPill("PORT 5555 OPEN", StatusPillState.OK)
         } else {
             refreshAdbBadge()
         }
@@ -244,15 +239,10 @@ class AdbShellActivity : AppCompatActivity() {
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT
             )
             if (isFinishing || isDestroyed) return@launch
-            if (open) {
-                tvShellAdbBadge.text = "PORT 5555 OPEN"
-                tvShellAdbBadge.setBackgroundResource(R.drawable.bg_status_pill_ok)
-                tvShellAdbBadge.setTextColor(ContextCompat.getColor(this@AdbShellActivity, R.color.status_ok_fg))
-            } else {
-                tvShellAdbBadge.text = "PORT 5555 CLOSED"
-                tvShellAdbBadge.setBackgroundResource(R.drawable.bg_status_pill_off)
-                tvShellAdbBadge.setTextColor(ContextCompat.getColor(this@AdbShellActivity, R.color.status_off_fg))
-            }
+            tvShellAdbBadge.applyStatusPill(
+                label = if (open) "PORT 5555 OPEN" else "PORT 5555 CLOSED",
+                state = if (open) StatusPillState.OK else StatusPillState.OFF
+            )
         }
     }
 
@@ -277,4 +267,3 @@ class AdbShellActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
-

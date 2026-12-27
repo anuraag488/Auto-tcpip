@@ -15,9 +15,7 @@ import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
-import com.google.android.material.color.DynamicColors
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +79,6 @@ class DebuggingGuardActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_debugging_guard)
@@ -347,21 +344,12 @@ class DebuggingGuardActivity : AppCompatActivity() {
     }
 
     private fun stylePill(tv: TextView, text: String, ok: Boolean?) {
-        tv.text = text
-        when (ok) {
-            true -> {
-                tv.setBackgroundResource(R.drawable.bg_status_pill_ok)
-                tv.setTextColor(ContextCompat.getColor(this, R.color.status_ok_fg))
-            }
-            false -> {
-                tv.setBackgroundResource(R.drawable.bg_status_pill_off)
-                tv.setTextColor(ContextCompat.getColor(this, R.color.status_off_fg))
-            }
-            null -> {
-                tv.setBackgroundResource(R.drawable.bg_status_pill_neutral)
-                tv.setTextColor(ContextCompat.getColor(this, R.color.status_neutral_fg))
-            }
+        val state = when (ok) {
+            true -> StatusPillState.OK
+            false -> StatusPillState.OFF
+            null -> StatusPillState.NEUTRAL
         }
+        tv.applyStatusPill(text, state)
     }
 
     private fun refreshAllStates() {
@@ -456,4 +444,3 @@ class DebuggingGuardActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
-
