@@ -11,6 +11,7 @@
         android:id="@+id/toolbarInstallerSettings"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
+        app:navigationContentDescription="Navigate up"
         app:navigationIcon="@drawable/ic_arrow_back"
         app:title="Package Installer Settings" />
 
@@ -100,16 +101,18 @@
                             android:layout_height="wrap_content"
                             android:orientation="vertical">
 
-                            <RadioButton
+                            <com.google.android.material.radiobutton.MaterialRadioButton
                                 android:id="@+id/rbSkipUiAllPackages"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
+                                android:minHeight="44dp"
                                 android:text="All packages" />
 
-                            <RadioButton
+                            <com.google.android.material.radiobutton.MaterialRadioButton
                                 android:id="@+id/rbSkipUiSelectedPackages"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
+                                android:minHeight="44dp"
                                 android:text="Selected packages only (target or calling app)" />
                         </RadioGroup>
 

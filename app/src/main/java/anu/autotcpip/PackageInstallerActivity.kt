@@ -520,7 +520,8 @@ class PackageInstallerActivity : AppCompatActivity() {
                 onProgress = { pct, step ->
                     postUiIfAlive {
                         showDeterminateProgress(pct, step)
-                        btnStartInstall.text = step
+                        val verb = if (currentSnapshot != null) "Updating" else "Installing"
+                        btnStartInstall.text = "$verb ($pct%)..."
                     }
                 },
                 onLog = { line ->
@@ -584,7 +585,8 @@ class PackageInstallerActivity : AppCompatActivity() {
                 onProgress = { pct, step ->
                     postUiIfAlive {
                         showDeterminateProgress(pct, step)
-                        btnStartInstall.text = step
+                        val verb = if (currentSnapshot != null) "Updating" else "Installing"
+                        btnStartInstall.text = "$verb ($pct%)..."
                     }
                 },
                 onLog = { line ->

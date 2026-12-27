@@ -11,6 +11,7 @@
         android:id="@+id/toolbarAutomation"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
+        app:navigationContentDescription="Navigate up"
         app:navigationIcon="@drawable/ic_arrow_back"
         app:title="Automation &amp; Trusted Wi-Fi" />
 
@@ -181,8 +182,11 @@
                             android:autoSizeMinTextSize="11sp"
                             android:autoSizeTextType="uniform"
                             android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
                             android:maxLines="1"
-                            android:minHeight="48dp"
+                            android:minHeight="46dp"
+                            android:minWidth="0dp"
                             android:paddingHorizontal="10dp"
                             android:text="Current Wi-Fi"
                             app:cornerRadius="14dp" />
@@ -198,8 +202,11 @@
                             android:autoSizeMinTextSize="11sp"
                             android:autoSizeTextType="uniform"
                             android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
                             android:maxLines="1"
-                            android:minHeight="48dp"
+                            android:minHeight="46dp"
+                            android:minWidth="0dp"
                             android:paddingHorizontal="10dp"
                             android:text="Save Rules"
                             app:cornerRadius="14dp" />
@@ -238,4 +245,3 @@
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 </LinearLayout>
-

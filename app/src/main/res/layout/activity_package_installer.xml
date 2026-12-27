@@ -131,15 +131,22 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
+                        android:baselineAligned="false"
                         android:orientation="horizontal">
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnOpenInstalledApp"
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="0dp"
-                            android:layout_height="wrap_content"
+                            android:layout_height="match_parent"
                             android:layout_marginEnd="8dp"
                             android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minHeight="46dp"
+                            android:minWidth="0dp"
                             android:text="Open App"
                             android:visibility="gone"
                             app:cornerRadius="14dp" />
@@ -148,8 +155,14 @@
                             android:id="@+id/btnCloseInstaller"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="wrap_content"
+                            android:layout_height="match_parent"
                             android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minHeight="46dp"
+                            android:minWidth="0dp"
                             android:text="Close"
                             app:cornerRadius="14dp" />
                     </LinearLayout>
@@ -263,6 +276,8 @@
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:maxLines="1"
                             android:minWidth="0dp"
                             android:paddingHorizontal="14dp"
                             android:text="Copy Logs" />

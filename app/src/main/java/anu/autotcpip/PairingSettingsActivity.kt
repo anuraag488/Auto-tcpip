@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -112,6 +113,14 @@ class PairingSettingsActivity : AppCompatActivity() {
         toolbarPairing.setNavigationOnClickListener { finish() }
         rootContainer.applyEdgeToEdgeInsets()
 
+        etPairingCode.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE && btnPairInApp.isEnabled) {
+                pairFromUi()
+                true
+            } else {
+                false
+            }
+        }
         btnPairAccessibility.setOnClickListener { onAccessibilityPairClicked() }
         btnPairInApp.setOnClickListener { pairFromUi() }
         btnOpenDevOptions.setOnClickListener { openDeveloperOptions() }

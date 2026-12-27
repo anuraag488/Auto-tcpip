@@ -11,6 +11,7 @@
         android:id="@+id/toolbarPairing"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
+        app:navigationContentDescription="Navigate up"
         app:navigationIcon="@drawable/ic_arrow_back"
         app:title="Wireless Debugging Pairing" />
 
@@ -64,6 +65,7 @@
                             android:id="@+id/tvPairingBadge"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
                             android:background="@drawable/bg_status_pill_neutral"
                             android:paddingHorizontal="10dp"
                             android:paddingVertical="4dp"
@@ -132,6 +134,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
+                        android:baselineAligned="false"
                         android:orientation="horizontal">
 
                         <com.google.android.material.textfield.TextInputLayout
@@ -149,8 +152,10 @@
                                 android:id="@+id/etPairingPort"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
+                                android:imeOptions="actionNext"
                                 android:inputType="number"
-                                android:maxLength="5" />
+                                android:maxLength="5"
+                                android:singleLine="true" />
                         </com.google.android.material.textfield.TextInputLayout>
 
                         <com.google.android.material.textfield.TextInputLayout
@@ -169,8 +174,10 @@
                                 android:id="@+id/etPairingCode"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
+                                android:imeOptions="actionDone"
                                 android:inputType="number"
-                                android:maxLength="6" />
+                                android:maxLength="6"
+                                android:singleLine="true" />
                         </com.google.android.material.textfield.TextInputLayout>
                     </LinearLayout>
 
@@ -201,8 +208,11 @@
                             android:autoSizeMinTextSize="11sp"
                             android:autoSizeTextType="uniform"
                             android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
                             android:maxLines="1"
-                            android:minHeight="48dp"
+                            android:minHeight="46dp"
+                            android:minWidth="0dp"
                             android:paddingHorizontal="10dp"
                             android:text="Dev Options"
                             app:cornerRadius="14dp" />
@@ -218,8 +228,11 @@
                             android:autoSizeMinTextSize="11sp"
                             android:autoSizeTextType="uniform"
                             android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
                             android:maxLines="1"
-                            android:minHeight="48dp"
+                            android:minHeight="46dp"
+                            android:minWidth="0dp"
                             android:paddingHorizontal="10dp"
                             android:text="Notify Pair"
                             app:cornerRadius="14dp" />

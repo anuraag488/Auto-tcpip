@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <color name="seed_primary">#90CAF9</color>
+    <color name="seed_secondary">#80CBC4</color>
     <color name="status_ok_bg">#2E81C784</color>
     <color name="status_ok_fg">#81C784</color>
     <color name="status_off_bg">#2EEF9A9A</color>

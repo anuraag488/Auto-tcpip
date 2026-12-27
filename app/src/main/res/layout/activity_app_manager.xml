@@ -11,6 +11,7 @@
         android:id="@+id/toolbarAppManager"
         android:layout_width="match_parent"
         android:layout_height="?attr/actionBarSize"
+        app:navigationContentDescription="Navigate up"
         app:navigationIcon="@drawable/ic_arrow_back"
         app:title="App Manager &amp; Permissions" />
 
@@ -27,6 +28,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="Search by app name or package name"
+            app:endIconMode="clear_text"
             app:boxCornerRadiusBottomEnd="14dp"
             app:boxCornerRadiusBottomStart="14dp"
             app:boxCornerRadiusTopEnd="14dp"
@@ -112,9 +114,12 @@
                 android:id="@+id/btnRefreshApps"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
+                android:maxLines="1"
+                android:minHeight="40dp"
                 android:minWidth="0dp"
                 android:paddingHorizontal="10dp"
                 android:text="Refresh" />
@@ -134,9 +139,14 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
+            android:cacheColorHint="@android:color/transparent"
             android:clipToPadding="false"
             android:divider="@android:color/transparent"
-            android:dividerHeight="8dp" />
+            android:dividerHeight="8dp"
+            android:listSelector="@android:color/transparent"
+            android:paddingTop="2dp"
+            android:paddingBottom="8dp"
+            android:scrollbarStyle="outsideOverlay" />
 
         <TextView
             android:id="@+id/tvAppManagerStatus"
