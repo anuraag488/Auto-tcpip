@@ -1,6 +1,7 @@
 package anu.autotcpip
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -60,15 +61,38 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private var activePairingJob: Job? = null
 
     private val sessionTimeoutRunnable = Runnable {
-        if (!AdbConnectionManager.isAutoPairingActive(this) && !isPairingRunning.get()) {
-            AdbConnectionManager.cancelAutoPairingNotification(this)
+        if (!AppPrefs.isAutoPairingActive(this) && !isPairingRunning.get()) {
+            AppNotifications.cancelAutoPairingNotification(this)
+        }
+    }
+
+    private val pendingPromptRetryRunnable = Runnable {
+        if (!isConnected) return@Runnable
+        if (!AppPrefs.isAutoAllowDialogEnabled(this) &&
+            !AppPrefs.isAutoPairingActive(this)
+        ) {
+            return@Runnable
+        }
+        val snapshot = collectRelevantWindowNodes()
+        try {
+            for (windowNodes in snapshot.windowNodeLists) {
+                if (isWirelessDebuggingNetworkPrompt(windowNodes)) {
+                    handleNetworkAllowPrompt(
+                        windowNodes,
+                        allowDuringActivePairing = AppPrefs.isAutoPairingActive(this)
+                    )
+                    return@Runnable
+                }
+            }
+        } finally {
+            snapshot.recycleCompat()
         }
     }
 
     private val pendingNavScanRunnable = Runnable {
-        if (!AdbConnectionManager.isAutoPairingActive(this)) {
+        if (!AppPrefs.isAutoPairingActive(this)) {
             if (!isPairingRunning.get()) {
-                AdbConnectionManager.cancelAutoPairingNotification(this)
+                AppNotifications.cancelAutoPairingNotification(this)
             }
             return@Runnable
         }
@@ -100,6 +124,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         instanceRef = WeakReference(this)
         isConnected = true
         DebuggingGuardManager.onAccessibilityServiceConnected(this)
+        refreshServiceConfiguration()
         reloadExternalLabels()
         Log.i(TAG, "WirelessAdbAccessibilityService connected")
         mainHandler.post {
@@ -114,6 +139,51 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         reloadExternalLabels()
+    }
+
+    private fun refreshServiceConfiguration() {
+        val info = runCatching { serviceInfo }.getOrNull() ?: return
+        val autoPairing = AppPrefs.isAutoPairingActive(this)
+        val autoAllow = AppPrefs.isAutoAllowDialogEnabled(this)
+        val guardActive = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(this) &&
+            DebuggingGuardManager.getUsbDebugGuardPackages(this).isNotEmpty()
+
+        when {
+            autoPairing -> {
+                info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                    AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                info.packageNames = if (guardActive) null else arrayOf(PKG_SYSTEMUI, PKG_SETTINGS)
+                info.flags = AccessibilityServiceInfo.DEFAULT or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                info.notificationTimeout = 100L
+            }
+            guardActive -> {
+                // Only listen to window state transitions across all apps (zero scroll/typing IPC spam)
+                info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                info.packageNames = null
+                info.flags = AccessibilityServiceInfo.DEFAULT or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    (if (autoAllow) AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS else 0)
+                info.notificationTimeout = 150L
+            }
+            else -> {
+                // Restrict strictly to SystemUI & Settings when App Guard is off
+                info.eventTypes = if (autoAllow) {
+                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                        AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                } else {
+                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                }
+                info.packageNames = arrayOf(PKG_SYSTEMUI, PKG_SETTINGS)
+                info.flags = AccessibilityServiceInfo.DEFAULT or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                info.notificationTimeout = 120L
+            }
+        }
+        runCatching { serviceInfo = info }
+            .onFailure { Log.w(TAG, "Failed updating AccessibilityServiceInfo: ${it.message}") }
     }
 
     private fun getLabels(): LocalizedLabels {
@@ -318,8 +388,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         val pkg = event.packageName?.toString() ?: return
         if (pkg != PKG_SYSTEMUI && pkg != PKG_SETTINGS) return
 
-        val autoPairingActive = AdbConnectionManager.isAutoPairingActive(this)
-        val autoAllowEnabled = AdbConnectionManager.isAutoAllowDialogEnabled(this)
+        val autoPairingActive = AppPrefs.isAutoPairingActive(this)
+        val autoAllowEnabled = AppPrefs.isAutoAllowDialogEnabled(this)
         if (!autoPairingActive && !autoAllowEnabled) return
 
         if (!autoPairingActive) {
@@ -347,6 +417,15 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 }
             }
 
+            // If content-change events are muted for battery saving during App Guard,
+            // do one lightweight delayed re-check in case the SystemUI dialog populates asynchronously.
+            if (!autoPairingActive && autoAllowEnabled &&
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+            ) {
+                mainHandler.removeCallbacks(pendingPromptRetryRunnable)
+                mainHandler.postDelayed(pendingPromptRetryRunnable, 350L)
+            }
+
             // 2. If user started Auto-Pair via Accessibility, reuse collected Settings nodes
             if (autoPairingActive && snapshot.activeSettingsNodes != null) {
                 handleAutoPairingFlow(snapshot.activeSettingsNodes)
@@ -369,7 +448,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         if (matchedNetwork == null) {
             val msg = "Skipped prompt: Wi-Fi not in trusted list"
             Log.i(TAG, msg)
-            AdbConnectionManager.setLastAccessibilityAction(this, msg)
+            AppPrefs.setLastAccessibilityAction(this, msg)
             lastPromptHandledAtMs = now
             return
         }
@@ -380,7 +459,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         lastPromptHandledAtMs = now
 
         if (allowDuringActivePairing) {
-            AdbConnectionManager.showAutoPairingNotification(
+            AppNotifications.showAutoPairingNotification(
                 this,
                 "Allowing Wireless debugging on this Wi-Fi network..."
             )
@@ -404,7 +483,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                         "Checkbox clicked on $matchedNetwork, but Allow tap failed"
                     }
                     Log.i(TAG, msg)
-                    AdbConnectionManager.setLastAccessibilityAction(this, msg)
+                    AppPrefs.setLastAccessibilityAction(this, msg)
                     if (allowDuringActivePairing) {
                         scheduleAutoPairingCheck(700L)
                     }
@@ -420,7 +499,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 "Failed tapping Allow on $matchedNetwork"
             }
             Log.i(TAG, msg)
-            AdbConnectionManager.setLastAccessibilityAction(this, msg)
+            AppPrefs.setLastAccessibilityAction(this, msg)
             if (allowDuringActivePairing) {
                 scheduleAutoPairingCheck(700L)
             }
@@ -433,7 +512,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         val currentLabels = getLabels()
 
         // Reset state when a new auto-pairing session begins
-        val currentDeadline = AdbConnectionManager.getAutoPairingDeadlineMs(this)
+        val currentDeadline = AppPrefs.getAutoPairingDeadlineMs(this)
         if (currentDeadline != lastSessionDeadlineMs) {
             lastSessionDeadlineMs = currentDeadline
             autoScrollCount = 0
@@ -476,7 +555,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 lastNavStepAtMs = now
                 masterSwitchClickAttempts = 0
                 pairCodeClickAttempts++
-                AdbConnectionManager.showAutoPairingNotification(
+                AppNotifications.showAutoPairingNotification(
                     this,
                     "Opening pairing code dialog..."
                 )
@@ -496,8 +575,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 val noWifiWarning = findNodeByTextContains(nodes, currentLabels.noWifiClues) != null
                 if (!masterSwitch.isEnabled || noWifiWarning) {
                     val msg = "Connect to Wi-Fi first to enable Wireless debugging."
-                    AdbConnectionManager.showAutoPairingNotification(this, msg)
-                    AdbConnectionManager.setLastAccessibilityAction(this, msg)
+                    AppNotifications.showAutoPairingNotification(this, msg)
+                    AppPrefs.setLastAccessibilityAction(this, msg)
                     lastNavStepAtMs = now
                     scheduleAutoPairingCheck(1_500L)
                     return
@@ -505,14 +584,14 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
                 lastNavStepAtMs = now
                 masterSwitchClickAttempts++
-                AdbConnectionManager.showAutoPairingNotification(
+                AppNotifications.showAutoPairingNotification(
                     this,
                     "Enabling Wireless debugging toggle (attempt $masterSwitchClickAttempts)..."
                 )
 
                 val toggled = toggleMasterSwitch(masterSwitch, nodes, masterSwitchClickAttempts)
                 Log.i(TAG, "Attempted enabling Wireless debugging switch (attempt $masterSwitchClickAttempts): $toggled")
-                AdbConnectionManager.setLastAccessibilityAction(
+                AppPrefs.setLastAccessibilityAction(
                     this,
                     "Enabling Wireless debugging toggle (attempt $masterSwitchClickAttempts)"
                 )
@@ -529,7 +608,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 runCatching {
                     Settings.Global.putInt(contentResolver, "adb_wifi_enabled", 1)
                 }
-                AdbConnectionManager.showAutoPairingNotification(
+                AppNotifications.showAutoPairingNotification(
                     this,
                     "Enabled Wireless debugging via secure settings; waiting for pairing option..."
                 )
@@ -558,7 +637,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             lastNavStepAtMs = now
             wirelessRowClickAttempts++
             val useGesture = wirelessRowClickAttempts >= 2
-            AdbConnectionManager.showAutoPairingNotification(
+            AppNotifications.showAutoPairingNotification(
                 this,
                 "Opening Wireless debugging settings..."
             )
@@ -568,7 +647,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             )
             val method = if (useGesture) "gesture" else "accessibility click"
             Log.i(TAG, "Tapped 'Wireless debugging' row via $method (attempt $wirelessRowClickAttempts): $clicked")
-            AdbConnectionManager.setLastAccessibilityAction(
+            AppPrefs.setLastAccessibilityAction(
                 this,
                 "Tapped Wireless debugging ($method, attempt $wirelessRowClickAttempts)"
             )
@@ -594,7 +673,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
                 lastNavStepAtMs = now
                 autoScrollCount++
-                AdbConnectionManager.showAutoPairingNotification(
+                AppNotifications.showAutoPairingNotification(
                     this,
                     "Searching Developer Options for Wireless debugging (step $autoScrollCount)..."
                 )
@@ -614,11 +693,11 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 scheduleAutoPairingCheck(700L)
             }
         } else {
-            AdbConnectionManager.stopAutoPairingSession(this)
-            AdbConnectionManager.cancelAutoPairingNotification(this)
+            AppPrefs.stopAutoPairingSession(this)
+            AppNotifications.cancelAutoPairingNotification(this)
             val msg = "Auto-pairing stopped: could not find 'Wireless debugging' in Developer Options."
-            AdbConnectionManager.setLastAccessibilityAction(this, msg)
-            AdbConnectionManager.postStatusNotification(this, "Auto-pairing stopped", msg)
+            AppPrefs.setLastAccessibilityAction(this, msg)
+            AppNotifications.postStatusNotification(this, "Auto-pairing stopped", msg)
         }
     }
 
@@ -792,7 +871,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         if (!isPairingRunning.compareAndSet(false, true)) return
 
         Log.i(TAG, "Detected pairing dialog ($host:$port). Starting automated pairing...")
-        AdbConnectionManager.showAutoPairingNotification(
+        AppNotifications.showAutoPairingNotification(
             this,
             "Pairing with $host:$port..."
         )
@@ -813,8 +892,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
                     if (!paired) {
                         val msg = "Auto-pairing failed on $host:$port."
-                        AdbConnectionManager.setLastAccessibilityAction(applicationContext, msg)
-                        AdbConnectionManager.postStatusNotification(
+                        AppPrefs.setLastAccessibilityAction(applicationContext, msg)
+                        AppNotifications.postStatusNotification(
                             applicationContext,
                             "Auto-pairing failed",
                             msg
@@ -822,16 +901,16 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                         return@withExclusiveAdbAccess
                     }
 
-                    AdbConnectionManager.setPaired(applicationContext, true)
-                    AdbConnectionManager.showAutoPairingNotification(
+                    AppPrefs.setPaired(applicationContext, true)
+                    AppNotifications.showAutoPairingNotification(
                         applicationContext,
                         "Paired! Granting permissions and setting adb timeout..."
                     )
 
                     val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
                     val summary = "Auto-paired: ${setup.detail}"
-                    AdbConnectionManager.setLastAccessibilityAction(applicationContext, summary)
-                    AdbConnectionManager.postStatusNotification(
+                    AppPrefs.setLastAccessibilityAction(applicationContext, summary)
+                    AppNotifications.postStatusNotification(
                         applicationContext,
                         "Auto-pairing successful",
                         setup.detail
@@ -851,15 +930,15 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             } catch (e: Exception) {
                 Log.e(TAG, "Auto-pairing error", e)
                 val msg = "Auto-pairing error: ${e.message ?: "Unknown error"}"
-                AdbConnectionManager.setLastAccessibilityAction(applicationContext, msg)
-                AdbConnectionManager.postStatusNotification(
+                AppPrefs.setLastAccessibilityAction(applicationContext, msg)
+                AppNotifications.postStatusNotification(
                     applicationContext,
                     "Auto-pairing error",
                     msg
                 )
             } finally {
-                AdbConnectionManager.stopAutoPairingSession(applicationContext)
-                AdbConnectionManager.cancelAutoPairingNotification(applicationContext)
+                AppPrefs.stopAutoPairingSession(applicationContext)
+                AppNotifications.cancelAutoPairingNotification(applicationContext)
                 isPairingRunning.set(false)
             }
         }
@@ -871,7 +950,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         activePairingJob?.cancel()
         activePairingJob = null
         isPairingRunning.set(false)
-        AdbConnectionManager.cancelAutoPairingNotification(this)
+        AppNotifications.cancelAutoPairingNotification(this)
     }
 
     override fun onInterrupt() {
@@ -1212,11 +1291,11 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     }
 
     private fun findTrustedNetworkMatch(nodes: List<AccessibilityNodeInfo>): String? {
-        if (AdbConnectionManager.isAllowAnyWifi(this)) {
+        if (AppPrefs.isAllowAnyWifi(this)) {
             return "any Wi-Fi"
         }
 
-        val trustedEntries = AdbConnectionManager.getTrustedWifiEntries(this)
+        val trustedEntries = AppPrefs.getTrustedWifiEntries(this)
         if (trustedEntries.isEmpty()) return null
 
         val textLines = nodes
@@ -1322,6 +1401,12 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
         fun cancelActiveAutoPairing() {
             instanceRef?.get()?.cancelPairingInternal()
+        }
+
+        fun refreshConfiguration() {
+            instanceRef?.get()?.let { svc ->
+                svc.mainHandler.post { svc.refreshServiceConfiguration() }
+            }
         }
     }
 }

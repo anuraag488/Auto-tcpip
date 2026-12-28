@@ -3,5 +3,6 @@
     <style name="Theme.AutoTcpip" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/seed_primary</item>
         <item name="colorSecondary">@color/seed_secondary</item>
+        <item name="android:windowBackground">?attr/colorSurface</item>
     </style>
 </resources>

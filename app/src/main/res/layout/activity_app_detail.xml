@@ -192,7 +192,9 @@
                         android:minHeight="40dp"
                         android:paddingHorizontal="6dp"
                         android:text="Uninstall"
-                        app:cornerRadius="12dp" />
+                        android:textColor="?attr/colorError"
+                        app:cornerRadius="12dp"
+                        app:strokeColor="?attr/colorError" />
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -326,12 +328,11 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:background="@drawable/bg_terminal_box"
+            android:background="@drawable/bg_terminal_box_clickable"
             android:clickable="true"
             android:ellipsize="end"
             android:focusable="true"
             android:fontFamily="monospace"
-            android:foreground="?attr/selectableItemBackground"
             android:maxLines="3"
             android:padding="10dp"
             android:text="Status: Ready"

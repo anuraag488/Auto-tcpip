@@ -12,24 +12,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
+import androidx.lifecycle.lifecycleScope
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.google.android.material.card.MaterialCardView
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : AppCompatActivity() {
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var btnRefreshStatus: Button
@@ -133,16 +128,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (savedInstanceState == null &&
-            AdbConnectionManager.isStartOnUiOpenEnabled(this) &&
-            AdbConnectionManager.isPaired(this)
+            AppPrefs.isStartOnUiOpenEnabled(this) &&
+            AppPrefs.isPaired(this)
         ) {
             triggerTcpipTest()
         }
-    }
-
-    override fun onStart() {
-        super.onStart()
-        onUiActivityStarted()
     }
 
     override fun onResume() {
@@ -150,15 +140,9 @@ class MainActivity : AppCompatActivity() {
         refreshStatus()
     }
 
-    override fun onStop() {
-        onUiActivityStopped()
-        super.onStop()
-    }
-
     override fun onDestroy() {
         clearWorkObserver()
         statusJob?.cancel()
-        uiScope.cancel()
         super.onDestroy()
     }
 
@@ -180,117 +164,146 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderStatusAndSummaries(
-        tcp5555Label: String,
-        tcp5555Open: Boolean?,
-        logStats: AdbLogStats? = AdbLogStore.getCachedStatsOrNull()
-    ) {
-        updateTcpipBadge(tcp5555Open)
+    private data class DashboardSnapshot(
+        val tcp5555Open: Boolean,
+        val paired: Boolean,
+        val autoPairingActive: Boolean,
+        val hasWriteSecure: Boolean,
+        val hasLocalNet: Boolean,
+        val hasKeys: Boolean,
+        val a11yEnabled: Boolean,
+        val batteryUnrestricted: Boolean,
+        val adbEnabled: Boolean,
+        val installerEnabled: Boolean,
+        val skipUi: Boolean,
+        val skipUiAll: Boolean,
+        val skipUiPkgCount: Int,
+        val skipUiNotify: Boolean,
+        val fallbackOn: Boolean,
+        val startOnBoot: Boolean,
+        val allowAnyWifi: Boolean,
+        val trustedWifiCount: Int,
+        val timeoutLabel: String,
+        val wirelessAdbOn: Boolean,
+        val wifiIp: String?,
+        val autoOffWifiAdb: Boolean,
+        val verboseLogging: Boolean,
+        val logStats: AdbLogStats,
+        val devOn: Boolean,
+        val guardOn: Boolean,
+        val guardCount: Int,
+        val autoAccessibility: Boolean,
+        val autoTimeout: Boolean
+    )
 
-        val paired = AdbConnectionManager.isPaired(this)
-        val autoPairingActive = AdbConnectionManager.isAutoPairingActive(this)
-        val hasWriteSecure = AdbConnectionManager.hasWriteSecureSettings(this)
-        val hasLocalNet = AdbConnectionManager.hasLocalNetworkPermission(this)
-        val hasKeys = AdbConnectionManager.hasSavedKeys(this)
-        val a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
-        val batteryUnrestricted = isIgnoringBatteryOptimizationsCompat()
-        val adbEnabled = AdbConnectionManager.isAdbEnabled(this)
-        val installerEnabled = AdbConnectionManager.isPackageInstallerEnabled(this)
-        val skipUi = AdbConnectionManager.isInstallerSkipUi(this)
-        val skipUiAll = AdbConnectionManager.isInstallerSkipUiAllPackages(this)
-        val skipUiPkgCount = AdbConnectionManager.getInstallerSkipUiPackages(this).size
-        val skipUiNotify = AdbConnectionManager.isInstallerSkipUiShowNotifications(this)
-        val fallbackOn = AdbConnectionManager.isInstallerSessionFallbackEnabled(this)
-        val startOnBoot = AdbConnectionManager.isStartOnBootEnabled(this)
-        val allowAnyWifi = AdbConnectionManager.isAllowAnyWifi(this)
-        val trustedWifiCount = AdbConnectionManager.getTrustedWifiEntries(this).size
-
-        val timeoutLabel = DebuggingGuardManager.formatAdbAuthTimeout(this)
-
-        val wirelessAdbOn = DebuggingGuardManager.isWirelessDebuggingEnabled(this)
-
-        val wifiIp = AdbConnectionManager.getLocalWifiIpv4(this)
+    private fun renderSnapshot(s: DashboardSnapshot) {
+        val tcp5555Label = if (s.tcp5555Open) "Open" else "Closed"
+        updateTcpipBadge(s.tcp5555Open)
 
         tvStatus.text = buildString {
-            if (!wifiIp.isNullOrBlank()) {
-                appendLine("Endpoint: $wifiIp:${AdbConnectionManager.DEFAULT_TCPIP_PORT} ($tcp5555Label)")
+            if (!s.wifiIp.isNullOrBlank()) {
+                appendLine("Endpoint: ${s.wifiIp}:${AdbConnectionManager.DEFAULT_TCPIP_PORT} ($tcp5555Label)")
             } else {
                 appendLine("ADB TCP 5555: $tcp5555Label")
             }
-            appendLine("Wireless debugging: ${if (wirelessAdbOn) "ON" else "OFF"}  •  USB debugging: ${if (adbEnabled) "ON" else "OFF"}")
-            appendLine("WRITE_SECURE_SETTINGS: ${if (hasWriteSecure) "Granted" else "Not granted"}")
+            appendLine("Wireless debugging: ${if (s.wirelessAdbOn) "ON" else "OFF"}  •  USB debugging: ${if (s.adbEnabled) "ON" else "OFF"}")
+            appendLine("WRITE_SECURE_SETTINGS: ${if (s.hasWriteSecure) "Granted" else "Not granted"}")
             if (Build.VERSION.SDK_INT >= AdbConnectionManager.API_ANDROID_17) {
-                appendLine("ACCESS_LOCAL_NETWORK: ${if (hasLocalNet) "Granted" else "Not granted"}")
+                appendLine("ACCESS_LOCAL_NETWORK: ${if (s.hasLocalNet) "Granted" else "Not granted"}")
             }
-            appendLine("ADB auth timeout: $timeoutLabel")
+            appendLine("ADB auth timeout: ${s.timeoutLabel}")
             append("libadb-android ${BuildConfig.LIBADB_VERSION} ($packageName)")
         }
 
         tvNavPairingSummary.text = when {
-            autoPairingActive -> "Auto-pairing session is currently active"
-            paired -> "Paired  •  Keys ${if (hasKeys) "saved" else "missing"}  •  Tap to re-pair"
+            s.autoPairingActive -> "Auto-pairing session is currently active"
+            s.paired -> "Paired  •  Keys ${if (s.hasKeys) "saved" else "missing"}  •  Tap to re-pair"
             else -> "Not paired yet  •  Tap to set up Wireless Debugging"
         }
 
         val skipSummary = when {
-            !skipUi -> "UI shown"
-            skipUiAll -> if (skipUiNotify) "Skip UI: All" else "Skip UI: All (silent)"
-            else -> if (skipUiNotify) "Skip UI: $skipUiPkgCount selected" else "Skip UI: $skipUiPkgCount selected (silent)"
+            !s.skipUi -> "UI shown"
+            s.skipUiAll -> if (s.skipUiNotify) "Skip UI: All" else "Skip UI: All (silent)"
+            else -> if (s.skipUiNotify) "Skip UI: ${s.skipUiPkgCount} selected" else "Skip UI: ${s.skipUiPkgCount} selected (silent)"
         }
         tvNavInstallerSummary.text =
-            "System handler ${if (installerEnabled) "ON" else "OFF"}  •  $skipSummary  •  Fallback ${if (fallbackOn) "ON" else "OFF"}"
+            "System handler ${if (s.installerEnabled) "ON" else "OFF"}  •  $skipSummary  •  Fallback ${if (s.fallbackOn) "ON" else "OFF"}"
 
-        val wifiRuleSummary = if (allowAnyWifi) "Any Wi-Fi" else "$trustedWifiCount trusted Wi-Fi"
+        val wifiRuleSummary = if (s.allowAnyWifi) "Any Wi-Fi" else "${s.trustedWifiCount} trusted Wi-Fi"
         val a11ySummary = when {
             WirelessAdbAccessibilityService.isConnected -> "Accessibility running"
-            a11yEnabled -> "Accessibility ON"
+            s.a11yEnabled -> "Accessibility ON"
             else -> "Accessibility OFF"
         }
-        val autoOffWifiAdb = AdbConnectionManager.isAutoDisableWirelessAfterTcpipEnabled(this)
         tvNavAutomationSummary.text = buildString {
-            append("Boot ${if (startOnBoot) "ON" else "OFF"}")
-            append("  •  Battery ${if (batteryUnrestricted) "Unrestricted" else "Optimized"}")
+            append("Boot ${if (s.startOnBoot) "ON" else "OFF"}")
+            append("  •  Battery ${if (s.batteryUnrestricted) "Unrestricted" else "Optimized"}")
             append("  •  $wifiRuleSummary")
             append("  •  $a11ySummary")
-            if (autoOffWifiAdb) append("  •  Auto-off Wi-Fi ADB")
+            if (s.autoOffWifiAdb) append("  •  Auto-off Wi-Fi ADB")
         }
 
-        val verboseLabel = if (AdbConnectionManager.isVerboseLoggingEnabled(this)) "Verbose ON" else "Errors & crashes only"
+        val verboseLabel = if (s.verboseLogging) "Verbose ON" else "Errors & crashes only"
         tvNavAdbLogsSummary.text = when {
-            logStats == null -> "$verboseLabel  •  Loading..."
-            logStats.total == 0 -> "$verboseLabel  •  No entries yet"
-            else -> "$verboseLabel  •  ${logStats.total} entries (${logStats.errors} err, ${logStats.crashes} crash)"
+            s.logStats.total == 0 -> "$verboseLabel  •  No entries yet"
+            else -> "$verboseLabel  •  ${s.logStats.total} entries (${s.logStats.errors} err, ${s.logStats.crashes} crash)"
         }
 
-        val devOn = DebuggingGuardManager.isDeveloperOptionsEnabled(this)
-        val guardOn = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(this)
-        val guardCount = DebuggingGuardManager.getUsbDebugGuardPackages(this).size
-        val autoAccessibility = DebuggingGuardManager.isAutoManageAccessibilityEnabled(this)
-        val autoTimeout = DebuggingGuardManager.isAutoDisableAuthTimeoutEnabled(this)
         tvNavDebuggingGuardSummary.text = buildString {
-            append("Developer options ${if (devOn) "ON" else "OFF"}")
-            if (autoTimeout) append("  •  Timeout off")
-            if (guardOn) append("  •  App guard ($guardCount)")
-            if (autoAccessibility) append("  •  Auto-Accessibility")
-            if (!autoTimeout && !guardOn && !autoAccessibility) {
+            append("Developer options ${if (s.devOn) "ON" else "OFF"}")
+            if (s.autoTimeout) append("  •  Timeout off")
+            if (s.guardOn) append("  •  App guard (${s.guardCount})")
+            if (s.autoAccessibility) append("  •  Auto-Accessibility")
+            if (!s.autoTimeout && !s.guardOn && !s.autoAccessibility) {
                 append("  •  Toggles, timeout, app guard & Accessibility")
             }
         }
     }
 
     private fun refreshStatus() {
-        renderStatusAndSummaries("Checking...", null)
+        updateTcpipBadge(null)
         statusJob?.cancel()
-        statusJob = uiScope.launch {
-            val open = AdbConnectionManager.isTcpipPortOpen(
-                context = this@MainActivity,
-                port = AdbConnectionManager.DEFAULT_TCPIP_PORT
-            )
-            val loadedLogStats = withContext(Dispatchers.IO) {
-                AdbLogStore.getStats(applicationContext)
+        statusJob = lifecycleScope.launch {
+            val appCtx = applicationContext
+            val snapshot = withContext(Dispatchers.IO) {
+                val open = WifiNetworkHelper.isTcpipPortOpen(
+                    context = appCtx,
+                    port = AdbConnectionManager.DEFAULT_TCPIP_PORT
+                )
+                DashboardSnapshot(
+                    tcp5555Open = open,
+                    paired = AppPrefs.isPaired(appCtx),
+                    autoPairingActive = AppPrefs.isAutoPairingActive(appCtx),
+                    hasWriteSecure = AdbConnectionManager.hasWriteSecureSettings(appCtx),
+                    hasLocalNet = AdbConnectionManager.hasLocalNetworkPermission(appCtx),
+                    hasKeys = AdbConnectionManager.hasSavedKeys(appCtx),
+                    a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(appCtx),
+                    batteryUnrestricted = appCtx.isIgnoringBatteryOptimizationsCompat(),
+                    adbEnabled = AdbConnectionManager.isAdbEnabled(appCtx),
+                    installerEnabled = AppPrefs.isPackageInstallerEnabled(appCtx),
+                    skipUi = AppPrefs.isInstallerSkipUi(appCtx),
+                    skipUiAll = AppPrefs.isInstallerSkipUiAllPackages(appCtx),
+                    skipUiPkgCount = AppPrefs.getInstallerSkipUiPackages(appCtx).size,
+                    skipUiNotify = AppPrefs.isInstallerSkipUiShowNotifications(appCtx),
+                    fallbackOn = AppPrefs.isInstallerSessionFallbackEnabled(appCtx),
+                    startOnBoot = AppPrefs.isStartOnBootEnabled(appCtx),
+                    allowAnyWifi = AppPrefs.isAllowAnyWifi(appCtx),
+                    trustedWifiCount = AppPrefs.getTrustedWifiEntries(appCtx).size,
+                    timeoutLabel = DebuggingGuardManager.formatAdbAuthTimeout(appCtx),
+                    wirelessAdbOn = DebuggingGuardManager.isWirelessDebuggingEnabled(appCtx),
+                    wifiIp = WifiNetworkHelper.getLocalWifiIpv4(appCtx),
+                    autoOffWifiAdb = AppPrefs.isAutoDisableWirelessAfterTcpipEnabled(appCtx),
+                    verboseLogging = AppPrefs.isVerboseLoggingEnabled(appCtx),
+                    logStats = AdbLogStore.getStats(appCtx),
+                    devOn = DebuggingGuardManager.isDeveloperOptionsEnabled(appCtx),
+                    guardOn = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(appCtx),
+                    guardCount = DebuggingGuardManager.getUsbDebugGuardPackages(appCtx).size,
+                    autoAccessibility = DebuggingGuardManager.isAutoManageAccessibilityEnabled(appCtx),
+                    autoTimeout = DebuggingGuardManager.isAutoDisableAuthTimeoutEnabled(appCtx)
+                )
             }
             if (isFinishing || isDestroyed) return@launch
-            renderStatusAndSummaries(if (open) "Open" else "Closed", open, loadedLogStats)
+            renderSnapshot(snapshot)
         }
     }
 
@@ -355,20 +368,4 @@ class MainActivity : AppCompatActivity() {
         liveData.observe(this, observer)
     }
 
-    companion object {
-        private val startedUiCount = AtomicInteger(0)
-
-        @Volatile
-        var isUiOpen: Boolean = false
-            private set
-
-        internal fun onUiActivityStarted() {
-            isUiOpen = startedUiCount.incrementAndGet() > 0
-        }
-
-        internal fun onUiActivityStopped() {
-            val remaining = startedUiCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
-            isUiOpen = remaining > 0
-        }
-    }
 }

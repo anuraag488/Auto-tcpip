@@ -267,7 +267,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
                         android:text="Open Developer Options"
-                        app:cornerRadius="12dp" />
+                        app:cornerRadius="14dp" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -339,7 +339,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:text="Disable Timeout Now"
-                        app:cornerRadius="12dp" />
+                        app:cornerRadius="14dp" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -530,7 +530,7 @@
                             android:minWidth="0dp"
                             android:paddingHorizontal="8dp"
                             android:text="Sync Service"
-                            app:cornerRadius="12dp" />
+                            app:cornerRadius="14dp" />
 
                         <com.google.android.material.button.MaterialButton
                             android:id="@+id/btnOpenAccessibilitySettings"
@@ -550,7 +550,7 @@
                             android:minWidth="0dp"
                             android:paddingHorizontal="8dp"
                             android:text="Accessibility Settings"
-                            app:cornerRadius="12dp" />
+                            app:cornerRadius="14dp" />
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>

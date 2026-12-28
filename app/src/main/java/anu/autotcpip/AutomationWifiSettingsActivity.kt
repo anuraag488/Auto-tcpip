@@ -14,18 +14,13 @@ import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.materialswitch.MaterialSwitch
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class AutomationWifiSettingsActivity : AppCompatActivity() {
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarAutomation: MaterialToolbar
@@ -102,15 +97,15 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         loadPreferences()
 
         cbStartOnBoot.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setStartOnBootEnabled(this, isChecked)
+            AppPrefs.setStartOnBootEnabled(this, isChecked)
             tvAutomationStatus.text = "Status: Start on boot ${if (isChecked) "enabled" else "disabled"}."
         }
         cbStartOnUiOpen.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setStartOnUiOpenEnabled(this, isChecked)
+            AppPrefs.setStartOnUiOpenEnabled(this, isChecked)
             tvAutomationStatus.text = "Status: Start when opening UI ${if (isChecked) "enabled" else "disabled"}."
         }
         cbNotifyWhenDone.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setNotifyWhenDoneEnabled(this, isChecked)
+            AppPrefs.setNotifyWhenDoneEnabled(this, isChecked)
             if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
                 requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
@@ -119,7 +114,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
             }
         }
         cbAutoDisableWirelessAfterTcpip.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setAutoDisableWirelessAfterTcpipEnabled(this, isChecked)
+            AppPrefs.setAutoDisableWirelessAfterTcpipEnabled(this, isChecked)
             tvAutomationStatus.text = if (isChecked) {
                 "Status: Wireless debugging will automatically turn off once TCP port 5555 is verified open."
             } else {
@@ -129,7 +124,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         btnBatteryOptimization.setOnClickListener { onBatteryOptimizationClicked() }
 
         cbAutoAllowDialog.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setAutoAllowDialogEnabled(this, isChecked)
+            AppPrefs.setAutoAllowDialogEnabled(this, isChecked)
             if (isChecked &&
                 !AdbConnectionManager.hasWriteSecureSettings(this) &&
                 !AdbConnectionManager.isAccessibilityServiceEnabled(this)
@@ -138,7 +133,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
             }
         }
         cbAllowAnyWifi.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setAllowAnyWifi(this, isChecked)
+            AppPrefs.setAllowAnyWifi(this, isChecked)
             etTrustedWifi.isEnabled = !isChecked
         }
         btnAddCurrentWifi.setOnClickListener { onAddCurrentWifiClicked() }
@@ -148,14 +143,14 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
 
 
     private fun loadPreferences() {
-        cbStartOnBoot.isChecked = AdbConnectionManager.isStartOnBootEnabled(this)
-        cbStartOnUiOpen.isChecked = AdbConnectionManager.isStartOnUiOpenEnabled(this)
-        cbNotifyWhenDone.isChecked = AdbConnectionManager.isNotifyWhenDoneEnabled(this)
-        cbAutoDisableWirelessAfterTcpip.isChecked = AdbConnectionManager.isAutoDisableWirelessAfterTcpipEnabled(this)
-        cbAutoAllowDialog.isChecked = AdbConnectionManager.isAutoAllowDialogEnabled(this)
-        val allowAny = AdbConnectionManager.isAllowAnyWifi(this)
+        cbStartOnBoot.isChecked = AppPrefs.isStartOnBootEnabled(this)
+        cbStartOnUiOpen.isChecked = AppPrefs.isStartOnUiOpenEnabled(this)
+        cbNotifyWhenDone.isChecked = AppPrefs.isNotifyWhenDoneEnabled(this)
+        cbAutoDisableWirelessAfterTcpip.isChecked = AppPrefs.isAutoDisableWirelessAfterTcpipEnabled(this)
+        cbAutoAllowDialog.isChecked = AppPrefs.isAutoAllowDialogEnabled(this)
+        val allowAny = AppPrefs.isAllowAnyWifi(this)
         cbAllowAnyWifi.isChecked = allowAny
-        etTrustedWifi.setText(AdbConnectionManager.getTrustedWifiRaw(this))
+        etTrustedWifi.setText(AppPrefs.getTrustedWifiRaw(this))
         etTrustedWifi.isEnabled = !allowAny
     }
 
@@ -174,7 +169,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
             "Enable Accessibility Helper"
         }
         tvAccessibilityLastAction.text =
-            "Last accessibility action: ${AdbConnectionManager.getLastAccessibilityAction(this)}"
+            "Last accessibility action: ${AppPrefs.getLastAccessibilityAction(this)}"
     }
 
 
@@ -221,8 +216,8 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         btnAddCurrentWifi.isEnabled = false
         tvAutomationStatus.text = "Status: Reading current Wi-Fi SSID..."
 
-        uiScope.launch {
-            val result = AdbConnectionManager.getCurrentWifiSsid(this@AutomationWifiSettingsActivity)
+        lifecycleScope.launch {
+            val result = WifiNetworkHelper.getCurrentWifiSsid(this@AutomationWifiSettingsActivity)
             if (isFinishing || isDestroyed) return@launch
             btnAddCurrentWifi.isEnabled = true
 
@@ -245,7 +240,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
                         currentLines.add(ssid)
                         val updatedText = currentLines.joinToString("\n")
                         etTrustedWifi.setText(updatedText)
-                        AdbConnectionManager.setTrustedWifiRaw(this@AutomationWifiSettingsActivity, updatedText)
+                        AppPrefs.setTrustedWifiRaw(this@AutomationWifiSettingsActivity, updatedText)
                         tvAutomationStatus.text = "Status: Added \"$ssid\" to trusted Wi-Fi list and saved."
                     }
                 }
@@ -272,11 +267,11 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
     }
 
     private fun saveTrustedWifiControls() {
-        AdbConnectionManager.setAutoAllowDialogEnabled(this, cbAutoAllowDialog.isChecked)
-        AdbConnectionManager.setAllowAnyWifi(this, cbAllowAnyWifi.isChecked)
-        AdbConnectionManager.setTrustedWifiRaw(this, etTrustedWifi.text.toString())
+        AppPrefs.setAutoAllowDialogEnabled(this, cbAutoAllowDialog.isChecked)
+        AppPrefs.setAllowAnyWifi(this, cbAllowAnyWifi.isChecked)
+        AppPrefs.setTrustedWifiRaw(this, etTrustedWifi.text.toString())
 
-        val count = AdbConnectionManager.getTrustedWifiEntries(this).size
+        val count = AppPrefs.getTrustedWifiEntries(this).size
         tvAutomationStatus.text = if (cbAllowAnyWifi.isChecked) {
             "Status: Saved Wi-Fi rules (allow any Wi-Fi network)."
         } else {
@@ -289,12 +284,19 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         val currentlyEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
         if (AdbConnectionManager.hasWriteSecureSettings(this)) {
             val targetState = !currentlyEnabled
+            val disabledAutoManage = targetState &&
+                DebuggingGuardManager.isAutoManageAccessibilityEnabled(this) &&
+                !DebuggingGuardManager.isAccessibilityServiceNeeded(this)
+            if (disabledAutoManage) {
+                DebuggingGuardManager.setAutoManageAccessibilityEnabled(this, false)
+            }
             val ok = AdbConnectionManager.setAccessibilityServiceEnabledViaSecureSettings(this, targetState)
             if (ok) {
-                val msg = if (targetState) {
-                    "Accessibility service enabled."
-                } else {
-                    "Accessibility service disabled."
+                val msg = when {
+                    disabledAutoManage ->
+                        "Accessibility service enabled (auto-manage turned off so it stays active)."
+                    targetState -> "Accessibility service enabled."
+                    else -> "Accessibility service disabled."
                 }
                 showAppToast(msg, longDuration = false)
                 tvAutomationStatus.text = "Status: $msg"
@@ -320,23 +322,8 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
     }
 
 
-    override fun onStart() {
-        super.onStart()
-        MainActivity.onUiActivityStarted()
-    }
-
     override fun onResume() {
         super.onResume()
         refreshDynamicLabels()
-    }
-
-    override fun onStop() {
-        MainActivity.onUiActivityStopped()
-        super.onStop()
-    }
-
-    override fun onDestroy() {
-        uiScope.cancel()
-        super.onDestroy()
     }
 }

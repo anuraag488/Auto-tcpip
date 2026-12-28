@@ -18,17 +18,15 @@ import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -46,8 +44,6 @@ class AppManagerActivity : AppCompatActivity() {
         val labelLower: String = label.lowercase(Locale.getDefault()),
         val packageLower: String = packageName.lowercase(Locale.ROOT)
     )
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarAppManager: MaterialToolbar
@@ -119,7 +115,7 @@ class AppManagerActivity : AppCompatActivity() {
         btnRefreshApps.isEnabled = false
         tvAppManagerCount.text = "Loading all installed & disabled packages..."
 
-        loadAppsJob = uiScope.launch {
+        loadAppsJob = lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 queryAllInstalledApps()
             }
@@ -274,7 +270,7 @@ class AppManagerActivity : AppCompatActivity() {
         val verb = if (enable) "Enabling" else "Disabling"
         tvAppManagerStatus.text = "$verb ${item.packageName}..."
 
-        uiScope.launch {
+        lifecycleScope.launch {
             val res = LocalAdbCommandRunner.setPackageEnabled(
                 context = this@AppManagerActivity,
                 packageName = item.packageName,
@@ -298,7 +294,7 @@ class AppManagerActivity : AppCompatActivity() {
     }
 
     private fun refreshSinglePackage(pkgName: String) {
-        uiScope.launch {
+        lifecycleScope.launch {
             val refreshed = withContext(Dispatchers.IO) {
                 querySingleInstalledApp(pkgName)
             }
@@ -384,11 +380,6 @@ class AppManagerActivity : AppCompatActivity() {
         val btnToggle: Button
     )
 
-    override fun onStart() {
-        super.onStart()
-        MainActivity.onUiActivityStarted()
-    }
-
     override fun onResume() {
         super.onResume()
         val reopened = lastOpenedPackage
@@ -400,14 +391,8 @@ class AppManagerActivity : AppCompatActivity() {
         }
     }
 
-    override fun onStop() {
-        MainActivity.onUiActivityStopped()
-        super.onStop()
-    }
-
     override fun onDestroy() {
         loadAppsJob?.cancel()
-        uiScope.cancel()
         super.onDestroy()
     }
 }

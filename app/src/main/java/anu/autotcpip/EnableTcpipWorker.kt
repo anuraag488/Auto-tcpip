@@ -21,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 class EnableTcpipWorker(
@@ -34,8 +35,8 @@ class EnableTcpipWorker(
         alwaysShow: Boolean = false
     ) {
         val isAutoBackground = inputData.getBoolean(KEY_IS_BACKGROUND_AUTO, false)
-        if (alwaysShow || isAutoBackground || !MainActivity.isUiOpen) {
-            AdbConnectionManager.showProgressNotification(
+        if (alwaysShow || isAutoBackground || !AutoTcpipApp.isUiOpen) {
+            AppNotifications.showProgressNotification(
                 context = applicationContext,
                 title = title,
                 text = stepText
@@ -80,7 +81,7 @@ class EnableTcpipWorker(
 
             updateProgress("Checking if ADB TCP port 5555 is already open...")
 
-            if (AdbConnectionManager.isTcpipPortOpen(applicationContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
+            if (WifiNetworkHelper.isTcpipPortOpen(applicationContext, AdbConnectionManager.DEFAULT_TCPIP_PORT)) {
                 Log.i(TAG, "TCP port 5555 is already open; skipping adbd tcpip restart.")
                 AdbLogStore.logInfo(applicationContext, "TcpipWorker", "check port 5555", "TCP port 5555 already open; skipped adbd restart.", exitCode = 0)
 
@@ -117,7 +118,7 @@ class EnableTcpipWorker(
                 val wasAdbEnabled = AdbConnectionManager.isAdbEnabled(applicationContext)
                 val adbEnabledNow = AdbConnectionManager.ensureAdbEnabled(applicationContext)
                 if (!wasAdbEnabled && adbEnabledNow) {
-                    AdbConnectionManager.waitForTcpipPortOpen(
+                    WifiNetworkHelper.waitForTcpipPortOpen(
                         context = applicationContext,
                         port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
                         timeoutMs = 5_000L
@@ -129,7 +130,7 @@ class EnableTcpipWorker(
                 )
                 val disabledA11y = disableAccessibilityHelperIfUnneeded(enabledAccessibilityInThisRun)
                 disabledA11yAfterSuccess = disabledA11y
-                AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = true)
+                AppNotifications.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = true)
 
                 val msg = buildString {
                     append("Port 5555 is already open. Skipped adbd restart.")
@@ -162,7 +163,7 @@ class EnableTcpipWorker(
                     val disabledWireless = AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(
                         applicationContext
                     )
-                    AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
+                    AppNotifications.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
 
                     val msg = buildString {
                         append("Re-enabled USB debugging. Port 5555 reopened without Wi-Fi.")
@@ -173,7 +174,7 @@ class EnableTcpipWorker(
             }
 
             // Always show a visible notification with Stop button while waiting for Wi-Fi
-            if (!AdbConnectionManager.isWifiConnected(applicationContext)) {
+            if (!WifiNetworkHelper.isWifiConnected(applicationContext)) {
                 updateProgress(
                     stepText = "Waiting for Wi-Fi connection to enable TCP port 5555...",
                     title = "Auto TCP/IP 5555 waiting",
@@ -204,16 +205,16 @@ class EnableTcpipWorker(
                 }
             }
 
-            val needsPromptAssist = AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext) &&
-                (AdbConnectionManager.isAllowAnyWifi(applicationContext) ||
-                    AdbConnectionManager.getTrustedWifiEntries(applicationContext).isNotEmpty())
+            val needsPromptAssist = AppPrefs.isAutoAllowDialogEnabled(applicationContext) &&
+                (AppPrefs.isAllowAnyWifi(applicationContext) ||
+                    AppPrefs.getTrustedWifiEntries(applicationContext).isNotEmpty())
             if (needsPromptAssist) {
                 DebuggingGuardManager.setTcpipPromptAssistActive(applicationContext, true)
                 promptAssistActivated = true
             }
 
             if (hasPerm) {
-                if (AdbConnectionManager.isAutoAllowDialogEnabled(applicationContext)) {
+                if (AppPrefs.isAutoAllowDialogEnabled(applicationContext)) {
                     updateProgress("Enabling Accessibility helper for trusted Wi-Fi prompt...")
                     val alreadyEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(applicationContext)
                     if (!alreadyEnabled) {
@@ -291,7 +292,7 @@ class EnableTcpipWorker(
             runCatching { manager.disconnect() }
 
             updateProgress("Verifying TCP port 5555 is listening...")
-            var portOpen = AdbConnectionManager.waitForTcpipPortOpen(
+            var portOpen = WifiNetworkHelper.waitForTcpipPortOpen(
                 context = applicationContext,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
                 timeoutMs = 10_000L
@@ -305,7 +306,7 @@ class EnableTcpipWorker(
                 }
                 adbEnabledNow = AdbConnectionManager.ensureAdbEnabled(applicationContext)
                 if (!wasAdbEnabled && adbEnabledNow) {
-                    portOpen = AdbConnectionManager.waitForTcpipPortOpen(
+                    portOpen = WifiNetworkHelper.waitForTcpipPortOpen(
                         context = applicationContext,
                         port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
                         timeoutMs = 5_000L
@@ -319,7 +320,7 @@ class EnableTcpipWorker(
                     applicationContext
                 )
                 disabledA11yAfterSuccess = disableAccessibilityHelperIfUnneeded(enabledAccessibilityInThisRun)
-                AdbConnectionManager.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
+                AppNotifications.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = false)
             }
 
             if (portOpen) {
@@ -355,7 +356,7 @@ class EnableTcpipWorker(
                 }
             }
             if (!keepProgressNotificationOnExit) {
-                AdbConnectionManager.cancelProgressNotification(applicationContext)
+                AppNotifications.cancelProgressNotification(applicationContext)
             }
             if (enabledAccessibilityInThisRun && !disabledA11yAfterSuccess && !keepProgressNotificationOnExit) {
                 disableAccessibilityHelperIfUnneeded(enabledByThisRun = true)
@@ -391,10 +392,17 @@ class EnableTcpipWorker(
                     .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                     .build()
 
-                val callback = object : ConnectivityManager.NetworkCallback() {
+                val unregistered = AtomicBoolean(false)
+                lateinit var callback: ConnectivityManager.NetworkCallback
+                fun unregisterOnce() {
+                    if (unregistered.compareAndSet(false, true)) {
+                        runCatching { cm.unregisterNetworkCallback(callback) }
+                    }
+                }
+                callback = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(network: Network) {
                         if (cont.isActive) {
-                            runCatching { cm.unregisterNetworkCallback(this) }
+                            unregisterOnce()
                             cont.resume(true)
                         }
                     }
@@ -403,10 +411,11 @@ class EnableTcpipWorker(
                 runCatching {
                     cm.registerNetworkCallback(request, callback)
                 }.onFailure {
+                    unregistered.set(true)
                     if (cont.isActive) cont.resume(false)
                 }
                 cont.invokeOnCancellation {
-                    runCatching { cm.unregisterNetworkCallback(callback) }
+                    unregisterOnce()
                 }
             }
         } ?: false

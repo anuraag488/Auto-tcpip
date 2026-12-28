@@ -20,7 +20,7 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         }
 
         val currentVersion = appContext.readSelfVersionLabel()
-        val selfUpdate = AdbConnectionManager.consumeSelfUpdateInfo(appContext)
+        val selfUpdate = AppPrefs.consumeSelfUpdateInfo(appContext)
 
         val appName = runCatching { appContext.getString(R.string.app_name) }
             .getOrDefault("Auto TCP/IP 5555")
@@ -45,7 +45,7 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         }
 
         AdbLogStore.logInfo(appContext, "Installer", "MY_PACKAGE_REPLACED", "$title: $body", exitCode = 0)
-        AdbConnectionManager.postSelfUpdateNotification(appContext, title, body)
+        AppNotifications.postSelfUpdateNotification(appContext, title, body)
     }
 
     companion object {

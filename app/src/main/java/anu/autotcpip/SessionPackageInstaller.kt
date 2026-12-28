@@ -270,7 +270,7 @@ object SessionPackageInstaller {
             val isSelfUpdate = !bundle.packageName.isNullOrBlank() &&
                 bundle.packageName.equals(appContext.packageName, ignoreCase = true)
             if (isSelfUpdate) {
-                AdbConnectionManager.markSelfUpdatePending(appContext, appContext.readSelfVersionLabel())
+                AppPrefs.markSelfUpdatePending(appContext, appContext.readSelfVersionLabel())
                 markedSelfUpdate = true
             }
 
@@ -303,7 +303,7 @@ object SessionPackageInstaller {
             }
 
             if (result == null) {
-                if (markedSelfUpdate) AdbConnectionManager.clearSelfUpdatePending(appContext)
+                if (markedSelfUpdate) AppPrefs.clearSelfUpdatePending(appContext)
                 waiters.remove(token)
                 removeSessionMeta(appContext, token)
                 return@withContext InstallResult(
@@ -331,16 +331,18 @@ object SessionPackageInstaller {
                 onProgress(100, doneStep)
                 onLog(result.message)
             } else {
-                if (markedSelfUpdate) AdbConnectionManager.clearSelfUpdatePending(appContext)
+                if (markedSelfUpdate) AppPrefs.clearSelfUpdatePending(appContext)
                 onLog("FAILED: ${result.message}")
             }
             result
         } catch (e: CancellationException) {
-            if (markedSelfUpdate) AdbConnectionManager.clearSelfUpdatePending(appContext)
             waiters.remove(token)
-            removeSessionMeta(appContext, token)
-            if (!committed && sessionId >= 0) {
-                runCatching { packageInstaller.abandonSession(sessionId) }
+            if (!committed) {
+                if (markedSelfUpdate) AppPrefs.clearSelfUpdatePending(appContext)
+                removeSessionMeta(appContext, token)
+                if (sessionId >= 0) {
+                    runCatching { packageInstaller.abandonSession(sessionId) }
+                }
             }
             throw e
         } catch (e: Exception) {
@@ -352,7 +354,7 @@ object SessionPackageInstaller {
                 e.message ?: e.javaClass.simpleName,
                 exitCode = -1
             )
-            if (markedSelfUpdate) AdbConnectionManager.clearSelfUpdatePending(appContext)
+            if (markedSelfUpdate) AppPrefs.clearSelfUpdatePending(appContext)
             waiters.remove(token)
             removeSessionMeta(appContext, token)
             if (!committed && sessionId >= 0) {
@@ -365,6 +367,7 @@ object SessionPackageInstaller {
                 usedFallbackSession = true
             )
         } finally {
+            waiters.remove(token)
             runCatching { session?.close() }
         }
     }

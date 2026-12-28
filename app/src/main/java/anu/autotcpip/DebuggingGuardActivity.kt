@@ -15,18 +15,13 @@ import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.materialswitch.MaterialSwitch
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 class DebuggingGuardActivity : AppCompatActivity() {
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarDebugGuard: MaterialToolbar
@@ -188,7 +183,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
         btnSelectUsbGuardApps.setOnClickListener {
             AppPackagePickerDialog.show(
                 activity = this,
-                scope = uiScope,
+                scope = lifecycleScope,
                 title = "USB Debugging Guard Apps",
                 initialSelected = DebuggingGuardManager.getUsbDebugGuardPackages(this),
                 excludeSelf = true,
@@ -245,7 +240,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
         btnSyncAccessibilityNow.setOnClickListener {
             btnSyncAccessibilityNow.isEnabled = false
             tvGuardStatus.text = "Status: Syncing Accessibility Service..."
-            uiScope.launch {
+            lifecycleScope.launch {
                 val status = DebuggingGuardManager.syncAccessibilityServiceState(
                     context = this@DebuggingGuardActivity,
                     reason = "manual-sync",
@@ -313,7 +308,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
         action: suspend () -> ToggleActionResult
     ) {
         button.isEnabled = false
-        uiScope.launch {
+        lifecycleScope.launch {
             val res = action()
             if (isFinishing || isDestroyed) return@launch
             button.isEnabled = true
@@ -419,19 +414,9 @@ class DebuggingGuardActivity : AppCompatActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        MainActivity.onUiActivityStarted()
-    }
-
     override fun onResume() {
         super.onResume()
         refreshAllStates()
-    }
-
-    override fun onStop() {
-        MainActivity.onUiActivityStopped()
-        super.onStop()
     }
 
     override fun onDestroy() {
@@ -440,7 +425,6 @@ class DebuggingGuardActivity : AppCompatActivity() {
         }
         settingsObserver = null
         mainHandler.removeCallbacksAndMessages(null)
-        uiScope.cancel()
         super.onDestroy()
     }
 }

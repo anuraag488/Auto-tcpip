@@ -20,23 +20,19 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.ChipGroup
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class AdbLogsActivity : AppCompatActivity() {
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarAdbLogs: MaterialToolbar
@@ -72,7 +68,7 @@ class AdbLogsActivity : AppCompatActivity() {
         pendingExportEntries = emptyList()
         if (uri == null) return@registerForActivityResult
 
-        uiScope.launch {
+        lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     val resolvedEntries = entriesToExport.ifEmpty { AdbLogStore.getEntries(applicationContext) }
@@ -119,12 +115,12 @@ class AdbLogsActivity : AppCompatActivity() {
         toolbarAdbLogs.setNavigationOnClickListener { finish() }
         rootContainer.applyEdgeToEdgeInsets()
 
-        val initialVerbose = AdbConnectionManager.isVerboseLoggingEnabled(this)
+        val initialVerbose = AppPrefs.isVerboseLoggingEnabled(this)
         swVerboseLogging.isChecked = initialVerbose
         updateVerboseHint(initialVerbose)
         swVerboseLogging.setOnCheckedChangeListener { _, isChecked ->
             if (updatingUi) return@setOnCheckedChangeListener
-            AdbConnectionManager.setVerboseLoggingEnabled(this, isChecked)
+            AppPrefs.setVerboseLoggingEnabled(this, isChecked)
             updateVerboseHint(isChecked)
             if (isChecked) {
                 AdbLogStore.logInfo(
@@ -165,7 +161,7 @@ class AdbLogsActivity : AppCompatActivity() {
 
     private fun loadLogs() {
         loadLogsJob?.cancel()
-        loadLogsJob = uiScope.launch {
+        loadLogsJob = lifecycleScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 AdbLogStore.getEntries(applicationContext).map { e ->
                     val blob = buildString(
@@ -356,14 +352,9 @@ class AdbLogsActivity : AppCompatActivity() {
         val tvPreview: TextView
     )
 
-    override fun onStart() {
-        super.onStart()
-        MainActivity.onUiActivityStarted()
-    }
-
     override fun onResume() {
         super.onResume()
-        val verbose = AdbConnectionManager.isVerboseLoggingEnabled(this)
+        val verbose = AppPrefs.isVerboseLoggingEnabled(this)
         updatingUi = true
         swVerboseLogging.isChecked = verbose
         updatingUi = false
@@ -371,14 +362,8 @@ class AdbLogsActivity : AppCompatActivity() {
         loadLogs()
     }
 
-    override fun onStop() {
-        MainActivity.onUiActivityStopped()
-        super.onStop()
-    }
-
     override fun onDestroy() {
         loadLogsJob?.cancel()
-        uiScope.cancel()
         super.onDestroy()
     }
 

@@ -15,13 +15,13 @@ class StopWorkReceiver : BroadcastReceiver() {
         Log.i(TAG, "Stop action tapped from notification; cancelling background work.")
 
         val appContext = context.applicationContext
-        val wasAutoPairing = AdbConnectionManager.isAutoPairingActive(appContext)
+        val wasAutoPairing = AppPrefs.isAutoPairingActive(appContext)
 
         // 1. Always stop any active Accessibility Auto-Pairing session
-        AdbConnectionManager.stopAutoPairingSession(appContext)
+        AppPrefs.stopAutoPairingSession(appContext)
         WirelessAdbAccessibilityService.cancelActiveAutoPairing()
         if (wasAutoPairing) {
-            AdbConnectionManager.setLastAccessibilityAction(appContext, "Auto-pairing stopped by user")
+            AppPrefs.setLastAccessibilityAction(appContext, "Auto-pairing stopped by user")
         }
 
         // 2. Cancel queued or running EnableTcpipWorker jobs
@@ -31,8 +31,8 @@ class StopWorkReceiver : BroadcastReceiver() {
         wm.cancelUniqueWork(EnableTcpipWorker.UNIQUE_MANUAL_WORK)
 
         // 3. Dismiss ongoing notifications immediately
-        AdbConnectionManager.cancelAutoPairingNotification(appContext)
-        AdbConnectionManager.cancelProgressNotification(appContext)
+        AppNotifications.cancelAutoPairingNotification(appContext)
+        AppNotifications.cancelProgressNotification(appContext)
 
         Handler(Looper.getMainLooper()).post {
             val toastMsg = if (wasAutoPairing) {

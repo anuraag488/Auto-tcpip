@@ -4,26 +4,17 @@ import android.content.Context
 import android.os.Build
 import android.util.Log
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
-import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import java.io.ByteArrayOutputStream
-import java.io.Closeable
 import java.io.IOException
-import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
@@ -45,8 +36,6 @@ object LocalAdbCommandRunner {
     private const val DEFAULT_CMD_TIMEOUT_MS = 25_000L
     private const val IDLE_CLOSE_MS = 45_000L
     private const val MAX_OUTPUT_CHARS = 512 * 1024
-    private const val MAX_LINE_BYTES = 64 * 1024
-    private const val CHANNEL_LINE_CAPACITY = 512
 
     private val SAFE_TOKEN_REGEX = Regex("""^[A-Za-z0-9._:+-]+$""")
     private val SAFE_MODE_REGEX = Regex("""^(allow|ignore|deny|default|foreground)$""", RegexOption.IGNORE_CASE)
@@ -61,15 +50,13 @@ object LocalAdbCommandRunner {
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
-    private var cachedShell: PersistentRunnerShell? = null
+    private var cachedShell: AdbShellSession? = null
 
     @Volatile
     private var cachedEndpoint: String? = null
 
     @Volatile
     private var idleCloseJob: Job? = null
-
-    private val cmdSeq = AtomicInteger(0)
 
     fun isConnectedToTcpip5555(): Boolean {
         val shell = cachedShell ?: return false
@@ -141,147 +128,6 @@ object LocalAdbCommandRunner {
         }
     }
 
-    private class PersistentRunnerShell(
-        private val stream: AdbStream,
-        val endpoint: String
-    ) : Closeable {
-        private val out = stream.openOutputStream()
-        private val linesChannel = Channel<String>(capacity = CHANNEL_LINE_CAPACITY)
-        private val alive = AtomicBoolean(true)
-        private val readerJob: Job = sessionScope.launch {
-            val input = stream.openInputStream()
-            val lineBuf = ByteArrayOutputStream()
-            val buf = ByteArray(4096)
-            var lineTruncated = false
-            try {
-                while (isActive && !stream.isClosed) {
-                    val read = try {
-                        input.read(buf)
-                    } catch (e: IOException) {
-                        val msg = e.message.orEmpty()
-                        if (stream.isClosed || msg.contains("Stream closed", ignoreCase = true)) {
-                            break
-                        }
-                        throw e
-                    }
-                    if (read < 0) break
-                    for (i in 0 until read) {
-                        val b = buf[i].toInt() and 0xFF
-                        if (b == '\n'.code) {
-                            val raw = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
-                            val line = if (lineTruncated) "$raw ... [line truncated]" else raw
-                            lineBuf.reset()
-                            lineTruncated = false
-                            linesChannel.send(line)
-                        } else if (lineBuf.size() < MAX_LINE_BYTES) {
-                            lineBuf.write(b)
-                        } else {
-                            lineTruncated = true
-                        }
-                    }
-                }
-                if (lineBuf.size() > 0) {
-                    val raw = lineBuf.toString(Charsets.UTF_8.name()).trimEnd('\r')
-                    linesChannel.send(if (lineTruncated) "$raw ... [line truncated]" else raw)
-                }
-            } catch (_: Throwable) {
-                // Closing linesChannel in finally unblocks active receiver immediately
-            } finally {
-                alive.set(false)
-                linesChannel.close()
-            }
-        }
-
-        fun isAlive(): Boolean = alive.get() && !stream.isClosed
-
-        suspend fun execute(
-            command: String,
-            timeoutMs: Long
-        ): ShellExecOutcome {
-            val id = cmdSeq.getAndIncrement()
-            val nonce = UUID.randomUUID().toString().substring(0, 6)
-            val eofTag = "__ADB_EOF_${id}_${nonce}__"
-            val donePrefix = "__ADB_DONE_${id}__:"
-
-            while (linesChannel.tryReceive().getOrNull() != null) {
-                // drain any stray buffered lines
-            }
-
-            val payload = buildString {
-                append("sh -s <<'")
-                append(eofTag)
-                append("' 2>&1\n")
-                append(command)
-                append('\n')
-                append(eofTag)
-                append('\n')
-                append("__rc=\$?\n")
-                append("printf '\\n__ADB_DONE_''")
-                append(id)
-                append("__:%d\\n' \"\$__rc\"\n")
-            }
-
-            withContext(Dispatchers.IO) {
-                out.write(payload.toByteArray(Charsets.UTF_8))
-                out.flush()
-            }
-
-            val collected = ArrayList<String>()
-            var totalChars = 0
-            var truncated = false
-            var shellClosedEarly = false
-
-            val exitCode: Int? = withTimeoutOrNull(timeoutMs) {
-                while (true) {
-                    val line = linesChannel.receiveCatching().getOrNull()
-                    if (line == null) {
-                        shellClosedEarly = true
-                        return@withTimeoutOrNull null
-                    }
-                    if (line.startsWith(donePrefix)) {
-                        return@withTimeoutOrNull line.removePrefix(donePrefix).trim().toIntOrNull() ?: 0
-                    }
-                    if (line.contains("__ADB_DONE_''${id}__:")) {
-                        continue
-                    }
-                    if (totalChars < MAX_OUTPUT_CHARS) {
-                        collected.add(line)
-                        totalChars += line.length + 1
-                    } else {
-                        truncated = true
-                    }
-                }
-                null
-            }
-
-            while (collected.isNotEmpty() && collected.last().isEmpty()) {
-                collected.removeAt(collected.size - 1)
-            }
-            if (truncated) {
-                collected.add("... [output truncated at ${MAX_OUTPUT_CHARS / 1024} KB]")
-            }
-            val output = collected.joinToString("\n")
-
-            return when {
-                exitCode != null -> ShellExecOutcome.Completed(exitCode, output)
-                shellClosedEarly -> ShellExecOutcome.ShellDied(output)
-                else -> ShellExecOutcome.TimedOut(output)
-            }
-        }
-
-        override fun close() {
-            alive.set(false)
-            runCatching { stream.close() }
-            readerJob.cancel()
-            linesChannel.close()
-        }
-    }
-
-    private sealed class ShellExecOutcome {
-        data class Completed(val exitCode: Int, val output: String) : ShellExecOutcome()
-        data class ShellDied(val partialOutput: String) : ShellExecOutcome()
-        data class TimedOut(val partialOutput: String) : ShellExecOutcome()
-    }
 
     suspend fun runShellCommand(
         context: Context,
@@ -299,7 +145,6 @@ object LocalAdbCommandRunner {
         }
 
         val appContext = context.applicationContext
-        AdbLogStore.installCrashHandler(appContext)
 
         withAdbLock {
             idleCloseJob?.cancel()
@@ -341,7 +186,7 @@ object LocalAdbCommandRunner {
                     activeEndpoint = shell.endpoint
 
                     val outcome = try {
-                        shell.execute(trimmed, timeoutMs)
+                        shell.executeWithExitCode(trimmed, timeoutMs, MAX_OUTPUT_CHARS)
                     } catch (ioe: IOException) {
                         tearDownSessionLocked(manager)
                         if (reused && attempt == 1) {
@@ -533,7 +378,7 @@ object LocalAdbCommandRunner {
         appContext: Context,
         manager: AbsAdbConnectionManager,
         source: String
-    ): PersistentRunnerShell? {
+    ): AdbShellSession? {
         val endpointObj = AdbConnectionManager.connectLocalAdb(
             context = appContext,
             manager = manager,
@@ -570,7 +415,7 @@ object LocalAdbCommandRunner {
             exitCode = 0,
             endpoint = endpoint
         )
-        return PersistentRunnerShell(adbStream, endpoint)
+        return AdbShellSession(adbStream, endpoint)
     }
 
     private fun checkPackageCommandOutput(res: AdbCommandResult): AdbCommandResult {

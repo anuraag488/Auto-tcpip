@@ -57,10 +57,14 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="8dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
                     android:maxLines="1"
+                    android:minHeight="40dp"
                     android:minWidth="0dp"
                     android:paddingHorizontal="14dp"
-                    android:text="Refresh" />
+                    android:text="Refresh"
+                    app:cornerRadius="12dp" />
             </LinearLayout>
 
             <!-- Hero Status & Primary Actions Card -->
@@ -124,7 +128,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:text="Install Package File (.apk / .apks / .xapk / .zip)"
+                        android:text="Install APK / Split Bundle"
                         app:cornerRadius="14dp" />
 
                     <TextView

@@ -126,7 +126,7 @@ class AdbPairingService : Service() {
                         return@withExclusiveAdbAccess
                     }
 
-                    AdbConnectionManager.setPaired(applicationContext, true)
+                    AppPrefs.setPaired(applicationContext, true)
                     val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
                     val title = if (setup.connected && setup.writeSecureGranted) {
                         "Pairing successful"
@@ -177,10 +177,12 @@ class AdbPairingService : Service() {
             .setShowsUserInterface(false)
             .build()
 
+        val body = "Tap \"Enter pairing code\" and type the 6-digit code."
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_adb)
             .setContentTitle("Pairing service found (port $port)")
-            .setContentText("Tap \"Enter pairing code\" and type the 6-digit code.")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOngoing(true)
             .addAction(replyAction)
@@ -193,6 +195,7 @@ class AdbPairingService : Service() {
             .setSmallIcon(R.drawable.ic_stat_adb)
             .setContentTitle(title)
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOngoing(true)
             .addAction(buildCancelAction())
@@ -206,6 +209,7 @@ class AdbPairingService : Service() {
             .setSmallIcon(R.drawable.ic_stat_adb)
             .setContentTitle(title)
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setOngoing(false)
             .setAutoCancel(true)

@@ -13,17 +13,12 @@ import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.materialswitch.MaterialSwitch
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 
 class InstallerSettingsActivity : AppCompatActivity() {
 
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarInstallerSettings: MaterialToolbar
@@ -102,7 +97,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
         loadPreferences()
 
         cbEnablePackageInstaller.setOnCheckedChangeListener { _, isChecked ->
-            val ok = AdbConnectionManager.setPackageInstallerEnabled(this, isChecked)
+            val ok = AppPrefs.setPackageInstallerEnabled(this, isChecked)
             tvInstallerSettingsStatus.text = if (ok) {
                 "Status: System package installer ${if (isChecked) "enabled" else "disabled"}."
             } else {
@@ -110,10 +105,10 @@ class InstallerSettingsActivity : AppCompatActivity() {
             }
         }
         cbInstallerSkipUi.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setInstallerSkipUi(this, isChecked)
+            AppPrefs.setInstallerSkipUi(this, isChecked)
             updateSkipUiControlsVisibility()
             if (isChecked &&
-                AdbConnectionManager.isInstallerSkipUiShowNotifications(this) &&
+                AppPrefs.isInstallerSkipUiShowNotifications(this) &&
                 !AdbConnectionManager.hasNotificationPermission(this)
             ) {
                 requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -123,7 +118,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
             }
         }
         cbInstallerSkipUiShowNotifications.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setInstallerSkipUiShowNotifications(this, isChecked)
+            AppPrefs.setInstallerSkipUiShowNotifications(this, isChecked)
             if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
                 requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
@@ -136,24 +131,24 @@ class InstallerSettingsActivity : AppCompatActivity() {
         }
         rgSkipUiMode.setOnCheckedChangeListener { _, checkedId ->
             val allPackages = checkedId == R.id.rbSkipUiAllPackages
-            AdbConnectionManager.setInstallerSkipUiAllPackages(this, allPackages)
+            AppPrefs.setInstallerSkipUiAllPackages(this, allPackages)
             updateSkipUiControlsVisibility()
             tvInstallerSettingsStatus.text = if (allPackages) {
                 "Status: Skip UI set to all packages."
             } else {
-                val count = AdbConnectionManager.getInstallerSkipUiPackages(this).size
+                val count = AppPrefs.getInstallerSkipUiPackages(this).size
                 "Status: Skip UI set to selected packages only ($count selected)."
             }
         }
         btnSelectSkipUiPackages.setOnClickListener { openSkipUiPackagePickerDialog() }
 
         cbInstallerSessionFallback.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setInstallerSessionFallbackEnabled(this, isChecked)
+            AppPrefs.setInstallerSessionFallbackEnabled(this, isChecked)
             tvInstallerSettingsStatus.text =
                 "Status: Android PackageInstaller fallback ${if (isChecked) "enabled" else "disabled"}."
         }
         cbInstallerIpcBridge.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setInstallerIpcBridgeEnabled(this, isChecked)
+            AppPrefs.setInstallerIpcBridgeEnabled(this, isChecked)
             updateIpcBridgeHint()
             tvInstallerSettingsStatus.text = if (isChecked) {
                 "Status: Background IPC bridge enabled (anu.autotcpip.action.BIND_SILENT_INSTALLER)."
@@ -162,21 +157,21 @@ class InstallerSettingsActivity : AppCompatActivity() {
             }
         }
         cbInstallerUsePlayStore.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setInstallerUsePlayStore(this, isChecked)
+            AppPrefs.setInstallerUsePlayStore(this, isChecked)
             tvInstallerSettingsStatus.text =
                 "Status: Installer package ${if (isChecked) "set to Google Play Store (-i com.android.vending)" else "left as default"}."
         }
         cbInstallerAllowDowngrade.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setInstallerAllowDowngrade(this, isChecked)
+            AppPrefs.setInstallerAllowDowngrade(this, isChecked)
         }
         cbInstallerAllowTest.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setInstallerAllowTest(this, isChecked)
+            AppPrefs.setInstallerAllowTest(this, isChecked)
         }
         cbInstallerGrantPerms.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setInstallerGrantPerms(this, isChecked)
+            AppPrefs.setInstallerGrantPerms(this, isChecked)
         }
         cbInstallerBypassLowSdk.setOnCheckedChangeListener { _, isChecked ->
-            AdbConnectionManager.setInstallerBypassLowSdk(this, isChecked)
+            AppPrefs.setInstallerBypassLowSdk(this, isChecked)
         }
         btnInstallPackageFile.setOnClickListener {
             pickPackageFilesLauncher.launch(arrayOf("*/*"))
@@ -185,31 +180,31 @@ class InstallerSettingsActivity : AppCompatActivity() {
 
 
     private fun loadPreferences() {
-        cbEnablePackageInstaller.isChecked = AdbConnectionManager.isPackageInstallerEnabled(this)
-        cbInstallerSkipUi.isChecked = AdbConnectionManager.isInstallerSkipUi(this)
-        cbInstallerSkipUiShowNotifications.isChecked = AdbConnectionManager.isInstallerSkipUiShowNotifications(this)
-        if (AdbConnectionManager.isInstallerSkipUiAllPackages(this)) {
+        cbEnablePackageInstaller.isChecked = AppPrefs.isPackageInstallerEnabled(this)
+        cbInstallerSkipUi.isChecked = AppPrefs.isInstallerSkipUi(this)
+        cbInstallerSkipUiShowNotifications.isChecked = AppPrefs.isInstallerSkipUiShowNotifications(this)
+        if (AppPrefs.isInstallerSkipUiAllPackages(this)) {
             rbSkipUiAllPackages.isChecked = true
         } else {
             rbSkipUiSelectedPackages.isChecked = true
         }
         updateSkipUiControlsVisibility()
-        cbInstallerSessionFallback.isChecked = AdbConnectionManager.isInstallerSessionFallbackEnabled(this)
-        cbInstallerIpcBridge.isChecked = AdbConnectionManager.isInstallerIpcBridgeEnabled(this)
+        cbInstallerSessionFallback.isChecked = AppPrefs.isInstallerSessionFallbackEnabled(this)
+        cbInstallerIpcBridge.isChecked = AppPrefs.isInstallerIpcBridgeEnabled(this)
         updateIpcBridgeHint()
-        cbInstallerUsePlayStore.isChecked = AdbConnectionManager.isInstallerUsePlayStore(this)
-        cbInstallerAllowDowngrade.isChecked = AdbConnectionManager.isInstallerAllowDowngrade(this)
-        cbInstallerAllowTest.isChecked = AdbConnectionManager.isInstallerAllowTest(this)
-        cbInstallerGrantPerms.isChecked = AdbConnectionManager.isInstallerGrantPerms(this)
-        cbInstallerBypassLowSdk.isChecked = AdbConnectionManager.isInstallerBypassLowSdk(this)
+        cbInstallerUsePlayStore.isChecked = AppPrefs.isInstallerUsePlayStore(this)
+        cbInstallerAllowDowngrade.isChecked = AppPrefs.isInstallerAllowDowngrade(this)
+        cbInstallerAllowTest.isChecked = AppPrefs.isInstallerAllowTest(this)
+        cbInstallerGrantPerms.isChecked = AppPrefs.isInstallerGrantPerms(this)
+        cbInstallerBypassLowSdk.isChecked = AppPrefs.isInstallerBypassLowSdk(this)
     }
 
     private fun updateIpcBridgeHint() {
-        val enabled = AdbConnectionManager.isInstallerIpcBridgeEnabled(this)
+        val enabled = AppPrefs.isInstallerIpcBridgeEnabled(this)
         tvInstallerIpcHint.visibility = if (enabled) View.VISIBLE else View.GONE
         if (!enabled) return
-        val restricted = AdbConnectionManager.isInstallerSkipUi(this) &&
-            !AdbConnectionManager.isInstallerSkipUiAllPackages(this)
+        val restricted = AppPrefs.isInstallerSkipUi(this) &&
+            !AppPrefs.isInstallerSkipUiAllPackages(this)
         tvInstallerIpcHint.text = if (restricted) {
             "Action: ${SilentInstallBridgeService.ACTION_BIND_SILENT_INSTALLER}\nAllowed callers: Skip UI selected packages only."
         } else {
@@ -218,12 +213,12 @@ class InstallerSettingsActivity : AppCompatActivity() {
     }
 
     private fun updateSkipUiControlsVisibility() {
-        val skipUi = AdbConnectionManager.isInstallerSkipUi(this)
-        val allPackages = AdbConnectionManager.isInstallerSkipUiAllPackages(this)
+        val skipUi = AppPrefs.isInstallerSkipUi(this)
+        val allPackages = AppPrefs.isInstallerSkipUiAllPackages(this)
         llSkipUiScope.visibility = if (skipUi) View.VISIBLE else View.GONE
         llSkipUiSelectedControls.visibility = if (skipUi && !allPackages) View.VISIBLE else View.GONE
 
-        val selected = AdbConnectionManager.getInstallerSkipUiPackages(this).sorted()
+        val selected = AppPrefs.getInstallerSkipUiPackages(this).sorted()
         updateIpcBridgeHint()
         tvSkipUiSelectedSummary.text = if (selected.isEmpty()) {
             "Selected packages: None (tap Select Packages to pick apps)"
@@ -242,9 +237,9 @@ class InstallerSettingsActivity : AppCompatActivity() {
     private fun openSkipUiPackagePickerDialog() {
         AppPackagePickerDialog.show(
             activity = this,
-            scope = uiScope,
+            scope = lifecycleScope,
             title = "Skip UI Packages",
-            initialSelected = AdbConnectionManager.getInstallerSkipUiPackages(this),
+            initialSelected = AppPrefs.getInstallerSkipUiPackages(this),
             excludeSelf = false,
             itemUnit = "package(s)",
             invalidPackageHint = "Enter a valid package name (for example, dev.imranr.obtainium).",
@@ -253,7 +248,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
                 if (loading) tvInstallerSettingsStatus.text = "Status: Loading installed applications..."
             },
             onSave = { selected ->
-                AdbConnectionManager.setInstallerSkipUiPackages(this, selected)
+                AppPrefs.setInstallerSkipUiPackages(this, selected)
                 updateSkipUiControlsVisibility()
                 tvInstallerSettingsStatus.text = "Status: Saved ${selected.size} Skip UI package(s)."
             }
@@ -261,18 +256,4 @@ class InstallerSettingsActivity : AppCompatActivity() {
     }
 
 
-    override fun onStart() {
-        super.onStart()
-        MainActivity.onUiActivityStarted()
-    }
-
-    override fun onStop() {
-        MainActivity.onUiActivityStopped()
-        super.onStop()
-    }
-
-    override fun onDestroy() {
-        uiScope.cancel()
-        super.onDestroy()
-    }
 }

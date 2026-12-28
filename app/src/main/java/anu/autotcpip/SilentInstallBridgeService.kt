@@ -36,7 +36,6 @@ class SilentInstallBridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         val appContext = applicationContext
-        AdbLogStore.installCrashHandler(appContext)
         messenger = Messenger(StaticIncomingHandler(appContext, Looper.getMainLooper()))
     }
 
@@ -60,16 +59,16 @@ class SilentInstallBridgeService : Service() {
         override fun handleMessage(msg: Message) {
             val sendingUid = msg.sendingUid
             val replyTo = msg.replyTo
-            val callerPackages = resolvePackagesForUid(appContext, sendingUid)
-            val callerLabel = callerPackages.firstOrNull() ?: "uid:$sendingUid"
-
+            val what = msg.what
             val dataCopy = msg.data?.let { Bundle(it) } ?: Bundle()
 
-            when (msg.what) {
+            when (what) {
                 MSG_PING -> {
                     val requestId = dataCopy.getString(KEY_REQUEST_ID).orEmpty()
                     val targetPkg = dataCopy.getString(KEY_TARGET_PACKAGE)?.takeIf { it.isNotBlank() }
                     bridgeScope.launch {
+                        val callerPackages = resolvePackagesForUid(appContext, sendingUid)
+                        val callerLabel = callerPackages.firstOrNull() ?: "uid:$sendingUid"
                         handlePingRequest(
                             appContext = appContext,
                             requestId = requestId,
@@ -85,19 +84,25 @@ class SilentInstallBridgeService : Service() {
                     dataCopy.classLoader = Uri::class.java.classLoader
                     val requestId = dataCopy.getString(KEY_REQUEST_ID).orEmpty()
                     val uris = extractUris(dataCopy)
-                    val showNotifications = if (dataCopy.containsKey(KEY_SHOW_NOTIFICATIONS)) {
-                        dataCopy.getBoolean(KEY_SHOW_NOTIFICATIONS)
-                    } else {
-                        AdbConnectionManager.isInstallerSkipUiShowNotifications(appContext)
-                    }
-                    val allowFallback = if (dataCopy.containsKey(KEY_ALLOW_SESSION_FALLBACK)) {
-                        dataCopy.getBoolean(KEY_ALLOW_SESSION_FALLBACK)
-                    } else {
-                        AdbConnectionManager.isInstallerSessionFallbackEnabled(appContext)
-                    }
+                    val hasShowNotif = dataCopy.containsKey(KEY_SHOW_NOTIFICATIONS)
+                    val showNotifArg = dataCopy.getBoolean(KEY_SHOW_NOTIFICATIONS, true)
+                    val hasFallback = dataCopy.containsKey(KEY_ALLOW_SESSION_FALLBACK)
+                    val fallbackArg = dataCopy.getBoolean(KEY_ALLOW_SESSION_FALLBACK, true)
                     val reportProgress = dataCopy.getBoolean(KEY_REPORT_PROGRESS, false)
 
                     bridgeScope.launch {
+                        val callerPackages = resolvePackagesForUid(appContext, sendingUid)
+                        val callerLabel = callerPackages.firstOrNull() ?: "uid:$sendingUid"
+                        val showNotifications = if (hasShowNotif) {
+                            showNotifArg
+                        } else {
+                            AppPrefs.isInstallerSkipUiShowNotifications(appContext)
+                        }
+                        val allowFallback = if (hasFallback) {
+                            fallbackArg
+                        } else {
+                            AppPrefs.isInstallerSessionFallbackEnabled(appContext)
+                        }
                         handleInstallRequest(
                             appContext = appContext,
                             requestId = requestId,
@@ -113,7 +118,7 @@ class SilentInstallBridgeService : Service() {
                 }
 
                 else -> {
-                    Log.w(TAG, "Unknown IPC message what=${msg.what} from $callerLabel")
+                    Log.w(TAG, "Unknown IPC message what=$what from uid:$sendingUid")
                 }
             }
         }
@@ -200,19 +205,19 @@ class SilentInstallBridgeService : Service() {
             targetPkg: String?,
             replyTo: Messenger?
         ) {
-            val enabled = AdbConnectionManager.isInstallerIpcBridgeEnabled(appContext)
-            val callerAllowed = AdbConnectionManager.isIpcBridgeCallerAllowed(
+            val enabled = AppPrefs.isInstallerIpcBridgeEnabled(appContext)
+            val callerAllowed = AppPrefs.isIpcBridgeCallerAllowed(
                 context = appContext,
                 callerPackages = callerPackages,
                 targetPackageName = targetPkg
             )
-            val restricted = AdbConnectionManager.isInstallerSkipUi(appContext) &&
-                !AdbConnectionManager.isInstallerSkipUiAllPackages(appContext)
-            val portOpen = AdbConnectionManager.isTcpipPortOpen(
+            val restricted = AppPrefs.isInstallerSkipUi(appContext) &&
+                !AppPrefs.isInstallerSkipUiAllPackages(appContext)
+            val portOpen = WifiNetworkHelper.isTcpipPortOpen(
                 context = appContext,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT
             )
-            val paired = AdbConnectionManager.isPaired(appContext)
+            val paired = AppPrefs.isPaired(appContext)
 
             val replyBundle = Bundle().apply {
                 putString(KEY_REQUEST_ID, requestId)
@@ -244,7 +249,7 @@ class SilentInstallBridgeService : Service() {
             reportProgress: Boolean,
             replyTo: Messenger?
         ) {
-            if (!AdbConnectionManager.isInstallerIpcBridgeEnabled(appContext)) {
+            if (!AppPrefs.isInstallerIpcBridgeEnabled(appContext)) {
                 val msg = "Background IPC bridge is disabled in Auto TCP/IP 5555 → Package Installer Settings."
                 AdbLogStore.logError(appContext, LOG_SOURCE, "INSTALL from $callerLabel", msg, exitCode = STATUS_NOT_ALLOWED)
                 sendInstallResult(replyTo, requestId, false, STATUS_NOT_ALLOWED, null, msg)
@@ -258,7 +263,7 @@ class SilentInstallBridgeService : Service() {
                 return
             }
 
-            val callerDirectlyAllowed = AdbConnectionManager.isIpcBridgeCallerAllowed(
+            val callerDirectlyAllowed = AppPrefs.isIpcBridgeCallerAllowed(
                 context = appContext,
                 callerPackages = callerPackages,
                 targetPackageName = null
@@ -268,7 +273,7 @@ class SilentInstallBridgeService : Service() {
                 val peekedPkg = runCatching {
                     AdbPackageInstaller.peekPackageName(appContext, uris)
                 }.getOrNull()
-                val allowedByTarget = AdbConnectionManager.isIpcBridgeCallerAllowed(
+                val allowedByTarget = AppPrefs.isIpcBridgeCallerAllowed(
                     context = appContext,
                     callerPackages = callerPackages,
                     targetPackageName = peekedPkg
@@ -311,7 +316,7 @@ class SilentInstallBridgeService : Service() {
                         exitCode = 0
                     )
 
-                    val options = AdbConnectionManager.getDefaultInstallOptions(appContext)
+                    val options = AppPrefs.getDefaultInstallOptions(appContext)
 
                     var result = AdbPackageInstaller.installBundle(
                         context = appContext,
@@ -368,7 +373,7 @@ class SilentInstallBridgeService : Service() {
                         !result.awaitingUserConfirmation &&
                         !result.selfUpdateDetached
                     ) {
-                        InstallNotificationHelper.postInstallOutcome(
+                        AppNotifications.postInstallOutcome(
                             context = appContext,
                             isSuccess = result.success,
                             isUpdate = isUpdate,

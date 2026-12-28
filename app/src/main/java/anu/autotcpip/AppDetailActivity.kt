@@ -28,19 +28,18 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.radiobutton.MaterialRadioButton
 import com.google.android.material.tabs.TabLayout
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -65,8 +64,6 @@ class AppDetailActivity : AppCompatActivity() {
         val opNameLower: String = opName.lowercase(Locale.ROOT),
         val modeLower: String = mode.lowercase(Locale.ROOT)
     )
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarAppDetail: MaterialToolbar
@@ -236,7 +233,7 @@ class AppDetailActivity : AppCompatActivity() {
     private fun loadPackageAndPermissions() {
         loadPkgJob?.cancel()
         pbDetailLoading.visibility = View.VISIBLE
-        loadPkgJob = uiScope.launch {
+        loadPkgJob = lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) { readPackageDetails() }
             if (isFinishing || isDestroyed) return@launch
             pbDetailLoading.visibility = View.GONE
@@ -386,7 +383,7 @@ class AppDetailActivity : AppCompatActivity() {
             loadAppOpsJob?.cancel()
             pbDetailLoading.visibility = View.VISIBLE
             setStatus("Loading AppOps via local ADB...")
-            loadAppOpsJob = uiScope.launch {
+            loadAppOpsJob = lifecycleScope.launch {
                 val (res, liveOps) = LocalAdbCommandRunner.getAppOps(
                     context = this@AppDetailActivity,
                     packageName = targetPackageName
@@ -485,7 +482,7 @@ class AppDetailActivity : AppCompatActivity() {
         ensureLocalNetAndRun {
             setAppActionButtonsEnabled(false)
             setStatus("${if (enable) "Enabling" else "Disabling"} $targetPackageName...")
-            uiScope.launch {
+            lifecycleScope.launch {
                 val res = LocalAdbCommandRunner.setPackageEnabled(
                     context = this@AppDetailActivity,
                     packageName = targetPackageName,
@@ -520,7 +517,7 @@ class AppDetailActivity : AppCompatActivity() {
         ensureLocalNetAndRun {
             setAppActionButtonsEnabled(false)
             setStatus("Force stopping $targetPackageName...")
-            uiScope.launch {
+            lifecycleScope.launch {
                 val res = LocalAdbCommandRunner.forceStopPackage(
                     context = this@AppDetailActivity,
                     packageName = targetPackageName
@@ -580,7 +577,7 @@ class AppDetailActivity : AppCompatActivity() {
         ensureLocalNetAndRun {
             setAppActionButtonsEnabled(false)
             setStatus("Clearing cache for $targetPackageName...")
-            uiScope.launch {
+            lifecycleScope.launch {
                 val res = LocalAdbCommandRunner.clearPackageCache(
                     context = this@AppDetailActivity,
                     packageName = targetPackageName
@@ -601,7 +598,7 @@ class AppDetailActivity : AppCompatActivity() {
         ensureLocalNetAndRun {
             setAppActionButtonsEnabled(false)
             setStatus("Clearing all data for $targetPackageName...")
-            uiScope.launch {
+            lifecycleScope.launch {
                 val res = LocalAdbCommandRunner.clearPackageData(
                     context = this@AppDetailActivity,
                     packageName = targetPackageName
@@ -628,6 +625,15 @@ class AppDetailActivity : AppCompatActivity() {
             setPadding(pad, (12 * dp).toInt(), pad, 0)
         }
         val tvMsg = TextView(this).apply {
+            textSize = 14f
+            setLineSpacing(2f * dp, 1f)
+            setTextColor(
+                MaterialColors.getColor(
+                    this,
+                    com.google.android.material.R.attr.colorOnSurfaceVariant,
+                    currentTextColor
+                )
+            )
             text = when {
                 targetPackageName == packageName ->
                     "Uninstall Auto TCP/IP 5555 ($targetPackageName) for user 0? The app will close immediately."
@@ -669,7 +675,7 @@ class AppDetailActivity : AppCompatActivity() {
         ensureLocalNetAndRun {
             setAppActionButtonsEnabled(false)
             setStatus("Uninstalling $targetPackageName for user 0...")
-            uiScope.launch {
+            lifecycleScope.launch {
                 val res = LocalAdbCommandRunner.uninstallPackageForUser0(
                     context = this@AppDetailActivity,
                     packageName = targetPackageName,
@@ -692,7 +698,7 @@ class AppDetailActivity : AppCompatActivity() {
             busyKeys.add(permName)
             listAdapter.notifyDataSetChanged()
             setStatus("${if (grant) "Granting" else "Revoking"} $permName...")
-            uiScope.launch {
+            lifecycleScope.launch {
                 val res = LocalAdbCommandRunner.setRuntimePermission(
                     context = this@AppDetailActivity,
                     packageName = targetPackageName,
@@ -734,7 +740,7 @@ class AppDetailActivity : AppCompatActivity() {
             busyKeys.add(opName)
             listAdapter.notifyDataSetChanged()
             setStatus("Setting $opName -> $mode...")
-            uiScope.launch {
+            lifecycleScope.launch {
                 val res = LocalAdbCommandRunner.setAppOpMode(
                     context = this@AppDetailActivity,
                     packageName = targetPackageName,
@@ -761,7 +767,7 @@ class AppDetailActivity : AppCompatActivity() {
             .setPositiveButton("Reset") { _, _ ->
                 ensureLocalNetAndRun {
                     setStatus("Resetting AppOps for $targetPackageName...")
-                    uiScope.launch {
+                    lifecycleScope.launch {
                         val res = LocalAdbCommandRunner.resetAppOps(this@AppDetailActivity, targetPackageName)
                         if (isFinishing || isDestroyed) return@launch
                         if (res.success) {
@@ -927,20 +933,9 @@ class AppDetailActivity : AppCompatActivity() {
         val btnAction: Button
     )
 
-    override fun onStart() {
-        super.onStart()
-        MainActivity.onUiActivityStarted()
-    }
-
-    override fun onStop() {
-        MainActivity.onUiActivityStopped()
-        super.onStop()
-    }
-
     override fun onDestroy() {
         loadPkgJob?.cancel()
         loadAppOpsJob?.cancel()
-        uiScope.cancel()
         super.onDestroy()
     }
 

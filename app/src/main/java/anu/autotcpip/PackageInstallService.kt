@@ -85,7 +85,7 @@ class PackageInstallService : Service() {
             ACTION_INSTALL -> {
                 val showNotifications = intent.getBooleanExtra(
                     EXTRA_SHOW_NOTIFICATIONS,
-                    AdbConnectionManager.isInstallerSkipUiShowNotifications(applicationContext)
+                    AppPrefs.isInstallerSkipUiShowNotifications(applicationContext)
                 )
                 val useForeground = intent.getBooleanExtra(EXTRA_USE_FOREGROUND, showNotifications)
                 val uris = extractUris(intent)
@@ -232,7 +232,7 @@ class PackageInstallService : Service() {
                 ?: bundle.packageName
                 ?: bundle.displayTitle
 
-            val options = AdbConnectionManager.getDefaultInstallOptions(applicationContext)
+            val options = AppPrefs.getDefaultInstallOptions(applicationContext)
 
             if (updateProgressUi) {
                 updateProgressNotification(
@@ -266,7 +266,7 @@ class PackageInstallService : Service() {
             // Fallback to Android PackageInstaller (no root/Shizuku) when ADB isn't available
             if (!result.success &&
                 result.adbUnavailable &&
-                AdbConnectionManager.isInstallerSessionFallbackEnabled(applicationContext)
+                AppPrefs.isInstallerSessionFallbackEnabled(applicationContext)
             ) {
                 if (!packageManager.canRequestPackageInstalls()) {
                     postUnknownSourcesPermissionNotification(preInstallLabel, isUpdate)
@@ -330,7 +330,7 @@ class PackageInstallService : Service() {
                     ?: bundle.displayTitle
 
                 if (showNotifications) {
-                    InstallNotificationHelper.postInstallOutcome(
+                    AppNotifications.postInstallOutcome(
                         context = applicationContext,
                         isSuccess = true,
                         isUpdate = isUpdate,
@@ -351,7 +351,7 @@ class PackageInstallService : Service() {
                 }
             } else {
                 if (showNotifications) {
-                    InstallNotificationHelper.postInstallOutcome(
+                    AppNotifications.postInstallOutcome(
                         context = applicationContext,
                         isSuccess = false,
                         isUpdate = isUpdate,
@@ -504,7 +504,7 @@ class PackageInstallService : Service() {
         text: String,
         launchPackageName: String?
     ) {
-        InstallNotificationHelper.postInstallResult(
+        AppNotifications.postInstallResult(
             context = applicationContext,
             title = title,
             text = text,
@@ -569,7 +569,7 @@ class PackageInstallService : Service() {
     companion object {
         private const val TAG = "PackageInstallService"
         private const val PROGRESS_CHANNEL_ID = "adb_pkg_install_progress_channel"
-        private const val RESULT_CHANNEL_ID = AdbConnectionManager.INSTALLER_RESULT_CHANNEL_ID
+        private const val RESULT_CHANNEL_ID = AppNotifications.INSTALLER_RESULT_CHANNEL_ID
         private const val PROGRESS_NOTIFICATION_ID = 3001
         private const val REQ_CANCEL = 3002
 

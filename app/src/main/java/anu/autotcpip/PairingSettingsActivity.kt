@@ -12,12 +12,10 @@ import android.widget.TextView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
 import io.github.muntashirakon.adb.android.AdbMdns
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
@@ -31,8 +29,6 @@ class PairingSettingsActivity : AppCompatActivity() {
         PAIR_NOTIFICATION,
         PAIR_ACCESSIBILITY
     }
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarPairing: MaterialToolbar
@@ -130,7 +126,6 @@ class PairingSettingsActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        MainActivity.onUiActivityStarted()
         if (!AdbConnectionManager.hasLocalNetworkPermission(this)) {
             tvMdnsStatus.text = "mDNS requires Local Network permission on Android 17+."
             if (!autoRequestedLocalNet) {
@@ -149,19 +144,17 @@ class PairingSettingsActivity : AppCompatActivity() {
 
     override fun onStop() {
         stopMdnsDiscovery()
-        MainActivity.onUiActivityStopped()
         super.onStop()
     }
 
     override fun onDestroy() {
         stopMdnsDiscovery()
-        uiScope.cancel()
         super.onDestroy()
     }
 
     private fun updatePairingStatusUi() {
-        val paired = AdbConnectionManager.isPaired(this)
-        val autoPairingActive = AdbConnectionManager.isAutoPairingActive(this)
+        val paired = AppPrefs.isPaired(this)
+        val autoPairingActive = AppPrefs.isAutoPairingActive(this)
 
         tvPairingBadge.applyStatusPill(
             label = if (paired) "PAIRED" else "NOT PAIRED",
@@ -225,11 +218,11 @@ class PairingSettingsActivity : AppCompatActivity() {
     }
 
     private fun onAccessibilityPairClicked(skipNotificationPrompt: Boolean = false) {
-        if (AdbConnectionManager.isAutoPairingActive(this)) {
-            AdbConnectionManager.stopAutoPairingSession(this)
+        if (AppPrefs.isAutoPairingActive(this)) {
+            AppPrefs.stopAutoPairingSession(this)
             WirelessAdbAccessibilityService.cancelActiveAutoPairing()
-            AdbConnectionManager.cancelAutoPairingNotification(this)
-            AdbConnectionManager.setLastAccessibilityAction(this, "Auto-pairing stopped by user")
+            AppNotifications.cancelAutoPairingNotification(this)
+            AppPrefs.setLastAccessibilityAction(this, "Auto-pairing stopped by user")
             showAppToast("Auto-pairing stopped", longDuration = false)
             tvPairingResult.text = "Status: Auto-pairing stopped."
             updatePairingStatusUi()
@@ -261,8 +254,8 @@ class PairingSettingsActivity : AppCompatActivity() {
             return
         }
 
-        AdbConnectionManager.startAutoPairingSession(this, durationMs = 90_000L)
-        AdbConnectionManager.showAutoPairingNotification(
+        AppPrefs.startAutoPairingSession(this, durationMs = 90_000L)
+        AppNotifications.showAutoPairingNotification(
             this,
             "Opening Developer Options to locate Wireless debugging..."
         )
@@ -308,7 +301,7 @@ class PairingSettingsActivity : AppCompatActivity() {
         btnPairInApp.isEnabled = false
         tvPairingResult.text = "Status: Pairing with $host:$port..."
 
-        uiScope.launch {
+        lifecycleScope.launch {
             val resultMessage = withContext(Dispatchers.IO) {
                 LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
                     val manager = AdbConnectionManager.getInstance(applicationContext)
@@ -318,7 +311,7 @@ class PairingSettingsActivity : AppCompatActivity() {
                             AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", "Pairing failed (wrong code or pairing dialog closed).")
                             return@withExclusiveAdbAccess "Status: Pairing failed (wrong code or pairing dialog closed)."
                         }
-                        AdbConnectionManager.setPaired(applicationContext, true)
+                        AppPrefs.setPaired(applicationContext, true)
                         val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
                         "Status: ${setup.detail}"
                     } catch (e: Exception) {
@@ -335,7 +328,7 @@ class PairingSettingsActivity : AppCompatActivity() {
             etPairingCode.text.clear()
             btnPairInApp.isEnabled = true
 
-            if (AdbConnectionManager.isPaired(this@PairingSettingsActivity)) {
+            if (AppPrefs.isPaired(this@PairingSettingsActivity)) {
                 etPairingPort.text.clear()
             }
             updatePairingStatusUi()

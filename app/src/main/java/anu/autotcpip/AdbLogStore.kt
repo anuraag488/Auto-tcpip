@@ -63,6 +63,8 @@ object AdbLogStore {
     private var cachedEntries: ArrayDeque<AdbLogEntry>? = null
     private var flushDirty = false
     private var flushJob: Job? = null
+    private var writeGeneration: Long = 0L
+    private var lastDiskGeneration: Long = -1L
 
     fun installCrashHandler(context: Context) {
         if (!crashHandlerInstalled.compareAndSet(false, true)) return
@@ -198,7 +200,7 @@ object AdbLogStore {
         val appContext = context.applicationContext
 
         val alwaysRecord = level == LEVEL_CRASH || level == LEVEL_ERROR
-        if (!alwaysRecord && !AdbConnectionManager.isVerboseLoggingEnabled(appContext)) {
+        if (!alwaysRecord && !AppPrefs.isVerboseLoggingEnabled(appContext)) {
             return
         }
 
@@ -218,17 +220,18 @@ object AdbLogStore {
             output = clippedOutput
         )
 
-        val snapshotForImmediateWrite: List<AdbLogEntry>? = synchronized(stateLock) {
+        val immediateWrite: Pair<Long, List<AdbLogEntry>>? = synchronized(stateLock) {
             val list = getOrLoadEntriesLocked(appContext)
             list.addFirst(entry)
             while (list.size > MAX_ENTRIES) {
                 list.removeLast()
             }
+            val gen = ++writeGeneration
             if (level == LEVEL_CRASH) {
                 flushDirty = false
                 flushJob?.cancel()
                 flushJob = null
-                ArrayList(list)
+                gen to ArrayList(list)
             } else {
                 flushDirty = true
                 ensureFlushLoopRunningLocked(appContext)
@@ -236,8 +239,8 @@ object AdbLogStore {
             }
         }
 
-        if (snapshotForImmediateWrite != null) {
-            writeSnapshotToDisk(appContext, snapshotForImmediateWrite)
+        if (immediateWrite != null) {
+            writeSnapshotToDisk(appContext, immediateWrite.second, immediateWrite.first)
         }
     }
 
@@ -273,13 +276,17 @@ object AdbLogStore {
 
     fun clear(context: Context) {
         val appContext = context.applicationContext
-        synchronized(stateLock) {
+        val clearGen = synchronized(stateLock) {
             flushDirty = false
             flushJob?.cancel()
             flushJob = null
             cachedEntries = ArrayDeque()
+            ++writeGeneration
         }
         synchronized(diskLock) {
+            if (clearGen > lastDiskGeneration) {
+                lastDiskGeneration = clearGen
+            }
             runCatching {
                 File(appContext.filesDir, LOG_FILE_NAME).delete()
                 File(appContext.filesDir, "$LOG_FILE_NAME.tmp").delete()
@@ -325,7 +332,7 @@ object AdbLogStore {
             "${pi.versionName ?: "?"} (${pi.longVersionCode})"
         }.getOrDefault("unknown")
 
-        val verboseOn = AdbConnectionManager.isVerboseLoggingEnabled(appContext)
+        val verboseOn = AppPrefs.isVerboseLoggingEnabled(appContext)
         return buildString {
             appendLine("=== Auto TCP/IP 5555 Diagnostic Logs ===")
             appendLine("Exported: ${formatTimestamp(System.currentTimeMillis())}")
@@ -353,15 +360,15 @@ object AdbLogStore {
         flushJob = ioScope.launch {
             while (true) {
                 delay(FLUSH_COALESCE_MS)
-                val snapshot = synchronized(stateLock) {
+                val pending = synchronized(stateLock) {
                     if (!flushDirty) {
                         flushJob = null
                         return@launch
                     }
                     flushDirty = false
-                    cachedEntries?.let { ArrayList(it) }
+                    cachedEntries?.let { writeGeneration to ArrayList(it) }
                 } ?: return@launch
-                writeSnapshotToDisk(appContext, snapshot)
+                writeSnapshotToDisk(appContext, pending.second, pending.first)
                 val keepLooping = synchronized(stateLock) {
                     if (!flushDirty) {
                         flushJob = null
@@ -412,8 +419,10 @@ object AdbLogStore {
         }
     }
 
-    private fun writeSnapshotToDisk(context: Context, entries: List<AdbLogEntry>) {
+    private fun writeSnapshotToDisk(context: Context, entries: List<AdbLogEntry>, generation: Long) {
         synchronized(diskLock) {
+            if (generation < lastDiskGeneration) return
+            lastDiskGeneration = generation
             runCatching {
                 val arr = JSONArray()
                 for (e in entries) {

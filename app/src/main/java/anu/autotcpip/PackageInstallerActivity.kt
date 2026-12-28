@@ -17,20 +17,15 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.core.content.IntentCompat
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class PackageInstallerActivity : AppCompatActivity() {
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var tvPackageTitle: TextView
@@ -77,10 +72,10 @@ class PackageInstallerActivity : AppCompatActivity() {
                 startAdbOrFallbackInstall()
             }
         } else if (uiInitialized) {
-            if (pendingSkip != null && AdbConnectionManager.isInstallerSessionFallbackEnabled(this)) {
+            if (pendingSkip != null && AppPrefs.isInstallerSessionFallbackEnabled(this)) {
                 appendLog("Local network permission denied; handing off to Android PackageInstaller fallback...")
                 launchHeadlessInstallAndFinish(pendingSkip)
-            } else if (AdbConnectionManager.isInstallerSessionFallbackEnabled(this) && preparedBundle != null) {
+            } else if (AppPrefs.isInstallerSessionFallbackEnabled(this) && preparedBundle != null) {
                 appendLog("Local network permission denied; falling back to Android PackageInstaller (no ADB)...")
                 startSessionInstall()
             } else {
@@ -113,13 +108,13 @@ class PackageInstallerActivity : AppCompatActivity() {
         callingAppLabel = AdbPackageInstaller.resolveInstalledAppLabel(this, callingPkgName)
 
         val uris = extractUrisFromIntent(intent)
-        val skipUiEnabled = AdbConnectionManager.isInstallerSkipUi(this)
-        val skipAllPackages = AdbConnectionManager.isInstallerSkipUiAllPackages(this)
+        val skipUiEnabled = AppPrefs.isInstallerSkipUi(this)
+        val skipAllPackages = AppPrefs.isInstallerSkipUiAllPackages(this)
 
         // Fast path 1: Skip UI for ALL packages
         if (uris.isNotEmpty() && skipUiEnabled && skipAllPackages) {
             if (AdbConnectionManager.hasLocalNetworkPermission(this) ||
-                AdbConnectionManager.isInstallerSessionFallbackEnabled(this)
+                AppPrefs.isInstallerSessionFallbackEnabled(this)
             ) {
                 launchHeadlessInstallAndFinish(uris)
                 return
@@ -133,11 +128,11 @@ class PackageInstallerActivity : AppCompatActivity() {
         if (uris.isNotEmpty() &&
             skipUiEnabled &&
             !skipAllPackages &&
-            AdbConnectionManager.getInstallerSkipUiPackages(this).isNotEmpty()
+            AppPrefs.getInstallerSkipUiPackages(this).isNotEmpty()
         ) {
-            if (AdbConnectionManager.shouldSkipUiForPackage(this, callingPkgName)) {
+            if (AppPrefs.shouldSkipUiForPackage(this, callingPkgName)) {
                 if (AdbConnectionManager.hasLocalNetworkPermission(this) ||
-                    AdbConnectionManager.isInstallerSessionFallbackEnabled(this)
+                    AppPrefs.isInstallerSessionFallbackEnabled(this)
                 ) {
                     launchHeadlessInstallAndFinish(uris)
                     return
@@ -147,16 +142,16 @@ class PackageInstallerActivity : AppCompatActivity() {
                 return
             }
 
-            uiScope.launch {
+            lifecycleScope.launch {
                 val peekedPkg = runCatching {
                     AdbPackageInstaller.peekPackageName(applicationContext, uris)
                 }.getOrNull()
 
                 if (isFinishing || isDestroyed) return@launch
 
-                if (AdbConnectionManager.shouldSkipUiForPackage(this@PackageInstallerActivity, peekedPkg)) {
+                if (AppPrefs.shouldSkipUiForPackage(this@PackageInstallerActivity, peekedPkg)) {
                     if (AdbConnectionManager.hasLocalNetworkPermission(this@PackageInstallerActivity) ||
-                        AdbConnectionManager.isInstallerSessionFallbackEnabled(this@PackageInstallerActivity)
+                        AppPrefs.isInstallerSessionFallbackEnabled(this@PackageInstallerActivity)
                     ) {
                         launchHeadlessInstallAndFinish(uris)
                     } else {
@@ -284,7 +279,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     }
 
     private fun launchHeadlessInstallAndFinish(uris: List<Uri>) {
-        val showNotifications = AdbConnectionManager.isInstallerSkipUiShowNotifications(this)
+        val showNotifications = AppPrefs.isInstallerSkipUiShowNotifications(this)
         val serviceIntent = PackageInstallService.createInstallIntent(
             context = this,
             uris = ArrayList(uris),
@@ -344,11 +339,11 @@ class PackageInstallerActivity : AppCompatActivity() {
 
 
     private fun loadInstallOptionDefaults() {
-        cbPkgUsePlayStore.isChecked = AdbConnectionManager.isInstallerUsePlayStore(this)
-        cbPkgAllowDowngrade.isChecked = AdbConnectionManager.isInstallerAllowDowngrade(this)
-        cbPkgAllowTest.isChecked = AdbConnectionManager.isInstallerAllowTest(this)
-        cbPkgGrantPerms.isChecked = AdbConnectionManager.isInstallerGrantPerms(this)
-        cbPkgBypassLowSdk.isChecked = AdbConnectionManager.isInstallerBypassLowSdk(this)
+        cbPkgUsePlayStore.isChecked = AppPrefs.isInstallerUsePlayStore(this)
+        cbPkgAllowDowngrade.isChecked = AppPrefs.isInstallerAllowDowngrade(this)
+        cbPkgAllowTest.isChecked = AppPrefs.isInstallerAllowTest(this)
+        cbPkgGrantPerms.isChecked = AppPrefs.isInstallerGrantPerms(this)
+        cbPkgBypassLowSdk.isChecked = AppPrefs.isInstallerBypassLowSdk(this)
     }
 
     private fun extractUrisFromIntent(intent: Intent?): List<Uri> {
@@ -382,7 +377,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         showIndeterminateProgress("Inspecting ${uris.size} file(s)...")
         appendLog("Inspecting ${uris.size} file(s)...")
 
-        uiScope.launch {
+        lifecycleScope.launch {
             try {
                 val bundle = AdbPackageInstaller.prepareFromUris(
                     context = this@PackageInstallerActivity,
@@ -512,7 +507,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         setButtonsBusy(true, "Connecting to local ADB...")
         val options = currentInstallOptions()
 
-        activeInstallJob = uiScope.launch {
+        activeInstallJob = lifecycleScope.launch {
             val adbResult = AdbPackageInstaller.installBundle(
                 context = this@PackageInstallerActivity,
                 bundle = bundle,
@@ -533,7 +528,7 @@ class PackageInstallerActivity : AppCompatActivity() {
 
             if (!adbResult.success &&
                 adbResult.adbUnavailable &&
-                AdbConnectionManager.isInstallerSessionFallbackEnabled(this@PackageInstallerActivity)
+                AppPrefs.isInstallerSessionFallbackEnabled(this@PackageInstallerActivity)
             ) {
                 appendLog("Local ADB unavailable; falling back to Android PackageInstaller (no root/Shizuku)...")
                 setButtonsBusy(false)
@@ -577,7 +572,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         setButtonsBusy(true, "Preparing Android PackageInstaller...")
         val options = currentInstallOptions()
 
-        activeInstallJob = uiScope.launch {
+        activeInstallJob = lifecycleScope.launch {
             val sessionResult = SessionPackageInstaller.installBundle(
                 context = this@PackageInstallerActivity,
                 bundle = bundle,
@@ -707,22 +702,12 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        MainActivity.onUiActivityStarted()
-    }
-
-    override fun onStop() {
-        MainActivity.onUiActivityStopped()
-        super.onStop()
-    }
-
     override fun onDestroy() {
         val bundleToClean = preparedBundle
         preparedBundle = null
         val job = activeInstallJob
         activeInstallJob = null
-        uiScope.cancel()
+        job?.cancel()
         if (bundleToClean != null) {
             if (job != null && job.isActive) {
                 job.invokeOnCompletion { bundleToClean.cleanup() }

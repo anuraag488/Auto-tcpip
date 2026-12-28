@@ -92,7 +92,7 @@
                             android:id="@+id/cbInstallerSkipUiShowNotifications"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:paddingBottom="6dp"
+                            android:paddingVertical="4dp"
                             android:text="Show notifications (progress &amp; result)" />
 
                         <RadioGroup

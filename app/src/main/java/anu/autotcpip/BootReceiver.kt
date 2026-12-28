@@ -18,11 +18,11 @@ class BootReceiver : BroadcastReceiver() {
 
         val appContext = context.applicationContext
         DebuggingGuardManager.onBootCompleted(appContext)
-        if (!AdbConnectionManager.isStartOnBootEnabled(appContext)) return
-        AdbLogStore.logDebug(appContext, "Boot", "ACTION_BOOT_COMPLETED", "Enqueuing EnableTcpipWorker (wifiConnected=${AdbConnectionManager.isWifiConnected(appContext)}).")
+        if (!AppPrefs.isStartOnBootEnabled(appContext)) return
+        AdbLogStore.logDebug(appContext, "Boot", "ACTION_BOOT_COMPLETED", "Enqueuing EnableTcpipWorker (wifiConnected=${WifiNetworkHelper.isWifiConnected(appContext)}).")
 
-        if (!AdbConnectionManager.isWifiConnected(appContext)) {
-            AdbConnectionManager.showProgressNotification(
+        if (!WifiNetworkHelper.isWifiConnected(appContext)) {
+            AppNotifications.showProgressNotification(
                 context = appContext,
                 title = "Auto TCP/IP 5555 waiting",
                 text = "Waiting for Wi-Fi connection to enable TCP port 5555..."

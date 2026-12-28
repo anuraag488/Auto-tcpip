@@ -14,20 +14,15 @@ import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
 import androidx.core.widget.NestedScrollView
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class AdbShellActivity : AppCompatActivity() {
-
-    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var toolbarAdbShell: MaterialToolbar
@@ -66,7 +61,6 @@ class AdbShellActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        AdbLogStore.installCrashHandler(applicationContext)
         setContentView(R.layout.activity_adb_shell)
 
         rootContainer = findViewById(R.id.shellRootContainer)
@@ -148,11 +142,11 @@ class AdbShellActivity : AppCompatActivity() {
             return
         }
 
-        AdbConnectionManager.addShellCommandHistory(this, cmd)
+        AppPrefs.addShellCommandHistory(this, cmd)
         appendOutput("$ $cmd")
         btnRunShell.text = "Stop"
 
-        runningJob = uiScope.launch {
+        runningJob = lifecycleScope.launch {
             try {
                 val result = LocalAdbCommandRunner.runShellCommand(
                     context = this@AdbShellActivity,
@@ -177,7 +171,7 @@ class AdbShellActivity : AppCompatActivity() {
     }
 
     private fun showHistoryDialog() {
-        val history = AdbConnectionManager.getShellCommandHistory(this)
+        val history = AppPrefs.getShellCommandHistory(this)
         if (history.isEmpty()) {
             Toast.makeText(applicationContext, "No command history yet", Toast.LENGTH_SHORT).show()
             return
@@ -190,7 +184,7 @@ class AdbShellActivity : AppCompatActivity() {
                 etShellCommand.setSelection(selected.length)
             }
             .setNeutralButton("Clear History") { _, _ ->
-                AdbConnectionManager.clearShellCommandHistory(this)
+                AppPrefs.clearShellCommandHistory(this)
                 Toast.makeText(applicationContext, "Command history cleared", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Close", null)
@@ -233,8 +227,8 @@ class AdbShellActivity : AppCompatActivity() {
     }
 
     private fun refreshAdbBadge() {
-        uiScope.launch {
-            val open = AdbConnectionManager.isTcpipPortOpen(
+        lifecycleScope.launch {
+            val open = WifiNetworkHelper.isTcpipPortOpen(
                 context = this@AdbShellActivity,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT
             )
@@ -246,24 +240,13 @@ class AdbShellActivity : AppCompatActivity() {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        MainActivity.onUiActivityStarted()
-    }
-
     override fun onResume() {
         super.onResume()
         refreshAdbBadge()
     }
 
-    override fun onStop() {
-        MainActivity.onUiActivityStopped()
-        super.onStop()
-    }
-
     override fun onDestroy() {
         runningJob?.cancel()
-        uiScope.cancel()
         super.onDestroy()
     }
 }

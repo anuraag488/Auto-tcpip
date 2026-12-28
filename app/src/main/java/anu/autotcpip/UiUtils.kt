@@ -1,9 +1,6 @@
 package anu.autotcpip
 
 import android.app.Activity
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -23,7 +20,6 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -42,7 +38,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicInteger
 
 fun View.applyEdgeToEdgeInsets() {
     ViewCompat.setOnApplyWindowInsetsListener(this) { view, windowInsets ->
@@ -111,6 +106,7 @@ fun createOutlinedTextInput(
     context: Context,
     hint: String
 ): Pair<TextInputLayout, TextInputEditText> {
+    val cornerPx = 12f * context.resources.displayMetrics.density
     val layout = TextInputLayout(
         context,
         null,
@@ -118,6 +114,7 @@ fun createOutlinedTextInput(
     ).apply {
         this.hint = hint
         boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+        setBoxCornerRadii(cornerPx, cornerPx, cornerPx, cornerPx)
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -209,146 +206,6 @@ fun PackageManager.queryIntentActivitiesCompat(intent: Intent, flags: Long = 0L)
     }
 }
 
-/**
- * Shared notification helper for background package installs (PackageInstallService & SilentInstallBridgeService).
- */
-object InstallNotificationHelper {
-    private val nextResultNotificationId = AtomicInteger(3100)
-
-    fun postInstallResult(
-        context: Context,
-        title: String,
-        text: String,
-        launchPackageName: String? = null
-    ) {
-        val appContext = context.applicationContext
-        if (!AdbConnectionManager.hasNotificationPermission(appContext)) return
-        val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
-
-        nm.createNotificationChannel(
-            NotificationChannel(
-                AdbConnectionManager.INSTALLER_RESULT_CHANNEL_ID,
-                "ADB Package Installer Results",
-                NotificationManager.IMPORTANCE_DEFAULT
-            ).apply {
-                description = "Notifies when background package installation succeeds or fails."
-            }
-        )
-
-        val notifId = nextResultNotificationId.getAndIncrement()
-        val launchIntent = launchPackageName?.takeIf { it.isNotBlank() }?.let { pkg ->
-            appContext.packageManager.getLaunchIntentForPackage(pkg)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
-        val tapIntent = launchIntent ?: Intent(appContext, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-
-        val contentPendingIntent = PendingIntent.getActivity(
-            appContext,
-            notifId,
-            tapIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val builder = NotificationCompat.Builder(
-            appContext,
-            AdbConnectionManager.INSTALLER_RESULT_CHANNEL_ID
-        )
-            .setSmallIcon(R.drawable.ic_stat_adb)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(contentPendingIntent)
-            .setAutoCancel(true)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-
-        if (launchIntent != null) {
-            val openPendingIntent = PendingIntent.getActivity(
-                appContext,
-                notifId + 10_000,
-                launchIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            builder.addAction(android.R.drawable.ic_media_play, "Open", openPendingIntent)
-        }
-
-        nm.notify(notifId, builder.build())
-    }
-
-    fun postInstallOutcome(
-        context: Context,
-        isSuccess: Boolean,
-        isUpdate: Boolean,
-        packageName: String?,
-        fallbackLabel: String,
-        previousSnapshot: InstalledPackageSnapshot?,
-        targetVersionName: String?,
-        targetVersionCode: Long?,
-        usedFallbackSession: Boolean,
-        setPlayStoreInstaller: Boolean,
-        failureMessage: String,
-        defaultSuccessDetail: String? = null
-    ) {
-        val appContext = context.applicationContext
-        val titleLabel = if (isSuccess) {
-            AdbPackageInstaller.resolveInstalledAppLabel(appContext, packageName)
-                ?: fallbackLabel.takeIf { it.isNotBlank() }
-                ?: packageName
-                ?: "Package"
-        } else {
-            fallbackLabel.ifBlank { packageName ?: "Package" }
-        }
-
-        val title = when {
-            isSuccess && isUpdate -> "Updated $titleLabel"
-            isSuccess -> "Installed $titleLabel"
-            isUpdate -> "Update failed: $titleLabel"
-            else -> "Install failed: $titleLabel"
-        }
-
-        val detail = if (isSuccess) {
-            val installedAfter = AdbPackageInstaller.getInstalledPackageSnapshot(appContext, packageName)
-            val versionText = AdbPackageInstaller.formatVersionTransition(
-                previous = previousSnapshot,
-                newVersionName = installedAfter?.versionName ?: targetVersionName,
-                newVersionCode = installedAfter?.versionCode ?: targetVersionCode
-            )
-            buildString {
-                if (!packageName.isNullOrBlank() && !titleLabel.equals(packageName, ignoreCase = true)) {
-                    append(packageName)
-                }
-                if (!versionText.isNullOrBlank()) {
-                    if (isNotEmpty()) append(" \u2022 ")
-                    append(versionText)
-                }
-                if (usedFallbackSession) {
-                    if (isNotEmpty()) append(" \u2022 ")
-                    append("Android PackageInstaller")
-                } else if (setPlayStoreInstaller) {
-                    if (isNotEmpty()) append(" \u2022 ")
-                    append("Play Store")
-                }
-                if (isEmpty()) {
-                    append(
-                        defaultSuccessDetail
-                            ?: if (isUpdate) "Updated successfully" else "Installed successfully"
-                    )
-                }
-            }
-        } else {
-            failureMessage
-        }
-
-        postInstallResult(
-            context = appContext,
-            title = title,
-            text = detail,
-            launchPackageName = if (isSuccess) packageName else null
-        )
-    }
-}
 
 /**
  * Shared searchable multi-select app/package picker dialog with a single reused ArrayAdapter,

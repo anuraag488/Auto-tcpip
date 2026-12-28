@@ -1,6 +1,7 @@
 package anu.autotcpip
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -14,6 +15,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -21,6 +23,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -210,6 +213,7 @@ object DebuggingGuardManager {
             editor.putBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, true)
             editor.apply()
             ensureStarted(appContext)
+            WirelessAdbAccessibilityService.refreshConfiguration()
             guardScope.launch {
                 syncAccessibilityServiceState(appContext, "usb-guard-enabled", bypassCooldown = true)
             }
@@ -224,6 +228,7 @@ object DebuggingGuardManager {
             cachedUsbDebugDisabledByGuard = false
             editor.putBoolean(KEY_USB_DEBUG_DISABLED_BY_GUARD, false)
             editor.apply()
+            WirelessAdbAccessibilityService.refreshConfiguration()
             syncBackgroundWatchdogWorker(appContext)
             guardScope.launch {
                 syncAccessibilityServiceState(appContext, "usb-guard-disabled", bypassCooldown = true)
@@ -244,6 +249,7 @@ object DebuggingGuardManager {
         val cleaned = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         cachedGuardPackages = cleaned
         prefs(appContext).edit().putStringSet(KEY_USB_DEBUG_GUARD_PACKAGES, cleaned).apply()
+        WirelessAdbAccessibilityService.refreshConfiguration()
         if (isAutoManageAccessibilityEnabled(appContext)) {
             guardScope.launch {
                 syncAccessibilityServiceState(appContext, "guard-packages-updated", bypassCooldown = true)
@@ -383,7 +389,7 @@ object DebuggingGuardManager {
         val guardActive = isDisableUsbDebugForSelectedAppsEnabled(appContext) &&
             getUsbDebugGuardPackages(appContext).isNotEmpty()
         return guardActive ||
-            AdbConnectionManager.isAutoPairingActive(appContext) ||
+            AppPrefs.isAutoPairingActive(appContext) ||
             tcpipPromptAssistActive.get()
     }
 
@@ -685,7 +691,7 @@ object DebuggingGuardManager {
     }
 
     private suspend fun restoreTcpipIfConfigured(appContext: Context) {
-        if (AdbConnectionManager.waitForTcpipPortOpen(
+        if (WifiNetworkHelper.waitForTcpipPortOpen(
                 context = appContext,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
                 timeoutMs = 2_500L,
@@ -695,8 +701,13 @@ object DebuggingGuardManager {
             AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(appContext)
             return
         }
-        if (!AdbConnectionManager.isPaired(appContext)) return
-        if (!AdbConnectionManager.isWifiConnected(appContext)) return
+        val pm = appContext.getSystemService(PowerManager::class.java)
+        val km = appContext.getSystemService(KeyguardManager::class.java)
+        if ((pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)) {
+            return
+        }
+        if (!AppPrefs.isPaired(appContext)) return
+        if (!WifiNetworkHelper.isWifiConnected(appContext)) return
         if (!AdbConnectionManager.hasLocalNetworkPermission(appContext)) return
         val req = OneTimeWorkRequestBuilder<EnableTcpipWorker>()
             .addTag(EnableTcpipWorker.WORK_TAG)
@@ -863,11 +874,18 @@ object DebuggingGuardManager {
         val needWatchdog = isAutoDisableAuthTimeoutEnabled(appContext) ||
             (isAutoManageAccessibilityEnabled(appContext) && isAccessibilityServiceNeeded(appContext))
         if (needWatchdog) {
-            val req = PeriodicWorkRequestBuilder<AccessibilityMonitorWorker>(15, TimeUnit.MINUTES)
+            val constraints = Constraints.Builder()
+                .setRequiresBatteryNotLow(true)
+                .build()
+            val req = PeriodicWorkRequestBuilder<AccessibilityMonitorWorker>(
+                2, TimeUnit.HOURS,
+                30, TimeUnit.MINUTES
+            )
+                .setConstraints(constraints)
                 .build()
             wm.enqueueUniquePeriodicWork(
                 ACCESSIBILITY_WATCHDOG_WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 req
             )
         } else {
