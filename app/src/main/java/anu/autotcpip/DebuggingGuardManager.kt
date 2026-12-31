@@ -237,7 +237,6 @@ object DebuggingGuardManager {
             synchronized(jobLock) {
                 pendingGuardDisableJob?.cancel()
                 pendingBackgroundReenableJob?.cancel()
-                pendingScreenOffReenableJob?.cancel()
                 pendingUnlockGuardJob?.cancel()
             }
             cachedUsbDebugDisabledByGuard = false
@@ -287,6 +286,11 @@ object DebuggingGuardManager {
     fun setReenableUsbDebugOnScreenOffEnabled(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
         prefs(appContext).edit().putBoolean(KEY_REENABLE_USB_DEBUG_SCREEN_OFF, enabled).apply()
+        if (!enabled) {
+            synchronized(jobLock) {
+                pendingScreenOffReenableJob?.cancel()
+            }
+        }
         ensureStarted(appContext)
     }
 
@@ -836,7 +840,6 @@ object DebuggingGuardManager {
                             pendingUnlockGuardJob?.cancel()
                         }
                         if (isReenableUsbDebugOnScreenOffEnabled(appContext) &&
-                            isUsbDebugDisabledByGuard(appContext) &&
                             !isUsbDebuggingEnabled(appContext)
                         ) {
                             synchronized(jobLock) {

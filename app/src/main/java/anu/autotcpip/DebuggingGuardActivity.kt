@@ -216,7 +216,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
             if (updatingUi) return@setOnCheckedChangeListener
             DebuggingGuardManager.setReenableUsbDebugOnScreenOffEnabled(this, isChecked)
             tvGuardStatus.text = if (isChecked) {
-                "Status: USB debugging disabled by App Guard will re-enable when the screen turns off."
+                "Status: USB debugging will automatically re-enable when the screen turns off (even if disabled manually)."
             } else {
                 "Status: Screen-off USB debugging re-enable disabled."
             }

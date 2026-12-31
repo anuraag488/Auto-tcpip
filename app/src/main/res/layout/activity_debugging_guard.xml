@@ -430,22 +430,21 @@
                             android:text="Turns USB debugging back on after a guarded app moves to the background."
                             android:textAppearance="?attr/textAppearanceBodySmall"
                             android:textColor="?attr/colorOnSurfaceVariant" />
-
-                        <com.google.android.material.materialswitch.MaterialSwitch
-                            android:id="@+id/swReenableUsbDebugScreenOff"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:paddingVertical="2dp"
-                            android:text="Re-enable USB debugging when screen turns off" />
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:text="Only re-enables USB debugging when it was turned off by App Guard, and restores TCP/IP 5555 if on Wi-Fi."
-                            android:textAppearance="?attr/textAppearanceBodySmall"
-                            android:textColor="?attr/colorOnSurfaceVariant" />
                     </LinearLayout>
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/swReenableUsbDebugScreenOff"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingVertical="4dp"
+                        android:text="Re-enable USB debugging when screen turns off" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Automatically re-enables USB debugging whenever the screen turns off (even if disabled manually), and restores TCP/IP 5555 if already set for this boot."
+                        android:textAppearance="?attr/textAppearanceBodySmall"
+                        android:textColor="?attr/colorOnSurfaceVariant" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
