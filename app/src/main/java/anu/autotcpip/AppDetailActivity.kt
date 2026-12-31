@@ -276,7 +276,7 @@ class AppDetailActivity : AppCompatActivity() {
     )
 
     private fun readPackageDetails(): LoadedPkgDetails? {
-        val pm = packageManager
+        val pm = applicationContext.packageManager
         val flags = PackageManager.GET_PERMISSIONS or
             PackageManager.MATCH_DISABLED_COMPONENTS or
             PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
@@ -863,6 +863,9 @@ class AppDetailActivity : AppCompatActivity() {
 
     private inner class DetailListAdapter : BaseAdapter() {
         private val inflater = LayoutInflater.from(this@AppDetailActivity)
+        private val colorOk = ContextCompat.getColor(this@AppDetailActivity, R.color.status_ok_fg)
+        private val colorOff = ContextCompat.getColor(this@AppDetailActivity, R.color.status_off_fg)
+        private val colorNeutral = ContextCompat.getColor(this@AppDetailActivity, R.color.status_neutral_fg)
 
         override fun getCount(): Int = if (showingAppOps) filteredAppOps.size else filteredPerms.size
         override fun getItem(position: Int): Any =
@@ -887,9 +890,9 @@ class AppDetailActivity : AppCompatActivity() {
                 holder.tvState.text = "MODE: ${item.mode.uppercase(Locale.ROOT)}"
                 holder.tvState.setTextColor(
                     when (item.mode.lowercase(Locale.ROOT)) {
-                        "allow", "foreground" -> ContextCompat.getColor(this@AppDetailActivity, R.color.status_ok_fg)
-                        "ignore", "deny" -> ContextCompat.getColor(this@AppDetailActivity, R.color.status_off_fg)
-                        else -> ContextCompat.getColor(this@AppDetailActivity, R.color.status_neutral_fg)
+                        "allow", "foreground" -> colorOk
+                        "ignore", "deny" -> colorOff
+                        else -> colorNeutral
                     }
                 )
                 holder.btnAction.isEnabled = !busy
@@ -902,13 +905,7 @@ class AppDetailActivity : AppCompatActivity() {
                 holder.tvTitle.text = item.shortName
                 holder.tvSubtitle.text = item.name
                 holder.tvState.text = "${item.protectionLabel} • ${if (item.isGranted) "GRANTED" else "NOT GRANTED"}"
-                holder.tvState.setTextColor(
-                    if (item.isGranted) {
-                        ContextCompat.getColor(this@AppDetailActivity, R.color.status_ok_fg)
-                    } else {
-                        ContextCompat.getColor(this@AppDetailActivity, R.color.status_off_fg)
-                    }
-                )
+                holder.tvState.setTextColor(if (item.isGranted) colorOk else colorOff)
                 holder.btnAction.isEnabled = !busy
                 holder.btnAction.text = when {
                     busy -> "..."

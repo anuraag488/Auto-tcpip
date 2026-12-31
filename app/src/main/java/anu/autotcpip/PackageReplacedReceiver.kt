@@ -14,6 +14,9 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         Log.i(TAG, "MY_PACKAGE_REPLACED received for ${appContext.packageName}")
 
+        val pendingResult = if (DebuggingGuardManager.needsBootOrUpdateSync(appContext)) goAsync() else null
+        DebuggingGuardManager.onAppUpdated(appContext, pendingResult)
+
         // Clean up any staged temp files left behind when the previous process was killed mid-update
         runCatching {
             File(appContext.cacheDir, "installer_tmp").deleteRecursively()

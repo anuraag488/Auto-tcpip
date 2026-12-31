@@ -17,7 +17,8 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
 
         val appContext = context.applicationContext
-        DebuggingGuardManager.onBootCompleted(appContext)
+        val pendingResult = if (DebuggingGuardManager.needsBootOrUpdateSync(appContext)) goAsync() else null
+        DebuggingGuardManager.onBootCompleted(appContext, pendingResult)
         if (!AppPrefs.isStartOnBootEnabled(appContext)) return
         AdbLogStore.logDebug(appContext, "Boot", "ACTION_BOOT_COMPLETED", "Enqueuing EnableTcpipWorker (wifiConnected=${WifiNetworkHelper.isWifiConnected(appContext)}).")
 
@@ -50,4 +51,3 @@ class BootReceiver : BroadcastReceiver() {
         )
     }
 }
-

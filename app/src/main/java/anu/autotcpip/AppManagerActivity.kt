@@ -133,7 +133,7 @@ class AppManagerActivity : AppCompatActivity() {
         app: ApplicationInfo,
         isLaunchable: Boolean
     ): ManagedAppItem {
-        val pm = packageManager
+        val pm = applicationContext.packageManager
         val isSys = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0
         val isUpdatedSys = (app.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
         val label = runCatching { pm.getApplicationLabel(app).toString().trim() }
@@ -167,7 +167,7 @@ class AppManagerActivity : AppCompatActivity() {
     }
 
     private fun queryAllInstalledApps(): List<ManagedAppItem> {
-        val pm = packageManager
+        val pm = applicationContext.packageManager
         val flags = (PackageManager.MATCH_DISABLED_COMPONENTS or
             PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS).toLong()
 
@@ -191,7 +191,7 @@ class AppManagerActivity : AppCompatActivity() {
     }
 
     private fun querySingleInstalledApp(pkgName: String): ManagedAppItem? {
-        val pm = packageManager
+        val pm = applicationContext.packageManager
         val flags = (PackageManager.MATCH_DISABLED_COMPONENTS or
             PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS).toLong()
         val app = runCatching { pm.getApplicationInfoCompat(pkgName, flags) }.getOrNull() ?: return null
@@ -319,6 +319,8 @@ class AppManagerActivity : AppCompatActivity() {
 
     private inner class AppListAdapter : BaseAdapter() {
         private val inflater = LayoutInflater.from(this@AppManagerActivity)
+        private val colorOk = ContextCompat.getColor(this@AppManagerActivity, R.color.status_ok_fg)
+        private val colorOff = ContextCompat.getColor(this@AppManagerActivity, R.color.status_off_fg)
 
         override fun getCount(): Int = filteredApps.size
         override fun getItem(position: Int): ManagedAppItem = filteredApps[position]
@@ -347,13 +349,7 @@ class AppManagerActivity : AppCompatActivity() {
             }
             val launchTag = if (item.isLaunchable) "Launchable" else "No launcher"
             holder.tvMeta.text = "$typeTag • $launchTag • ${item.enabledStateLabel}"
-            holder.tvMeta.setTextColor(
-                if (item.isEnabled) {
-                    ContextCompat.getColor(this@AppManagerActivity, R.color.status_ok_fg)
-                } else {
-                    ContextCompat.getColor(this@AppManagerActivity, R.color.status_off_fg)
-                }
-            )
+            holder.tvMeta.setTextColor(if (item.isEnabled) colorOk else colorOff)
 
             holder.btnToggle.isEnabled = !isBusy
             holder.btnToggle.text = when {

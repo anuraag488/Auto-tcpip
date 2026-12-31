@@ -1,5 +1,6 @@
 package anu.autotcpip
 
+import android.os.SystemClock
 import android.util.Log
 import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.CoroutineScope
@@ -194,7 +195,7 @@ class AdbShellSession(
             collected.joinToString("\n").trim()
         }
         if (result == null) {
-            runCatching { stream.close() }
+            close()
             throw IOException("Timed out after ${timeoutMs / 1000}s waiting for: $command")
         }
         return result
@@ -228,20 +229,20 @@ class AdbShellSession(
             false
         }
         if (readySeen != true) {
-            runCatching { stream.close() }
+            close()
             throw IOException("Timed out waiting for shell ready before: $command")
         }
 
         val collected = ArrayList<String>()
         var doneSeenEarly = false
-        val lastProgressAt = AtomicLong(System.currentTimeMillis())
+        val lastProgressAt = AtomicLong(SystemClock.elapsedRealtime())
 
         val watchdog: Job = ioScope.launch {
             while (isActive) {
                 delay(2_000L)
-                if (System.currentTimeMillis() - lastProgressAt.get() > inactivityTimeoutMs) {
+                if (SystemClock.elapsedRealtime() - lastProgressAt.get() > inactivityTimeoutMs) {
                     Log.w(TAG, "Stream write watchdog triggered for: $command")
-                    runCatching { stream.close() }
+                    close()
                     break
                 }
             }
@@ -277,13 +278,13 @@ class AdbShellSession(
                     if (read == 0) continue
 
                     out.write(buf, 0, read)
-                    lastProgressAt.set(System.currentTimeMillis())
+                    lastProgressAt.set(SystemClock.elapsedRealtime())
                     remaining -= read
                     onBytesWritten(read)
                 }
             }
             out.flush()
-            lastProgressAt.set(System.currentTimeMillis())
+            lastProgressAt.set(SystemClock.elapsedRealtime())
             if (remaining > 0L) {
                 throw IOException("Unexpected EOF while streaming ($remaining bytes short).")
             }
@@ -306,7 +307,7 @@ class AdbShellSession(
             collected.joinToString("\n").trim()
         }
         if (output == null) {
-            runCatching { stream.close() }
+            close()
             throw IOException("Timed out waiting for completion of: $command")
         }
         return output
@@ -315,8 +316,8 @@ class AdbShellSession(
     override fun close() {
         alive.set(false)
         runCatching { stream.close() }
-        ioScope.cancel()
         linesChannel.close()
+        ioScope.cancel()
     }
 
     companion object {

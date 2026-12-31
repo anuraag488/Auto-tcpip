@@ -2,7 +2,13 @@
 <resources>
     <style name="Theme.AutoTcpip" parent="Theme.Material3.DayNight.NoActionBar">
         <item name="colorPrimary">@color/seed_primary</item>
+        <item name="colorOnPrimary">@color/seed_on_primary</item>
+        <item name="colorPrimaryContainer">@color/seed_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/seed_on_primary_container</item>
         <item name="colorSecondary">@color/seed_secondary</item>
+        <item name="colorOnSecondary">@color/seed_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/seed_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/seed_on_secondary_container</item>
         <item name="android:windowBackground">?attr/colorSurface</item>
     </style>
 </resources>

@@ -30,8 +30,14 @@ class AdbPairingService : Service() {
     private lateinit var notificationManager: NotificationManager
 
     private var adbMdns: AdbMdns? = null
+    @Volatile
     private var discoveredHost: String? = null
+
+    @Volatile
     private var discoveredPort: Int = -1
+
+    @Volatile
+    private var latestStartId: Int = -1
     private val pairingInProgress = AtomicBoolean(false)
 
     override fun onCreate() {
@@ -41,10 +47,11 @@ class AdbPairingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_START -> startDiscovery()
-            ACTION_SUBMIT_CODE -> handlePairingCode(intent)
-            ACTION_STOP -> stopSelf()
+            ACTION_SUBMIT_CODE -> handlePairingCode(intent, startId)
+            ACTION_STOP -> stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -87,7 +94,7 @@ class AdbPairingService : Service() {
         }.also { it.start() }
     }
 
-    private fun handlePairingCode(intent: Intent) {
+    private fun handlePairingCode(intent: Intent, startId: Int) {
         if (!pairingInProgress.compareAndSet(false, true)) return
         val code = RemoteInput.getResultsFromIntent(intent)
             ?.getCharSequence(KEY_PAIRING_CODE)
@@ -100,7 +107,7 @@ class AdbPairingService : Service() {
         if (code.isNullOrEmpty() || host.isNullOrEmpty() || port <= 0) {
             pairingInProgress.set(false)
             postFinalNotification("Pairing failed", "Missing pairing code or port.")
-            stopSelf()
+            stopSelf(startId)
             return
         }
 
@@ -142,7 +149,7 @@ class AdbPairingService : Service() {
                 postFinalNotification("Pairing error", e.message ?: "Unknown error")
             } finally {
                 pairingInProgress.set(false)
-                stopSelf()
+                stopSelf(latestStartId)
             }
         }
     }
@@ -247,7 +254,7 @@ class AdbPairingService : Service() {
 
     override fun onTimeout(startId: Int) {
         postFinalNotification("Pairing timed out", "Restart pairing from the app to try again.")
-        stopSelf()
+        stopSelf(startId)
     }
 
     override fun onDestroy() {

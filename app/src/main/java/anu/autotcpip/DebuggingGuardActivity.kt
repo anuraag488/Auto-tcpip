@@ -274,7 +274,6 @@ class DebuggingGuardActivity : AppCompatActivity() {
             }
         }
 
-        registerLiveUiObserver()
         refreshAllStates()
     }
 
@@ -318,6 +317,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
     }
 
     private fun registerLiveUiObserver() {
+        if (settingsObserver != null) return
         val observer = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 mainHandler.removeCallbacks(pendingRefreshRunnable)
@@ -414,17 +414,31 @@ class DebuggingGuardActivity : AppCompatActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        refreshAllStates()
-    }
-
-    override fun onDestroy() {
+    private fun unregisterLiveUiObserver() {
         settingsObserver?.let {
             runCatching { contentResolver.unregisterContentObserver(it) }
         }
         settingsObserver = null
         mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        registerLiveUiObserver()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshAllStates()
+    }
+
+    override fun onStop() {
+        unregisterLiveUiObserver()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        unregisterLiveUiObserver()
         super.onDestroy()
     }
 }

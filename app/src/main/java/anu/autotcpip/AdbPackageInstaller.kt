@@ -944,7 +944,7 @@ object AdbPackageInstaller {
                 manager = manager,
                 connectTimeoutMs = CONNECT_TIMEOUT_MS,
                 mdnsTimeoutMs = 10_000L,
-                wifiEnableDelayMs = 3_500L,
+                wifiEnableDelayMs = 900L,
                 tcpipWaitTimeoutMs = 8_000L,
                 notifyGuardExternalReenable = !shouldRestoreUsbDebug,
                 onStep = onLog
@@ -1433,13 +1433,11 @@ object AdbPackageInstaller {
     ) {
         runCatching {
             if (AdbConnectionManager.connectToEndpoint(context, manager, endpoint, 4_000L, 4_000L)) {
-                AdbConnectionManager.openStreamWithTimeout(
+                AdbConnectionManager.execOverConnectedManagerWithTimeout(
                     manager = manager,
-                    service = "exec:cmd package install-abandon $sessionId",
+                    command = "cmd package install-abandon $sessionId",
                     timeoutMs = 3_000L
-                )?.use { stream ->
-                    AdbConnectionManager.readStreamText(stream)
-                }
+                )
             }
         }
     }

@@ -12,11 +12,13 @@ import androidx.core.content.ContextCompat
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import io.github.muntashirakon.adb.AdbStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
@@ -197,6 +199,21 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 .any { it.equals(full, ignoreCase = true) || it.equals(short, ignoreCase = true) }
         }
 
+        private fun readOtherAccessibilityServices(appContext: Context, full: String, short: String): MutableList<String> {
+            val current = Settings.Secure.getString(
+                appContext.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty()
+            return current.split(':')
+                .map { it.trim() }
+                .filter {
+                    it.isNotEmpty() &&
+                        !it.equals(full, ignoreCase = true) &&
+                        !it.equals(short, ignoreCase = true)
+                }
+                .toMutableList()
+        }
+
         fun setAccessibilityServiceEnabledViaSecureSettings(
             context: Context,
             enable: Boolean
@@ -209,20 +226,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                     val component = ComponentName(appContext, WirelessAdbAccessibilityService::class.java)
                     val full = component.flattenToString()
                     val short = component.flattenToShortString()
-
-                    val current = Settings.Secure.getString(
-                        appContext.contentResolver,
-                        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-                    ).orEmpty()
-
-                    val services = current.split(':')
-                        .map { it.trim() }
-                        .filter {
-                            it.isNotEmpty() &&
-                                !it.equals(full, ignoreCase = true) &&
-                                !it.equals(short, ignoreCase = true)
-                        }
-                        .toMutableList()
+                    val services = readOtherAccessibilityServices(appContext, full, short)
 
                     if (enable) {
                         services.add(full)
@@ -250,6 +254,58 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 }.onFailure { err ->
                     Log.w(TAG, "Failed updating accessibility service setting: ${err.message}")
                 }.getOrDefault(false)
+            }
+        }
+
+        suspend fun setAccessibilityServiceEnabledWithBounce(
+            context: Context,
+            enable: Boolean,
+            bounceIfAlreadyListed: Boolean = false
+        ): Boolean = withContext(Dispatchers.IO) {
+            val appContext = context.applicationContext
+            if (!hasWriteSecureSettings(appContext)) return@withContext false
+
+            if (enable && bounceIfAlreadyListed) {
+                synchronized(accessibilitySettingsLock) {
+                    runCatching {
+                        val component = ComponentName(appContext, WirelessAdbAccessibilityService::class.java)
+                        val others = readOtherAccessibilityServices(
+                            appContext,
+                            component.flattenToString(),
+                            component.flattenToShortString()
+                        )
+                        Settings.Secure.putString(
+                            appContext.contentResolver,
+                            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                            others.joinToString(":")
+                        )
+                    }
+                }
+                delay(400L)
+            }
+            setAccessibilityServiceEnabledViaSecureSettings(appContext, enable)
+        }
+
+        internal suspend fun execOverConnectedManagerWithTimeout(
+            manager: AbsAdbConnectionManager,
+            command: String,
+            timeoutMs: Long = 3_500L
+        ): String? {
+            val stream = openStreamWithTimeout(manager, "exec:$command", timeoutMs) ?: return null
+            val readJob = ioWatchdogScope.async {
+                runCatching { stream.use { readStreamText(it) } }.getOrNull()
+            }
+            return try {
+                val res = withTimeoutOrNull(timeoutMs) { readJob.await() }
+                if (res == null) {
+                    runCatching { stream.close() }
+                    readJob.cancel()
+                }
+                res
+            } catch (e: CancellationException) {
+                runCatching { stream.close() }
+                readJob.cancel()
+                throw e
             }
         }
 
@@ -283,13 +339,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
 
             if (connectedManager != null && connectedManager.isConnected()) {
-                runCatching {
-                    connectedManager.openStream("exec:settings put global adb_enabled 1").use { stream ->
-                        readStreamText(stream)
-                    }
-                }.onFailure { err ->
-                    Log.w(TAG, "Failed setting adb_enabled=1 over connected ADB: ${err.message}")
-                }
+                execOverConnectedManagerWithTimeout(connectedManager, "settings put global adb_enabled 1")
                 if (isAdbEnabled(appContext)) {
                     if (notifyGuardExternalReenable) {
                         DebuggingGuardManager.onUsbDebuggingReenabledExternally(appContext)
@@ -394,13 +444,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
 
             if (connectedManager != null && connectedManager.isConnected()) {
-                runCatching {
-                    connectedManager.openStream("exec:settings put global adb_wifi_enabled 0").use { stream ->
-                        readStreamText(stream)
-                    }
-                }.onFailure { err ->
-                    Log.w(TAG, "Failed disabling adb_wifi_enabled over connected ADB: ${err.message}")
-                }
+                execOverConnectedManagerWithTimeout(connectedManager, "settings put global adb_wifi_enabled 0")
                 if (!DebuggingGuardManager.isWirelessDebuggingEnabled(appContext)) {
                     AdbLogStore.logInfo(
                         appContext,
@@ -438,28 +482,32 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         ): String {
             val appContext = context.applicationContext
             val streamRef = AtomicReference<AdbStream?>(null)
-            val sendJob = ioWatchdogScope.async {
-                runCatching {
+            val sendDone = CompletableDeferred<String>()
+            val sendJob = ioWatchdogScope.launch {
+                val result = runCatching {
                     val stream = manager.openStream("tcpip:$port")
                     streamRef.set(stream)
                     stream.use { s -> readStreamText(s) }
                 }.getOrDefault("")
+                sendDone.complete(result)
             }
 
             return try {
                 val deadline = SystemClock.elapsedRealtime() + timeoutMs
-                while (sendJob.isActive && SystemClock.elapsedRealtime() < deadline) {
-                    delay(250L)
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    val remaining = deadline - SystemClock.elapsedRealtime()
+                    val finished = withTimeoutOrNull(minOf(250L, remaining)) { sendDone.await() }
+                    if (finished != null) return finished
                     if (WifiNetworkHelper.isTcpipPortOpen(appContext, port, timeoutMs = 200)) break
                 }
 
-                if (sendJob.isActive) {
+                if (!sendDone.isCompleted) {
                     runCatching { streamRef.get()?.close() }
                     runCatching { manager.disconnect() }
                     sendJob.cancel()
                     ""
                 } else {
-                    runCatching { sendJob.await() }.getOrDefault("")
+                    sendDone.await()
                 }
             } catch (e: CancellationException) {
                 runCatching { streamRef.get()?.close() }
@@ -475,9 +523,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 try {
                     val tcp = LocalAdbEndpoint.Tcp("127.0.0.1", DEFAULT_TCPIP_PORT)
                     if (connectToEndpoint(appContext, manager, tcp, connectTimeoutMs = 4_000L, mdnsDiscoveryTimeoutMs = 4_000L)) {
-                        openStreamWithTimeout(manager, "exec:$command", timeoutMs = 3_000L)?.use { stream ->
-                            readStreamText(stream)
-                        }
+                        execOverConnectedManagerWithTimeout(manager, command, timeoutMs = 3_000L)
                     }
                 } finally {
                     runCatching { manager.disconnect() }
@@ -580,7 +626,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             manager: AbsAdbConnectionManager,
             connectTimeoutMs: Long = 10_000L,
             mdnsTimeoutMs: Long = 9_000L,
-            wifiEnableDelayMs: Long = 3_000L,
+            wifiEnableDelayMs: Long = 800L,
             tcpipWaitTimeoutMs: Long = 6_000L,
             notifyGuardExternalReenable: Boolean = true,
             onStep: ((String) -> Unit)? = null

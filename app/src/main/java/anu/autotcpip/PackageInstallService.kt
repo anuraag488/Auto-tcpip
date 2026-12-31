@@ -47,6 +47,7 @@ class PackageInstallService : Service() {
     private val pendingQueue = ArrayDeque<QueuedInstall>()
     private var workerJob: Job? = null
     private var lastStartId: Int = 0
+    @Volatile
     private var lastProgressNotifyMs: Long = 0L
     @Volatile
     private var isForegroundActive: Boolean = false

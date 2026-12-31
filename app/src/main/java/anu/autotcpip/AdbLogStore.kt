@@ -61,10 +61,19 @@ object AdbLogStore {
     private val crashHandlerInstalled = AtomicBoolean(false)
 
     private var cachedEntries: ArrayDeque<AdbLogEntry>? = null
+    private var diskLoaded = false
+    private var preloadJob: Job? = null
     private var flushDirty = false
     private var flushJob: Job? = null
     private var writeGeneration: Long = 0L
     private var lastDiskGeneration: Long = -1L
+
+    fun preloadAsync(context: Context) {
+        val appContext = context.applicationContext
+        synchronized(stateLock) {
+            ensurePreloadStartedLocked(appContext)
+        }
+    }
 
     fun installCrashHandler(context: Context) {
         if (!crashHandlerInstalled.compareAndSet(false, true)) return
@@ -221,20 +230,30 @@ object AdbLogStore {
         )
 
         val immediateWrite: Pair<Long, List<AdbLogEntry>>? = synchronized(stateLock) {
-            val list = getOrLoadEntriesLocked(appContext)
-            list.addFirst(entry)
-            while (list.size > MAX_ENTRIES) {
-                list.removeLast()
-            }
-            val gen = ++writeGeneration
             if (level == LEVEL_CRASH) {
+                val list = getOrLoadEntriesLocked(appContext)
+                list.addFirst(entry)
+                while (list.size > MAX_ENTRIES) {
+                    list.removeLast()
+                }
+                val gen = ++writeGeneration
                 flushDirty = false
                 flushJob?.cancel()
                 flushJob = null
                 gen to ArrayList(list)
             } else {
+                val list = cachedEntries ?: ArrayDeque<AdbLogEntry>().also { cachedEntries = it }
+                list.addFirst(entry)
+                while (list.size > MAX_ENTRIES) {
+                    list.removeLast()
+                }
+                ++writeGeneration
                 flushDirty = true
-                ensureFlushLoopRunningLocked(appContext)
+                if (diskLoaded) {
+                    ensureFlushLoopRunningLocked(appContext)
+                } else {
+                    ensurePreloadStartedLocked(appContext)
+                }
                 null
             }
         }
@@ -260,6 +279,7 @@ object AdbLogStore {
 
     fun getCachedStatsOrNull(): AdbLogStats? {
         return synchronized(stateLock) {
+            if (!diskLoaded) return@synchronized null
             cachedEntries?.let { computeStats(it) }
         }
     }
@@ -277,19 +297,23 @@ object AdbLogStore {
     fun clear(context: Context) {
         val appContext = context.applicationContext
         val clearGen = synchronized(stateLock) {
+            preloadJob?.cancel()
+            preloadJob = null
+            diskLoaded = true
             flushDirty = false
             flushJob?.cancel()
             flushJob = null
             cachedEntries = ArrayDeque()
             ++writeGeneration
         }
-        synchronized(diskLock) {
-            if (clearGen > lastDiskGeneration) {
+        ioScope.launch {
+            synchronized(diskLock) {
+                if (clearGen < lastDiskGeneration) return@synchronized
                 lastDiskGeneration = clearGen
-            }
-            runCatching {
-                File(appContext.filesDir, LOG_FILE_NAME).delete()
-                File(appContext.filesDir, "$LOG_FILE_NAME.tmp").delete()
+                runCatching {
+                    File(appContext.filesDir, LOG_FILE_NAME).delete()
+                    File(appContext.filesDir, "$LOG_FILE_NAME.tmp").delete()
+                }
             }
         }
     }
@@ -355,6 +379,33 @@ object AdbLogStore {
         }
     }
 
+    private fun ensurePreloadStartedLocked(appContext: Context) {
+        if (diskLoaded || preloadJob?.isActive == true) return
+        preloadJob = ioScope.launch {
+            val fromDisk = readEntriesFromDisk(appContext)
+            synchronized(stateLock) {
+                if (!diskLoaded) {
+                    val existing = cachedEntries
+                    val merged = ArrayDeque<AdbLogEntry>()
+                    if (existing != null) {
+                        for (e in existing) {
+                            if (merged.size < MAX_ENTRIES) merged.addLast(e)
+                        }
+                    }
+                    for (e in fromDisk) {
+                        if (merged.size < MAX_ENTRIES) merged.addLast(e)
+                    }
+                    cachedEntries = merged
+                    diskLoaded = true
+                }
+                preloadJob = null
+                if (flushDirty) {
+                    ensureFlushLoopRunningLocked(appContext)
+                }
+            }
+        }
+    }
+
     private fun ensureFlushLoopRunningLocked(appContext: Context) {
         if (flushJob?.isActive == true) return
         flushJob = ioScope.launch {
@@ -383,10 +434,23 @@ object AdbLogStore {
     }
 
     private fun getOrLoadEntriesLocked(context: Context): ArrayDeque<AdbLogEntry> {
-        cachedEntries?.let { return it }
-        val loaded = ArrayDeque(readEntriesFromDisk(context))
-        cachedEntries = loaded
-        return loaded
+        if (diskLoaded) {
+            return cachedEntries ?: ArrayDeque<AdbLogEntry>().also { cachedEntries = it }
+        }
+        val fromDisk = readEntriesFromDisk(context)
+        val existing = cachedEntries
+        val merged = ArrayDeque<AdbLogEntry>()
+        if (existing != null) {
+            for (e in existing) {
+                if (merged.size < MAX_ENTRIES) merged.addLast(e)
+            }
+        }
+        for (e in fromDisk) {
+            if (merged.size < MAX_ENTRIES) merged.addLast(e)
+        }
+        cachedEntries = merged
+        diskLoaded = true
+        return merged
     }
 
     private fun readEntriesFromDisk(context: Context): List<AdbLogEntry> {
@@ -451,4 +515,3 @@ object AdbLogStore {
         }
     }
 }
-

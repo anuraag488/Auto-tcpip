@@ -76,6 +76,7 @@
                     <TextView
                         android:id="@+id/tvShellAdbBadge"
                         android:layout_width="wrap_content"
+                        android:maxLines="1"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:background="@drawable/bg_status_pill_neutral"
@@ -104,7 +105,7 @@
                         android:layout_height="wrap_content"
                         android:fontFamily="monospace"
                         android:imeOptions="actionSend"
-                        android:inputType="textNoSuggestions|textMultiLine"
+                        android:inputType="textNoSuggestions"
                         android:maxLines="3"
                         android:textSize="13sp" />
                 </com.google.android.material.textfield.TextInputLayout>
@@ -309,7 +310,7 @@
                 <TextView
                     android:id="@+id/tvShellOutput"
                     android:layout_width="match_parent"
-                    android:layout_height="match_parent"
+                    android:layout_height="wrap_content"
                     android:background="@drawable/bg_terminal_box"
                     android:fontFamily="monospace"
                     android:padding="12dp"

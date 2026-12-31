@@ -384,7 +384,7 @@ object LocalAdbCommandRunner {
             manager = manager,
             connectTimeoutMs = CONNECT_TIMEOUT_MS,
             mdnsTimeoutMs = 9_000L,
-            wifiEnableDelayMs = 3_000L,
+            wifiEnableDelayMs = 900L,
             tcpipWaitTimeoutMs = 6_000L,
             onStep = { step -> AdbLogStore.logDebug(appContext, source, "connectLocalAdb", step) }
         ) ?: return null
@@ -623,4 +623,3 @@ object LocalAdbCommandRunner {
         "QUERY_ALL_PACKAGES"
     )
 }
-

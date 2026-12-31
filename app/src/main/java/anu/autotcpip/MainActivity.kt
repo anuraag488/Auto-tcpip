@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
@@ -49,6 +50,7 @@ class MainActivity : AppCompatActivity() {
     private var statusJob: Job? = null
     private var activeWorkLiveData: LiveData<WorkInfo?>? = null
     private var activeWorkObserver: Observer<WorkInfo?>? = null
+    private var observedWorkId: UUID? = null
 
     private val requestLocalNetworkPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -127,12 +129,22 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, DebuggingGuardActivity::class.java))
         }
 
-        if (savedInstanceState == null &&
+        val restoredId = savedInstanceState?.getString(STATE_OBSERVED_WORK_ID)?.let {
+            runCatching { UUID.fromString(it) }.getOrNull()
+        }
+        if (restoredId != null) {
+            observeManualWork(restoredId)
+        } else if (savedInstanceState == null &&
             AppPrefs.isStartOnUiOpenEnabled(this) &&
             AppPrefs.isPaired(this)
         ) {
             triggerTcpipTest()
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        observedWorkId?.let { outState.putString(STATE_OBSERVED_WORK_ID, it.toString()) }
     }
 
     override fun onResume() {
@@ -154,6 +166,7 @@ class MainActivity : AppCompatActivity() {
         }
         activeWorkLiveData = null
         activeWorkObserver = null
+        observedWorkId = null
     }
 
     private fun updateTcpipBadge(openState: Boolean?) {
@@ -328,13 +341,23 @@ class MainActivity : AppCompatActivity() {
             request
         )
 
+        observeManualWork(request.id)
+    }
+
+    private fun observeManualWork(workId: UUID) {
         clearWorkObserver()
-        val liveData = workManager.getWorkInfoByIdLiveData(request.id)
+        observedWorkId = workId
+        val liveData = WorkManager.getInstance(this).getWorkInfoByIdLiveData(workId)
         val observer = Observer<WorkInfo?> { info ->
-            if (info == null) return@Observer
+            if (info == null) {
+                btnTestTcpip.isEnabled = true
+                clearWorkObserver()
+                return@Observer
+            }
 
             when (info.state) {
                 WorkInfo.State.ENQUEUED -> {
+                    btnTestTcpip.isEnabled = false
                     tvTestResult.text = if (info.runAttemptCount > 0) {
                         "Status: Attempt ${info.runAttemptCount} failed; retry scheduled (check Logcat)."
                     } else {
@@ -342,6 +365,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 WorkInfo.State.RUNNING -> {
+                    btnTestTcpip.isEnabled = false
                     tvTestResult.text = "Status: Running (checking port 5555 / enabling tcpip:5555)..."
                 }
                 WorkInfo.State.SUCCEEDED -> {
@@ -359,6 +383,7 @@ class MainActivity : AppCompatActivity() {
                     refreshStatus()
                 }
                 WorkInfo.State.BLOCKED -> {
+                    btnTestTcpip.isEnabled = false
                     tvTestResult.text = "Status: Blocked."
                 }
             }
@@ -368,4 +393,7 @@ class MainActivity : AppCompatActivity() {
         liveData.observe(this, observer)
     }
 
+    companion object {
+        private const val STATE_OBSERVED_WORK_ID = "state_observed_work_id"
+    }
 }

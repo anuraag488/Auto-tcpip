@@ -120,6 +120,7 @@
 
                                 <TextView
                                     android:id="@+id/tvDevOptionsBadge"
+                                    android:maxLines="1"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="4dp"
@@ -176,6 +177,7 @@
 
                                 <TextView
                                     android:id="@+id/tvUsbDebugBadge"
+                                    android:maxLines="1"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="4dp"
@@ -232,6 +234,7 @@
 
                                 <TextView
                                     android:id="@+id/tvWirelessDebugBadge"
+                                    android:maxLines="1"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
                                     android:layout_marginTop="4dp"
@@ -306,6 +309,7 @@
 
                         <TextView
                             android:id="@+id/tvAuthTimeoutBadge"
+                                    android:maxLines="1"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"
@@ -426,21 +430,22 @@
                             android:text="Turns USB debugging back on after a guarded app moves to the background."
                             android:textAppearance="?attr/textAppearanceBodySmall"
                             android:textColor="?attr/colorOnSurfaceVariant" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/swReenableUsbDebugScreenOff"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:paddingVertical="2dp"
+                            android:text="Re-enable USB debugging when screen turns off" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Only re-enables USB debugging when it was turned off by App Guard, and restores TCP/IP 5555 if on Wi-Fi."
+                            android:textAppearance="?attr/textAppearanceBodySmall"
+                            android:textColor="?attr/colorOnSurfaceVariant" />
                     </LinearLayout>
-
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/swReenableUsbDebugScreenOff"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:paddingVertical="4dp"
-                        android:text="Re-enable USB debugging when screen turns off" />
-
-                    <TextView
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:text="Only re-enables USB debugging when it was turned off by App Guard, and restores TCP/IP 5555 if on Wi-Fi."
-                        android:textAppearance="?attr/textAppearanceBodySmall"
-                        android:textColor="?attr/colorOnSurfaceVariant" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
@@ -479,6 +484,7 @@
 
                         <TextView
                             android:id="@+id/tvAccessibilityStatusBadge"
+                                    android:maxLines="1"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"

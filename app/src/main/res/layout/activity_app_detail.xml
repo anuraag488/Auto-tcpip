@@ -61,6 +61,7 @@
 
                     <TextView
                         android:id="@+id/tvDetailEnabledBadge"
+                        android:maxLines="1"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
@@ -194,6 +195,7 @@
                         android:text="Uninstall"
                         android:textColor="?attr/colorError"
                         app:cornerRadius="12dp"
+                        app:rippleColor="?attr/colorErrorContainer"
                         app:strokeColor="?attr/colorError" />
                 </LinearLayout>
             </LinearLayout>

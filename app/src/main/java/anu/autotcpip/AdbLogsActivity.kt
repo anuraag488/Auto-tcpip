@@ -233,8 +233,16 @@ class AdbLogsActivity : AppCompatActivity() {
             Toast.makeText(applicationContext, "No logs to copy", Toast.LENGTH_SHORT).show()
             return
         }
-        val text = AdbLogStore.formatExportDocument(applicationContext, filteredEntries.map { it.entry })
-        copyToClipboard("ADB Logs", text)
+        val snapshot = filteredEntries.map { it.entry }
+        btnCopyAllLogs.isEnabled = false
+        lifecycleScope.launch {
+            val text = withContext(Dispatchers.Default) {
+                AdbLogStore.formatExportDocument(applicationContext, snapshot)
+            }
+            if (isFinishing || isDestroyed) return@launch
+            btnCopyAllLogs.isEnabled = true
+            copyToClipboard("ADB Logs", text)
+        }
     }
 
     private fun startExportLogs() {

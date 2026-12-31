@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -125,20 +126,22 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         isConnected = true
         DebuggingGuardManager.onAccessibilityServiceConnected(this)
         refreshServiceConfiguration()
-        reloadExternalLabels()
+        serviceScope.launch { reloadExternalLabels() }
         Log.i(TAG, "WirelessAdbAccessibilityService connected")
-        mainHandler.post {
-            Toast.makeText(
-                applicationContext,
-                "Auto TCP/IP Accessibility Helper enabled",
-                Toast.LENGTH_SHORT
-            ).show()
+        if (AutoTcpipApp.isUiOpen) {
+            mainHandler.post {
+                Toast.makeText(
+                    applicationContext,
+                    "Auto TCP/IP Accessibility Helper enabled",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        reloadExternalLabels()
+        serviceScope.launch { reloadExternalLabels() }
     }
 
     private fun refreshServiceConfiguration() {
@@ -355,6 +358,13 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         val liveWindows = runCatching { windows.orEmpty() }.getOrDefault(emptyList())
         try {
             for (win in liveWindows) {
+                val winType = win.type
+                if (winType == AccessibilityWindowInfo.TYPE_INPUT_METHOD ||
+                    winType == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER ||
+                    winType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+                ) {
+                    continue
+                }
                 val winRoot = runCatching { win.root }.getOrNull() ?: continue
                 if (activeRoot != null && winRoot == activeRoot) {
                     if (winRoot !== activeRoot) recycleNodeCompat(winRoot)
@@ -381,6 +391,20 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         return RelevantWindowSnapshot(windowsNodes, activeSettingsNodes)
     }
 
+    private fun isIgnoredSystemUiChromeEvent(event: AccessibilityEvent): Boolean {
+        val cls = event.className?.toString()?.lowercase(Locale.ROOT).orEmpty()
+        if (cls.isEmpty()) return false
+        return cls.contains("notificationshade") ||
+            cls.contains("statusbar") ||
+            cls.contains("navigationbar") ||
+            cls.contains("volumedialog") ||
+            cls.contains("keyguard") ||
+            cls.contains("bouncer") ||
+            cls.contains("toast") ||
+            cls.contains("qsfooter") ||
+            cls.contains("qspanel")
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event?.let { DebuggingGuardManager.onAccessibilityEvent(applicationContext, it) }
         if (event == null) return
@@ -393,6 +417,9 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         if (!autoPairingActive && !autoAllowEnabled) return
 
         if (!autoPairingActive) {
+            if (pkg == PKG_SYSTEMUI && isIgnoredSystemUiChromeEvent(event)) {
+                return
+            }
             val now = SystemClock.elapsedRealtime()
             when (event.eventType) {
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {

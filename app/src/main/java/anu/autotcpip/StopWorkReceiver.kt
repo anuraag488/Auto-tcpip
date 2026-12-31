@@ -3,8 +3,6 @@ package anu.autotcpip
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.widget.Toast
 import androidx.work.WorkManager
@@ -34,14 +32,12 @@ class StopWorkReceiver : BroadcastReceiver() {
         AppNotifications.cancelAutoPairingNotification(appContext)
         AppNotifications.cancelProgressNotification(appContext)
 
-        Handler(Looper.getMainLooper()).post {
-            val toastMsg = if (wasAutoPairing) {
-                "Auto-pairing stopped"
-            } else {
-                "Auto TCP/IP work stopped"
-            }
-            Toast.makeText(appContext, toastMsg, Toast.LENGTH_SHORT).show()
+        val toastMsg = if (wasAutoPairing) {
+            "Auto-pairing stopped"
+        } else {
+            "Auto TCP/IP work stopped"
         }
+        Toast.makeText(appContext, toastMsg, Toast.LENGTH_SHORT).show()
     }
 
     companion object {

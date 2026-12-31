@@ -92,6 +92,8 @@ class AdbShellActivity : AppCompatActivity() {
             runPreset("echo Android $(getprop ro.build.version.release) API $(getprop ro.build.version.sdk) $(getprop ro.product.model)")
         }
 
+        etShellCommand.setHorizontallyScrolling(false)
+        etShellCommand.maxLines = 3
         etShellCommand.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEND) {
                 onRunOrStopClicked()

@@ -44,6 +44,49 @@ object WifiNetworkHelper {
         }.getOrDefault(false)
     }
 
+    suspend fun waitForWifi(context: Context, timeoutMs: Long): Boolean {
+        val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+            ?: return false
+        val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
+        if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+            return true
+        }
+
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine { cont ->
+                val request = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build()
+
+                val unregistered = AtomicBoolean(false)
+                lateinit var callback: ConnectivityManager.NetworkCallback
+                fun unregisterOnce() {
+                    if (unregistered.compareAndSet(false, true)) {
+                        runCatching { cm.unregisterNetworkCallback(callback) }
+                    }
+                }
+                callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        if (cont.isActive) {
+                            unregisterOnce()
+                            cont.resume(true)
+                        }
+                    }
+                }
+
+                runCatching {
+                    cm.registerNetworkCallback(request, callback)
+                }.onFailure {
+                    unregistered.set(true)
+                    if (cont.isActive) cont.resume(false)
+                }
+                cont.invokeOnCancellation {
+                    unregisterOnce()
+                }
+            }
+        } ?: false
+    }
+
     fun getLocalWifiIpv4(context: Context): String? {
         return runCatching {
             val cm = context.applicationContext.getSystemService(ConnectivityManager::class.java)
@@ -91,11 +134,15 @@ object WifiNetworkHelper {
         pollIntervalMs: Long = 400L
     ): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        var stepDelay = minOf(150L, pollIntervalMs)
         while (SystemClock.elapsedRealtime() < deadline) {
             if (isTcpipPortOpen(context, port)) {
                 return true
             }
-            delay(pollIntervalMs)
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) break
+            delay(minOf(stepDelay, remaining))
+            stepDelay = minOf(pollIntervalMs, stepDelay + 100L)
         }
         return isTcpipPortOpen(context, port)
     }

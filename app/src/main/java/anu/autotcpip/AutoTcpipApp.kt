@@ -12,6 +12,7 @@ class AutoTcpipApp : Application() {
         super.onCreate()
         DynamicColors.applyToActivitiesIfAvailable(this)
         AdbLogStore.installCrashHandler(this)
+        AdbLogStore.preloadAsync(this)
         DebuggingGuardManager.ensureStarted(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

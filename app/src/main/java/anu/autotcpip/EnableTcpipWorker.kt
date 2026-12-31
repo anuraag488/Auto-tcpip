@@ -2,12 +2,7 @@ package anu.autotcpip
 
 import android.app.KeyguardManager
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.PowerManager
-import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.work.CoroutineWorker
@@ -18,11 +13,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
 
 class EnableTcpipWorker(
     appContext: Context,
@@ -181,7 +172,7 @@ class EnableTcpipWorker(
                     alwaysShow = true
                 )
             }
-            if (!waitForWifi(timeoutMs = 60_000L)) {
+            if (!WifiNetworkHelper.waitForWifi(applicationContext, timeoutMs = 60_000L)) {
                 Log.w(TAG, "Wi-Fi not connected within timeout; retrying.")
                 AdbLogStore.logWarn(applicationContext, "TcpipWorker", "waitForWifi", "Wi-Fi not connected within 60s; retrying.")
                 keepProgressNotificationOnExit = true
@@ -225,12 +216,7 @@ class EnableTcpipWorker(
                         enabledAccessibilityInThisRun = enabledOk
                         Log.i(TAG, "Enabled Accessibility helper before Wireless Debugging: $enabledOk")
                     }
-                    val bindDeadline = SystemClock.elapsedRealtime() + 2_000L
-                    while (!WirelessAdbAccessibilityService.isConnected &&
-                        SystemClock.elapsedRealtime() < bindDeadline
-                    ) {
-                        delay(150L)
-                    }
+                    DebuggingGuardManager.awaitAccessibilityConnected(timeoutMs = 2_000L)
                 }
 
                 updateProgress("Enabling Wireless Debugging...")
@@ -244,7 +230,7 @@ class EnableTcpipWorker(
                 }.onFailure { err ->
                     Log.w(TAG, "Failed writing global ADB settings: ${err.message}")
                 }
-                delay(4_500L)
+                delay(1_000L)
             } else {
                 Log.w(TAG, "Missing WRITE_SECURE_SETTINGS; proceeding only if Wireless Debugging is already on.")
             }
@@ -377,48 +363,6 @@ class EnableTcpipWorker(
         )
         Log.i(TAG, "Disabled temporary Accessibility helper after tcpip 5555: $disabledOk")
         return disabledOk
-    }
-
-    private suspend fun waitForWifi(timeoutMs: Long): Boolean {
-        val cm = applicationContext.getSystemService(ConnectivityManager::class.java)
-        val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
-        if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
-            return true
-        }
-
-        return withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine { cont ->
-                val request = NetworkRequest.Builder()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                    .build()
-
-                val unregistered = AtomicBoolean(false)
-                lateinit var callback: ConnectivityManager.NetworkCallback
-                fun unregisterOnce() {
-                    if (unregistered.compareAndSet(false, true)) {
-                        runCatching { cm.unregisterNetworkCallback(callback) }
-                    }
-                }
-                callback = object : ConnectivityManager.NetworkCallback() {
-                    override fun onAvailable(network: Network) {
-                        if (cont.isActive) {
-                            unregisterOnce()
-                            cont.resume(true)
-                        }
-                    }
-                }
-
-                runCatching {
-                    cm.registerNetworkCallback(request, callback)
-                }.onFailure {
-                    unregistered.set(true)
-                    if (cont.isActive) cont.resume(false)
-                }
-                cont.invokeOnCancellation {
-                    unregisterOnce()
-                }
-            }
-        } ?: false
     }
 
     companion object {

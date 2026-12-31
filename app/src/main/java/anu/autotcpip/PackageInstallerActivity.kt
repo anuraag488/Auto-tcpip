@@ -22,8 +22,10 @@ import androidx.core.content.IntentCompat
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class PackageInstallerActivity : AppCompatActivity() {
 
@@ -58,6 +60,7 @@ class PackageInstallerActivity : AppCompatActivity() {
     private var pendingSessionAfterPerm: Boolean = false
     private var installedPackageName: String? = null
     private var isInstalling: Boolean = false
+    private var inspectJob: Job? = null
     private var activeInstallJob: Job? = null
 
     private val requestLocalNetworkPerm = registerForActivityResult(
@@ -166,14 +169,12 @@ class PackageInstallerActivity : AppCompatActivity() {
                     "Skip UI not matched (calling=${callingPkgName ?: "unknown"}, " +
                         "target=${peekedPkg ?: "unknown"})."
                 )
-                AdbPackageInstaller.cleanupStaleTempDirs(this@PackageInstallerActivity)
                 inspectUris(uris)
             }
             return
         }
 
         initInstallerUi()
-        AdbPackageInstaller.cleanupStaleTempDirs(this)
 
         if (uris.isEmpty()) {
             tvPackageTitle.text = "No package received"
@@ -377,23 +378,27 @@ class PackageInstallerActivity : AppCompatActivity() {
         showIndeterminateProgress("Inspecting ${uris.size} file(s)...")
         appendLog("Inspecting ${uris.size} file(s)...")
 
-        lifecycleScope.launch {
+        inspectJob?.cancel()
+        inspectJob = lifecycleScope.launch {
             try {
-                val bundle = AdbPackageInstaller.prepareFromUris(
-                    context = this@PackageInstallerActivity,
-                    uris = uris,
-                    onLog = { line -> postUiIfAlive { appendLog(line) } }
-                )
+                val appCtx = applicationContext
+                val (bundle, existingSnapshot) = withContext(Dispatchers.IO) {
+                    AdbPackageInstaller.cleanupStaleTempDirs(appCtx)
+                    val prepared = AdbPackageInstaller.prepareFromUris(
+                        context = appCtx,
+                        uris = uris,
+                        onLog = { line -> postUiIfAlive { appendLog(line) } }
+                    )
+                    val snap = AdbPackageInstaller.getInstalledPackageSnapshot(appCtx, prepared.packageName)
+                    prepared to snap
+                }
                 if (isFinishing || isDestroyed) {
                     bundle.cleanup()
                     return@launch
                 }
                 preparedBundle?.cleanup()
                 preparedBundle = bundle
-                preInstallSnapshot = AdbPackageInstaller.getInstalledPackageSnapshot(
-                    this@PackageInstallerActivity,
-                    bundle.packageName
-                )
+                preInstallSnapshot = existingSnapshot
                 hideProgress()
                 cbPkgInstallAllSplits.visibility =
                     if (bundle.skippedSplitsCount > 0) View.VISIBLE else View.GONE
@@ -703,6 +708,8 @@ class PackageInstallerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        inspectJob?.cancel()
+        inspectJob = null
         val bundleToClean = preparedBundle
         preparedBundle = null
         val job = activeInstallJob

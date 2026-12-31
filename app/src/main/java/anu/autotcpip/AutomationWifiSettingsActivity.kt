@@ -18,6 +18,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.launch
 
 class AutomationWifiSettingsActivity : AppCompatActivity() {
@@ -31,6 +32,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
     private lateinit var btnBatteryOptimization: Button
     private lateinit var cbAutoAllowDialog: MaterialSwitch
     private lateinit var cbAllowAnyWifi: MaterialSwitch
+    private lateinit var tilTrustedWifi: TextInputLayout
     private lateinit var etTrustedWifi: EditText
     private lateinit var btnAddCurrentWifi: Button
     private lateinit var btnSaveTrustedWifi: Button
@@ -85,6 +87,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         btnBatteryOptimization = findViewById(R.id.btnBatteryOptimization)
         cbAutoAllowDialog = findViewById(R.id.cbAutoAllowDialog)
         cbAllowAnyWifi = findViewById(R.id.cbAllowAnyWifi)
+        tilTrustedWifi = findViewById(R.id.tilTrustedWifi)
         etTrustedWifi = findViewById(R.id.etTrustedWifi)
         btnAddCurrentWifi = findViewById(R.id.btnAddCurrentWifi)
         btnSaveTrustedWifi = findViewById(R.id.btnSaveTrustedWifi)
@@ -134,6 +137,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         }
         cbAllowAnyWifi.setOnCheckedChangeListener { _, isChecked ->
             AppPrefs.setAllowAnyWifi(this, isChecked)
+            tilTrustedWifi.isEnabled = !isChecked
             etTrustedWifi.isEnabled = !isChecked
         }
         btnAddCurrentWifi.setOnClickListener { onAddCurrentWifiClicked() }
@@ -151,6 +155,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
         val allowAny = AppPrefs.isAllowAnyWifi(this)
         cbAllowAnyWifi.isChecked = allowAny
         etTrustedWifi.setText(AppPrefs.getTrustedWifiRaw(this))
+        tilTrustedWifi.isEnabled = !allowAny
         etTrustedWifi.isEnabled = !allowAny
     }
 
