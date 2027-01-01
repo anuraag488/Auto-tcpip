@@ -945,21 +945,11 @@ object DebuggingGuardManager {
                         }
                         if (isReenableUsbDebugOnScreenOffEnabled(appContext)) {
                             val hasWss = AdbConnectionManager.hasWriteSecureSettings(appContext)
-                            val devOn = isDeveloperOptionsEnabled(appContext)
                             val usbOn = isUsbDebuggingEnabled(appContext)
                             if (hasWss && !usbOn) {
-                                // Re-enable Developer options first if it was turned off, then write ADB_ENABLED=1
-                                // synchronously inside onReceive (<2 ms Binder IPC) so quick unlock or CPU sleep
-                                // cannot cancel it.
-                                if (!devOn) {
-                                    runCatching {
-                                        Settings.Global.putInt(
-                                            appContext.contentResolver,
-                                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
-                                            1
-                                        )
-                                    }
-                                }
+                                // Write ADB_ENABLED=1 synchronously inside onReceive (<2 ms Binder IPC)
+                                // without requiring or toggling Developer options, so quick unlock or CPU
+                                // sleep cannot cancel it.
                                 val writeOk = runCatching {
                                     Settings.Global.putInt(appContext.contentResolver, Settings.Global.ADB_ENABLED, 1)
                                 }.getOrDefault(false)
@@ -1013,7 +1003,7 @@ object DebuggingGuardManager {
                                     appContext,
                                     LOG_SOURCE,
                                     "screen-off (skipped)",
-                                    "Skipped screen-off USB debugging re-enable (writeSecure=$hasWss, devOptions=$devOn, usbDebug=$usbOn)."
+                                    "Skipped screen-off USB debugging re-enable (writeSecure=$hasWss, usbDebug=$usbOn)."
                                 )
                             }
                         }
@@ -1170,14 +1160,6 @@ object DebuggingGuardManager {
     ): ToggleActionResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         debugToggleMutex.withLock {
-            if (enable && !isDeveloperOptionsEnabled(appContext)) {
-                writeGlobalIntSetting(
-                    appContext,
-                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
-                    1,
-                    "Developer options"
-                )
-            }
             val res = writeGlobalIntSetting(
                 appContext,
                 Settings.Global.ADB_ENABLED,
