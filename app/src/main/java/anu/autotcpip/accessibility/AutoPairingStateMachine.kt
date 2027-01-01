@@ -247,8 +247,7 @@ internal class AutoPairingStateMachine(
             .filter { it.isNotEmpty() }
 
         if (allText.isEmpty()) return null
-        val joinedLower = allText.joinToString("
-").lowercase(Locale.getDefault())
+        val joinedLower = allText.joinToString("\n").lowercase(Locale.getDefault())
 
         val looksLikePairingDialog = currentLabels.pairingDialogClues.any { joinedLower.contains(it) } ||
             nodes.any {

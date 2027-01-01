@@ -35,7 +35,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private val disconnectedNotified = AtomicBoolean(false)
     private var activePairingJob: Job? = null
 
-    private val promptHandler by lazy {
+    private val promptHandler: WirelessNetworkPromptHandler by lazy {
         WirelessNetworkPromptHandler(
             service = this,
             mainHandler = mainHandler,
@@ -45,7 +45,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         )
     }
 
-    private val pairingStateMachine by lazy {
+    private val pairingStateMachine: AutoPairingStateMachine by lazy {
         AutoPairingStateMachine(
             service = this,
             getLabels = { labelsLoader.get(this) },

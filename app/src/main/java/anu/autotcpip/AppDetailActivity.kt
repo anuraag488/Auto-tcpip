@@ -272,7 +272,7 @@ class AppDetailActivity : AppCompatActivity() {
         if (isEmpty) {
             val q = state.searchQuery.trim()
             tvDetailEmpty.text = when {
-                q.isNotEmpty() -> "No matches for "$q"."
+                q.isNotEmpty() -> "No matches for \"$q\"."
                 state.showingAppOps -> "No AppOps available."
                 else -> "This app requests no permissions."
             }

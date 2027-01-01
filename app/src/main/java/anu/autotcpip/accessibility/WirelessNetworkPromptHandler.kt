@@ -30,8 +30,7 @@ internal class WirelessNetworkPromptHandler(
         val combinedText = nodes
             .mapNotNull { it.text?.toString()?.trim() }
             .filter { it.isNotEmpty() }
-            .joinToString("
-")
+            .joinToString("\n")
             .lowercase(Locale.getDefault())
 
         val hasWirelessId = nodes.any { node ->
@@ -171,7 +170,7 @@ internal class WirelessNetworkPromptHandler(
                 if (afterColon.equals(normalizedEntry, ignoreCase = true)) {
                     return@any true
                 }
-                line.contains(""$normalizedEntry"", ignoreCase = true)
+                line.contains("\"$normalizedEntry\"", ignoreCase = true)
             }
             if (matched) return normalizedEntry
         }

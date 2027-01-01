@@ -289,7 +289,7 @@ internal object AdbInstallSessionCoordinator {
                 }
                 val detachedCommitCmd =
                     "if command -v setsid >/dev/null 2>&1; then " +
-                        "setsid sh -c 'trap "" HUP PIPE; sleep 1; cmd package install-commit $parsedSessionId$postCommitRestore' </dev/null >/dev/null 2>&1 & " +
+                        "setsid sh -c 'trap \"\" HUP PIPE; sleep 1; cmd package install-commit $parsedSessionId$postCommitRestore' </dev/null >/dev/null 2>&1 & " +
                         "else (trap '' HUP PIPE; sleep 1; cmd package install-commit $parsedSessionId$postCommitRestore) </dev/null >/dev/null 2>&1 & fi; " +
                         "echo DETACHED"
 

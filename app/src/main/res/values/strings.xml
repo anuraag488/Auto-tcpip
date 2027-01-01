@@ -3,7 +3,7 @@
     <string name="package_installer_label">Installer</string>
     <string name="package_installer_title">Auto TCP/IP 5555 - Installer</string>
     <string name="accessibility_service_label">Auto TCP/IP Wireless Debugging Helper</string>
-    <string name="accessibility_service_description">Optionally automates navigating to Wireless Debugging for one-tap pairing and auto-accepts the "Always allow on this network" prompt on trusted Wi-Fi networks.</string>
+    <string name="accessibility_service_description">Optionally automates navigating to Wireless Debugging for one-tap pairing and auto-accepts the \"Always allow on this network\" prompt on trusted Wi-Fi networks.</string>
 
     <!-- Common UI -->
     <string name="common_navigate_up">Navigate up</string>
