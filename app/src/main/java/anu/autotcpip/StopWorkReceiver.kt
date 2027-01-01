@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import android.widget.Toast
 import androidx.work.WorkManager
 
 class StopWorkReceiver : BroadcastReceiver() {
@@ -37,7 +36,7 @@ class StopWorkReceiver : BroadcastReceiver() {
         } else {
             "Auto TCP/IP work stopped"
         }
-        Toast.makeText(appContext, toastMsg, Toast.LENGTH_SHORT).show()
+        appContext.showAppToast(toastMsg, longDuration = false)
     }
 
     companion object {

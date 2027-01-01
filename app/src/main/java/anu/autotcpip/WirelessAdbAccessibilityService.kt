@@ -116,6 +116,9 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         }
     }
 
+    private val labelsLock = Any()
+    private var pendingAllowTapRunnable: Runnable? = null
+
     @Volatile
     private var labels: LocalizedLabels? = null
 
@@ -190,10 +193,12 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     }
 
     private fun getLabels(): LocalizedLabels {
-        return labels ?: reloadExternalLabels()
+        return labels ?: synchronized(labelsLock) {
+            labels ?: reloadExternalLabels()
+        }
     }
 
-    private fun reloadExternalLabels(): LocalizedLabels {
+    private fun reloadExternalLabels(): LocalizedLabels = synchronized(labelsLock) {
         val loaded = LocalizedLabels(
             wirelessPromptTitles = mergeWithFallbacks(
                 loadExternalStrings(PKG_SYSTEMUI, "wifi_debugging_title"),
@@ -267,7 +272,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             "Loaded localized labels: wirelessRow=${loaded.wirelessRowTitles}, " +
                 "pairCode=${loaded.pairWithCodeTitles}, allow=${loaded.allowButtonLabels}"
         )
-        return loaded
+        loaded
     }
 
     @SuppressLint("DiscouragedApi")
@@ -495,14 +500,16 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         if (checkboxNode != null && !checkboxNode.isCheckedCompat()) {
             val checkedClick = clickNodeOrParent(checkboxNode) || tapNodeCenterGesture(checkboxNode)
             Log.i(TAG, "Clicked 'Always allow on this network' checkbox: $checkedClick")
-            mainHandler.postDelayed({
-                if (!isConnected) return@postDelayed
+            pendingAllowTapRunnable?.let { mainHandler.removeCallbacks(it) }
+            val tapRunnable = Runnable {
+                pendingAllowTapRunnable = null
+                if (!isConnected) return@Runnable
                 val snapshot = collectRelevantWindowNodes()
                 try {
                     val freshNodes = snapshot.windowNodeLists
                         .firstOrNull { isWirelessDebuggingNetworkPrompt(it) }
-                        ?: return@postDelayed
-                    val freshAllow = findAllowButton(freshNodes) ?: return@postDelayed
+                        ?: return@Runnable
+                    val freshAllow = findAllowButton(freshNodes) ?: return@Runnable
                     val allowed = clickNodeOrParent(freshAllow) || tapNodeCenterGesture(freshAllow)
                     val msg = if (allowed) {
                         "Allowed on $matchedNetwork (checked Always allow)"
@@ -517,7 +524,9 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 } finally {
                     snapshot.recycleCompat()
                 }
-            }, 200L)
+            }
+            pendingAllowTapRunnable = tapRunnable
+            mainHandler.postDelayed(tapRunnable, 200L)
         } else {
             val allowed = clickNodeOrParent(allowButton) || tapNodeCenterGesture(allowButton)
             val msg = if (allowed) {
@@ -984,6 +993,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             instanceRef = null
         }
         cancelPairingInternal()
+        pendingAllowTapRunnable = null
         mainHandler.removeCallbacksAndMessages(null)
         if (disconnectedNotified.compareAndSet(false, true)) {
             DebuggingGuardManager.onAccessibilityServiceDisconnected(applicationContext)

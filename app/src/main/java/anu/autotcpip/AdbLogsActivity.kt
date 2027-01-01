@@ -14,7 +14,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -79,14 +78,10 @@ class AdbLogsActivity : AppCompatActivity() {
                 }
             }
             if (result.isSuccess) {
-                Toast.makeText(
-                    applicationContext,
-                    "Exported ${result.getOrDefault(0)} log entry(s)",
-                    Toast.LENGTH_SHORT
-                ).show()
+                showAppToast("Exported ${result.getOrDefault(0)} log entry(s)", longDuration = false)
             } else {
                 val msg = result.exceptionOrNull()?.message ?: "Export failed"
-                Toast.makeText(applicationContext, "Export failed: $msg", Toast.LENGTH_LONG).show()
+                showAppToast("Export failed: $msg", longDuration = true)
             }
         }
     }
@@ -228,7 +223,7 @@ class AdbLogsActivity : AppCompatActivity() {
 
     private fun copyFilteredLogs() {
         if (filteredEntries.isEmpty()) {
-            Toast.makeText(applicationContext, "No logs to copy", Toast.LENGTH_SHORT).show()
+            showAppToast("No logs to copy", longDuration = false)
             return
         }
         val snapshot = filteredEntries.map { it.entry }
@@ -250,7 +245,7 @@ class AdbLogsActivity : AppCompatActivity() {
             allEntries.map { it.entry }
         }
         if (toExport.isEmpty()) {
-            Toast.makeText(applicationContext, "No logs to export yet", Toast.LENGTH_SHORT).show()
+            showAppToast("No logs to export yet", longDuration = false)
             return
         }
         pendingExportEntries = toExport
@@ -258,7 +253,7 @@ class AdbLogsActivity : AppCompatActivity() {
             exportLogsLauncher.launch(AdbLogStore.suggestExportFileName())
         }.onFailure { err ->
             pendingExportEntries = emptyList()
-            Toast.makeText(applicationContext, "Cannot open file picker: ${err.message}", Toast.LENGTH_LONG).show()
+            showAppToast("Cannot open file picker: ${err.message}", longDuration = true)
         }
     }
 
@@ -268,7 +263,7 @@ class AdbLogsActivity : AppCompatActivity() {
 
     private fun confirmClearLogs() {
         if (allEntries.isEmpty()) {
-            Toast.makeText(applicationContext, "Logs are already empty", Toast.LENGTH_SHORT).show()
+            showAppToast("Logs are already empty", longDuration = false)
             return
         }
         MaterialAlertDialogBuilder(this)
@@ -277,7 +272,7 @@ class AdbLogsActivity : AppCompatActivity() {
             .setPositiveButton("Clear") { _, _ ->
                 AdbLogStore.clear(applicationContext)
                 loadLogs()
-                Toast.makeText(applicationContext, "ADB logs cleared", Toast.LENGTH_SHORT).show()
+                showAppToast("ADB logs cleared", longDuration = false)
             }
             .setNegativeButton("Cancel", null)
             .showLifecycleAware(this)

@@ -12,7 +12,6 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -21,7 +20,6 @@ import androidx.core.content.IntentCompat
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -98,7 +96,7 @@ class PackageInstallerActivity : AppCompatActivity() {
                 startSessionInstall()
             } else {
                 appendLog("'Install unknown apps' permission is still disabled; cannot run Android PackageInstaller.")
-                Toast.makeText(applicationContext, "Install unknown apps permission required", Toast.LENGTH_LONG).show()
+                showAppToast("Install unknown apps permission required", longDuration = true)
             }
         }
     }
@@ -290,11 +288,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         if (showNotifications) {
             startForegroundService(serviceIntent)
             if (!AdbConnectionManager.hasNotificationPermission(this)) {
-                Toast.makeText(
-                    applicationContext,
-                    "Installing in background (enable notifications to see progress)",
-                    Toast.LENGTH_SHORT
-                ).show()
+                showAppToast("Installing in background (enable notifications to see progress)", longDuration = false)
             }
         } else {
             val startedSilent = runCatching { startService(serviceIntent) != null }.getOrDefault(false)
@@ -325,7 +319,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         }.trim()
 
         if (fullText.isEmpty()) {
-            Toast.makeText(applicationContext, "No logs to copy yet", Toast.LENGTH_SHORT).show()
+            showAppToast("No logs to copy yet", longDuration = false)
             return
         }
 
@@ -546,11 +540,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         if (!packageManager.canRequestPackageInstalls()) {
             pendingSessionAfterPerm = true
             appendLog("Opening 'Install unknown apps' settings so Android PackageInstaller can install without ADB...")
-            Toast.makeText(
-                applicationContext,
-                "Allow 'Install unknown apps' for Auto TCP/IP 5555",
-                Toast.LENGTH_LONG
-            ).show()
+            showAppToast("Allow 'Install unknown apps' for Auto TCP/IP 5555", longDuration = true)
             val intent = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                 Uri.parse("package:$packageName")
@@ -613,11 +603,7 @@ class PackageInstallerActivity : AppCompatActivity() {
             btnInstallNoAdb.isEnabled = false
             btnOpenInstalledApp.visibility = View.GONE
             appendLog(result.message)
-            Toast.makeText(
-                applicationContext,
-                "Updating app... Notification will appear when done.",
-                Toast.LENGTH_SHORT
-            ).show()
+            showAppToast("Updating app... Notification will appear when done.", longDuration = false)
             return
         }
 
@@ -654,22 +640,14 @@ class PackageInstallerActivity : AppCompatActivity() {
             AdbPackageInstaller.resolveInstalledAppLabel(this, installedPackageName)?.let {
                 tvPackageTitle.text = it
             }
-            Toast.makeText(
-                applicationContext,
-                if (wasUpdate) "Package updated successfully" else "Package installed successfully",
-                Toast.LENGTH_SHORT
-            ).show()
+            showAppToast(if (wasUpdate) "Package updated successfully" else "Package installed successfully", longDuration = false)
             val canLaunch = installedPackageName?.let {
                 packageManager.getLaunchIntentForPackage(it) != null
             } ?: false
             btnOpenInstalledApp.visibility = if (canLaunch) View.VISIBLE else View.GONE
         } else {
             appendLog("FAILED: ${result.message}")
-            Toast.makeText(
-                applicationContext,
-                if (wasUpdate) "Update failed" else "Install failed",
-                Toast.LENGTH_LONG
-            ).show()
+            showAppToast(if (wasUpdate) "Update failed" else "Install failed", longDuration = true)
         }
     }
 
@@ -679,7 +657,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         if (launchIntent != null) {
             startActivity(launchIntent)
         } else {
-            Toast.makeText(applicationContext, "No launchable activity for $pkg", Toast.LENGTH_SHORT).show()
+            showAppToast("No launchable activity for $pkg", longDuration = false)
         }
     }
 
@@ -711,11 +689,9 @@ class PackageInstallerActivity : AppCompatActivity() {
         job?.cancel()
         if (bundleToClean != null) {
             if (job != null && job.isActive) {
-                job.invokeOnCompletion {
-                    CoroutineScope(Dispatchers.IO).launch { bundleToClean.cleanup() }
-                }
+                job.invokeOnCompletion { AdbPackageInstaller.cleanupBundleAsync(bundleToClean) }
             } else {
-                CoroutineScope(Dispatchers.IO).launch { bundleToClean.cleanup() }
+                AdbPackageInstaller.cleanupBundleAsync(bundleToClean)
             }
         }
         super.onDestroy()

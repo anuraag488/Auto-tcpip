@@ -56,7 +56,21 @@ class AdbPairingService : Service() {
     }
 
     private fun startDiscovery() {
-        if (pairingInProgress.get()) return
+        val fgType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
+        } else {
+            0
+        }
+        if (pairingInProgress.get()) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildStatusNotification("Pairing...", "Finishing active Wireless ADB pairing..."),
+                fgType
+            )
+            return
+        }
+
         val searchingNotification = buildStatusNotification(
             title = "Searching for Wireless Debugging...",
             text = "Open Developer options - Wireless debugging - Pair device with pairing code."
@@ -66,32 +80,43 @@ class AdbPairingService : Service() {
             this,
             NOTIFICATION_ID,
             searchingNotification,
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE
-            } else {
-                0
-            }
+            fgType
         )
 
-        adbMdns?.stop()
+        runCatching { adbMdns?.stop() }
+        adbMdns = null
         discoveredHost = null
         discoveredPort = -1
         val serviceRef = WeakReference(this)
-        adbMdns = AdbMdns(applicationContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
-            val svc = serviceRef.get() ?: return@AdbMdns
-            val host = hostAddress?.hostAddress
-            if (host == null || port <= 0) return@AdbMdns
-            if (host == svc.discoveredHost && port == svc.discoveredPort) return@AdbMdns
+        val started = runCatching {
+            AdbMdns(applicationContext, AdbMdns.SERVICE_TYPE_TLS_PAIRING) { hostAddress, port ->
+                val svc = serviceRef.get() ?: return@AdbMdns
+                val host = hostAddress?.hostAddress
+                if (host == null || port <= 0) return@AdbMdns
+                if (host == svc.discoveredHost && port == svc.discoveredPort) return@AdbMdns
 
-            svc.discoveredHost = host
-            svc.discoveredPort = port
-            Log.i(TAG, "Discovered ADB pairing service at $host:$port")
+                svc.discoveredHost = host
+                svc.discoveredPort = port
+                Log.i(TAG, "Discovered ADB pairing service at $host:$port")
 
-            svc.notificationManager.notify(
-                NOTIFICATION_ID,
-                svc.buildPairingInputNotification(host, port)
+                svc.notificationManager.notify(
+                    NOTIFICATION_ID,
+                    svc.buildPairingInputNotification(host, port)
+                )
+            }.also {
+                adbMdns = it
+                it.start()
+            }
+        }
+        if (started.isFailure) {
+            val err = started.exceptionOrNull()
+            Log.e(TAG, "Failed starting mDNS pairing discovery", err)
+            postFinalNotification(
+                "Pairing unavailable",
+                "Could not start mDNS discovery: ${err?.message ?: "Local network unavailable"}"
             )
-        }.also { it.start() }
+            stopSelf(latestStartId)
+        }
     }
 
     private fun handlePairingCode(intent: Intent, startId: Int) {

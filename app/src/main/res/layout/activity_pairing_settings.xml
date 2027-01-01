@@ -152,6 +152,7 @@
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/etPairingPort"
+                                android:importantForAutofill="no"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:imeOptions="actionNext"
@@ -174,6 +175,7 @@
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/etPairingCode"
+                                android:importantForAutofill="no"
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:imeOptions="actionDone"

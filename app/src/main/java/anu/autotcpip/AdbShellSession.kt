@@ -239,12 +239,14 @@ class AdbShellSession(
 
         val watchdog: Job = ioScope.launch {
             while (isActive) {
-                delay(2_000L)
-                if (SystemClock.elapsedRealtime() - lastProgressAt.get() > inactivityTimeoutMs) {
+                val elapsed = SystemClock.elapsedRealtime() - lastProgressAt.get()
+                val remaining = inactivityTimeoutMs - elapsed
+                if (remaining <= 0L) {
                     Log.w(TAG, "Stream write watchdog triggered for: $command")
                     close()
                     break
                 }
+                delay(remaining.coerceAtLeast(250L))
             }
         }
 

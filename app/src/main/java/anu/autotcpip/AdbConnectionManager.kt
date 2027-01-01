@@ -63,12 +63,26 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         val keyFile = File(context.filesDir, KEY_FILE_NAME)
         val certFile = File(context.filesDir, CERT_FILE_NAME)
 
-        if (keyFile.exists() && certFile.exists()) {
-            val keySpec = PKCS8EncodedKeySpec(keyFile.readBytes())
-            privateKey = KeyFactory.getInstance("RSA").generatePrivate(keySpec)
-            certificate = certFile.inputStream().use { input ->
-                CertificateFactory.getInstance("X.509").generateCertificate(input)
-            }
+        val loadedPair = if (keyFile.exists() && certFile.exists()) {
+            runCatching {
+                val keySpec = PKCS8EncodedKeySpec(keyFile.readBytes())
+                val loadedKey = KeyFactory.getInstance("RSA").generatePrivate(keySpec)
+                val loadedCert = certFile.inputStream().use { input ->
+                    CertificateFactory.getInstance("X.509").generateCertificate(input)
+                }
+                loadedKey to loadedCert
+            }.onFailure { err ->
+                Log.w(TAG, "Corrupt ADB key/cert on disk; regenerating: ${err.message}")
+                runCatching { keyFile.delete() }
+                runCatching { certFile.delete() }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        if (loadedPair != null) {
+            privateKey = loadedPair.first
+            certificate = loadedPair.second
         } else {
             val keyPair = KeyPairGenerator.getInstance("RSA").apply {
                 initialize(2048, SecureRandom())
@@ -77,8 +91,17 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             privateKey = keyPair.private
             certificate = generateSelfSignedCert(keyPair.public, keyPair.private)
 
-            keyFile.writeBytes(privateKey.encoded)
-            certFile.writeBytes(certificate.encoded)
+            writeBytesAtomically(keyFile, privateKey.encoded)
+            writeBytesAtomically(certFile, certificate.encoded)
+        }
+    }
+
+    private fun writeBytesAtomically(target: File, data: ByteArray) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeBytes(data)
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(data)
+            runCatching { tmp.delete() }
         }
     }
 

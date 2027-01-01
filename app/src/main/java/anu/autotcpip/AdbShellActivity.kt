@@ -8,7 +8,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -129,7 +128,7 @@ class AdbShellActivity : AppCompatActivity() {
         }
         val cmd = etShellCommand.text.toString().trim()
         if (cmd.isEmpty()) {
-            Toast.makeText(applicationContext, "Enter a command first", Toast.LENGTH_SHORT).show()
+            showAppToast("Enter a command first", longDuration = false)
             return
         }
         executeCommand(cmd)
@@ -173,7 +172,7 @@ class AdbShellActivity : AppCompatActivity() {
     private fun showHistoryDialog() {
         val history = AppPrefs.getShellCommandHistory(this)
         if (history.isEmpty()) {
-            Toast.makeText(applicationContext, "No command history yet", Toast.LENGTH_SHORT).show()
+            showAppToast("No command history yet", longDuration = false)
             return
         }
         MaterialAlertDialogBuilder(this)
@@ -185,7 +184,7 @@ class AdbShellActivity : AppCompatActivity() {
             }
             .setNeutralButton("Clear History") { _, _ ->
                 AppPrefs.clearShellCommandHistory(this)
-                Toast.makeText(applicationContext, "Command history cleared", Toast.LENGTH_SHORT).show()
+                showAppToast("Command history cleared", longDuration = false)
             }
             .setNegativeButton("Close", null)
             .showLifecycleAware(this)
@@ -194,7 +193,7 @@ class AdbShellActivity : AppCompatActivity() {
     private fun copyOutput() {
         val text = tvShellOutput.text?.toString()?.trim().orEmpty()
         if (text.isEmpty()) {
-            Toast.makeText(applicationContext, "Nothing to copy", Toast.LENGTH_SHORT).show()
+            showAppToast("Nothing to copy", longDuration = false)
             return
         }
         copyTextToClipboard("ADB Shell Output", text, "Output copied")

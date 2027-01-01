@@ -912,29 +912,46 @@ object DebuggingGuardManager {
                         }
                     }
                     Intent.ACTION_USER_PRESENT -> {
+                        val needUnlockWork = isAutoDisableAuthTimeoutEnabled(appContext) ||
+                            isAutoManageAccessibilityEnabled(appContext) ||
+                            isDisableUsbDebugForSelectedAppsEnabled(appContext)
+                        if (!needUnlockWork) {
+                            synchronized(jobLock) {
+                                pendingScreenOffReenableJob?.cancel()
+                                pendingUnlockGuardJob?.cancel()
+                            }
+                            return
+                        }
+                        val pendingResult = goAsync()
                         synchronized(jobLock) {
                             pendingScreenOffReenableJob?.cancel()
                             pendingUnlockGuardJob?.cancel()
                             pendingUnlockGuardJob = guardScope.launch {
-                                if (isAutoDisableAuthTimeoutEnabled(appContext)) {
-                                    enforceDisableAuthTimeoutIfNeeded(appContext, "screen-unlocked")
-                                }
-                                if (isAutoManageAccessibilityEnabled(appContext)) {
-                                    syncAccessibilityServiceState(appContext, "screen-unlocked")
-                                }
-                                if (isDisableUsbDebugForSelectedAppsEnabled(appContext)) {
-                                    delay(350L)
-                                    val guarded = getUsbDebugGuardPackages(appContext)
-                                    val activePkg = currentForegroundPackageFromService()
-                                        ?: lastGuardedBeforeScreenOff
-                                    lastGuardedBeforeScreenOff = null
-                                    if (!activePkg.isNullOrEmpty() && activePkg in guarded) {
-                                        triggerGuardDisableForPackage(
-                                            appContext,
-                                            activePkg,
-                                            reason = "screen-unlocked:$activePkg"
-                                        )
+                                try {
+                                    withTimeoutOrNull(5_000L) {
+                                        if (isAutoDisableAuthTimeoutEnabled(appContext)) {
+                                            enforceDisableAuthTimeoutIfNeeded(appContext, "screen-unlocked")
+                                        }
+                                        if (isAutoManageAccessibilityEnabled(appContext)) {
+                                            syncAccessibilityServiceState(appContext, "screen-unlocked")
+                                        }
+                                        if (isDisableUsbDebugForSelectedAppsEnabled(appContext)) {
+                                            delay(350L)
+                                            val guarded = getUsbDebugGuardPackages(appContext)
+                                            val activePkg = currentForegroundPackageFromService()
+                                                ?: lastGuardedBeforeScreenOff
+                                            lastGuardedBeforeScreenOff = null
+                                            if (!activePkg.isNullOrEmpty() && activePkg in guarded) {
+                                                triggerGuardDisableForPackage(
+                                                    appContext,
+                                                    activePkg,
+                                                    reason = "screen-unlocked:$activePkg"
+                                                )
+                                            }
+                                        }
                                     }
+                                } finally {
+                                    runCatching { pendingResult.finish() }
                                 }
                             }
                         }

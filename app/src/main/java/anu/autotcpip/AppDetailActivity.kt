@@ -24,7 +24,6 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.RadioGroup
 import android.widget.TextView
-import android.widget.Toast
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -122,7 +121,7 @@ class AppDetailActivity : AppCompatActivity() {
 
         targetPackageName = intent.getStringExtra(EXTRA_PACKAGE_NAME).orEmpty().trim()
         if (targetPackageName.isEmpty()) {
-            Toast.makeText(applicationContext, "Missing package name", Toast.LENGTH_SHORT).show()
+            showAppToast("Missing package name", longDuration = false)
             finish()
             return
         }

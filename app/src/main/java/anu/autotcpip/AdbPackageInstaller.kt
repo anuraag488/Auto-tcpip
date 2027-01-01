@@ -12,7 +12,10 @@ import android.provider.OpenableColumns
 import android.util.Log
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -106,6 +109,7 @@ data class InstallResult(
 object AdbPackageInstaller {
 
     private const val TAG = "AdbPackageInstaller"
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private const val BUFFER_SIZE = 32 * 1024
     private const val CONNECT_TIMEOUT_MS = 12_000L
     private const val STEP_TIMEOUT_MS = 30_000L
@@ -206,6 +210,24 @@ object AdbPackageInstaller {
             val appInfo = pm.getApplicationInfoCompat(pkg, 0L)
             pm.getApplicationLabel(appInfo)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
         }.getOrNull()
+    }
+
+    fun cleanupBundleAsync(bundle: PreparedPackageBundle?) {
+        if (bundle == null) return
+        cleanupScope.launch {
+            bundle.cleanup()
+        }
+    }
+
+    fun cleanupTempDirsAsync(context: Context, deleteAll: Boolean = false) {
+        val appContext = context.applicationContext
+        cleanupScope.launch {
+            if (deleteAll) {
+                runCatching { File(appContext.cacheDir, "installer_tmp").deleteRecursively() }
+            } else {
+                cleanupStaleTempDirs(appContext)
+            }
+        }
     }
 
     fun cleanupStaleTempDirs(context: Context) {

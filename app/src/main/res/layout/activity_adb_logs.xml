@@ -72,6 +72,8 @@
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etLogSearch"
+                android:imeOptions="actionSearch"
+                android:importantForAutofill="no"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:inputType="textNoSuggestions"
@@ -93,6 +95,7 @@
                 app:singleSelection="true">
 
                 <com.google.android.material.chip.Chip
+                    android:id="@+id/chipLogAll"
                     style="@style/Widget.Material3.Chip.Filter"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"

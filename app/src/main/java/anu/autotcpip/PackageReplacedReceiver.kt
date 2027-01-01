@@ -4,7 +4,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import java.io.File
 
 class PackageReplacedReceiver : BroadcastReceiver() {
 
@@ -17,10 +16,8 @@ class PackageReplacedReceiver : BroadcastReceiver() {
         val pendingResult = if (DebuggingGuardManager.needsBootOrUpdateSync(appContext)) goAsync() else null
         DebuggingGuardManager.onAppUpdated(appContext, pendingResult)
 
-        // Clean up any staged temp files left behind when the previous process was killed mid-update
-        runCatching {
-            File(appContext.cacheDir, "installer_tmp").deleteRecursively()
-        }
+        // Clean up any staged temp files off the main thread
+        AdbPackageInstaller.cleanupTempDirsAsync(appContext, deleteAll = true)
 
         val currentVersion = appContext.readSelfVersionLabel()
         val selfUpdate = AppPrefs.consumeSelfUpdateInfo(appContext)
