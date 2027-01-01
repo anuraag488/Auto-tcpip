@@ -50,6 +50,19 @@ object AdbLogStore {
     private const val MAX_OUTPUT_CHARS = 8_000
     private const val FLUSH_COALESCE_MS = 750L
 
+    private val PEM_PRIVATE_KEY_REGEX = Regex(
+        """-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"""
+    )
+    private val SECRET_KV_REGEX = Regex(
+        """(?i)\b(password|passwd|psk|passphrase|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token)\s*([:=])\s*([^\s,;'"`]+)"""
+    )
+    private val BEARER_TOKEN_REGEX = Regex(
+        """(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}"""
+    )
+    private val PAIRING_CODE_REGEX = Regex(
+        """(?i)\b(pair(?:ing)?\s+(?:code|pin)\s*[:=]?\s*)\d{6}\b"""
+    )
+
     private val DISPLAY_TS_FORMAT: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     private val EXPORT_NAME_FORMAT: DateTimeFormatter =
@@ -197,6 +210,15 @@ object AdbLogStore {
         append(context, LEVEL_CRASH, source, command, exitCode, endpoint, body)
     }
 
+    private fun redactSensitive(text: String): String {
+        if (text.isEmpty()) return text
+        var out = PEM_PRIVATE_KEY_REGEX.replace(text, "[REDACTED PRIVATE KEY]")
+        out = SECRET_KV_REGEX.replace(out) { m -> "${m.groupValues[1]}${m.groupValues[2]}[REDACTED]" }
+        out = BEARER_TOKEN_REGEX.replace(out) { m -> "${m.groupValues[1]} [REDACTED]" }
+        out = PAIRING_CODE_REGEX.replace(out) { m -> "${m.groupValues[1]}[REDACTED]" }
+        return out
+    }
+
     fun append(
         context: Context,
         level: String,
@@ -213,17 +235,18 @@ object AdbLogStore {
             return
         }
 
-        val clippedOutput = if (output.length > MAX_OUTPUT_CHARS) {
-            output.take(MAX_OUTPUT_CHARS) + "\n... [truncated]"
+        val sanitizedOutput = redactSensitive(output)
+        val clippedOutput = if (sanitizedOutput.length > MAX_OUTPUT_CHARS) {
+            sanitizedOutput.take(MAX_OUTPUT_CHARS) + "\n... [truncated]"
         } else {
-            output
+            sanitizedOutput
         }
 
         val entry = AdbLogEntry(
             timestampMs = System.currentTimeMillis(),
             level = level,
             source = source,
-            command = command?.take(600),
+            command = command?.let { redactSensitive(it) }?.take(600),
             exitCode = exitCode,
             endpoint = endpoint,
             output = clippedOutput

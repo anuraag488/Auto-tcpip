@@ -51,6 +51,7 @@ class AdbPairingService : Service() {
             ACTION_START -> startDiscovery()
             ACTION_SUBMIT_CODE -> handlePairingCode(intent, startId)
             ACTION_STOP -> stopSelf(startId)
+            else -> stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -305,7 +306,11 @@ class AdbPairingService : Service() {
             val intent = Intent(context, AdbPairingService::class.java).apply {
                 action = ACTION_START
             }
-            context.startForegroundService(intent)
+            runCatching {
+                context.startForegroundService(intent)
+            }.onFailure { err ->
+                Log.e(TAG, "Failed to start AdbPairingService foreground service", err)
+            }
         }
     }
 }

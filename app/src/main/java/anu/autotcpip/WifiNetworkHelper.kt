@@ -228,6 +228,7 @@ object WifiNetworkHelper {
         withContext(Dispatchers.IO) {
             val appContext = context.applicationContext
             val cm = appContext.getSystemService(ConnectivityManager::class.java)
+                ?: return@withContext CurrentWifiSsidResult.Unavailable("Connectivity service unavailable.")
             val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
             if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
                 return@withContext CurrentWifiSsidResult.NotOnWifi
