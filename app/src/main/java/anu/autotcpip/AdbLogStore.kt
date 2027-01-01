@@ -277,13 +277,6 @@ object AdbLogStore {
         }
     }
 
-    fun getCachedStatsOrNull(): AdbLogStats? {
-        return synchronized(stateLock) {
-            if (!diskLoaded) return@synchronized null
-            cachedEntries?.let { computeStats(it) }
-        }
-    }
-
     private fun computeStats(entries: List<AdbLogEntry>): AdbLogStats {
         var crashes = 0
         var errors = 0

@@ -1,6 +1,5 @@
 package anu.autotcpip
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -177,14 +176,13 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         if (!AdbConnectionManager.hasNotificationPermission(context)) return
         runCatching {
             val nm = context.getSystemService(NotificationManager::class.java) ?: return
-            val channel = NotificationChannel(
-                CONFIRM_CHANNEL_ID,
-                "Package Installer Confirmations",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
+            AppNotifications.ensureChannel(
+                nm = nm,
+                channelId = CONFIRM_CHANNEL_ID,
+                name = "Package Installer Confirmations",
+                importance = NotificationManager.IMPORTANCE_HIGH,
                 description = "Prompts to confirm package installation when ADB is unavailable."
-            }
-            nm.createNotificationChannel(channel)
+            )
 
             val launchConfirm = Intent(confirmIntent).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

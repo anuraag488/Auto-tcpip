@@ -1,7 +1,6 @@
 package anu.autotcpip
 
 import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -22,6 +21,7 @@ import androidx.core.content.IntentCompat
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -108,7 +108,6 @@ class PackageInstallerActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         callingPkgName = resolveCallingPackageName()
-        callingAppLabel = AdbPackageInstaller.resolveInstalledAppLabel(this, callingPkgName)
 
         val uris = extractUrisFromIntent(intent)
         val skipUiEnabled = AppPrefs.isInstallerSkipUi(this)
@@ -245,6 +244,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         btnCopyInstallLog.setOnClickListener { copyLogsToClipboard() }
 
         uiInitialized = true
+        callingAppLabel = AdbPackageInstaller.resolveInstalledAppLabel(this, callingPkgName)
 
         formatCallingPackageDisplay()?.let {
             appendLog("Calling package: $it")
@@ -329,13 +329,7 @@ class PackageInstallerActivity : AppCompatActivity() {
             return
         }
 
-        val clipboard = getSystemService(ClipboardManager::class.java)
-        if (clipboard != null) {
-            clipboard.setPrimaryClip(ClipData.newPlainText("Installation Logs", fullText))
-            Toast.makeText(applicationContext, "Installation logs copied", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(applicationContext, "Clipboard service unavailable", Toast.LENGTH_SHORT).show()
-        }
+        copyTextToClipboard("Installation Logs", fullText, "Installation logs copied")
     }
 
 
@@ -717,9 +711,11 @@ class PackageInstallerActivity : AppCompatActivity() {
         job?.cancel()
         if (bundleToClean != null) {
             if (job != null && job.isActive) {
-                job.invokeOnCompletion { bundleToClean.cleanup() }
+                job.invokeOnCompletion {
+                    CoroutineScope(Dispatchers.IO).launch { bundleToClean.cleanup() }
+                }
             } else {
-                bundleToClean.cleanup()
+                CoroutineScope(Dispatchers.IO).launch { bundleToClean.cleanup() }
             }
         }
         super.onDestroy()

@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.Process
 import android.util.Log
 import androidx.core.os.BundleCompat
 import kotlinx.coroutines.CancellationException
@@ -83,7 +84,8 @@ class SilentInstallBridgeService : Service() {
                 MSG_INSTALL -> {
                     dataCopy.classLoader = Uri::class.java.classLoader
                     val requestId = dataCopy.getString(KEY_REQUEST_ID).orEmpty()
-                    val uris = extractUris(dataCopy)
+                    val isExternalCaller = sendingUid != Process.myUid()
+                    val uris = extractUris(dataCopy, requireContentScheme = isExternalCaller)
                     val hasShowNotif = dataCopy.containsKey(KEY_SHOW_NOTIFICATIONS)
                     val showNotifArg = dataCopy.getBoolean(KEY_SHOW_NOTIFICATIONS, true)
                     val hasFallback = dataCopy.containsKey(KEY_ALLOW_SESSION_FALLBACK)
@@ -185,13 +187,21 @@ class SilentInstallBridgeService : Service() {
             }.getOrDefault(emptyList())
         }
 
-        private fun extractUris(bundle: Bundle): List<Uri> {
+        private fun extractUris(bundle: Bundle, requireContentScheme: Boolean): List<Uri> {
             val result = ArrayList<Uri>()
-            BundleCompat.getParcelable(bundle, KEY_URI, Uri::class.java)?.let { result.add(it) }
-            BundleCompat.getParcelableArrayList(bundle, KEY_URIS, Uri::class.java)?.let { result.addAll(it) }
+            fun addIfAllowed(uri: Uri?) {
+                if (uri == null) return
+                if (requireContentScheme && !uri.scheme.equals("content", ignoreCase = true)) {
+                    Log.w(TAG, "Rejected non-content URI scheme from external IPC caller: ${uri.scheme}")
+                    return
+                }
+                result.add(uri)
+            }
+            addIfAllowed(BundleCompat.getParcelable(bundle, KEY_URI, Uri::class.java))
+            BundleCompat.getParcelableArrayList(bundle, KEY_URIS, Uri::class.java)?.forEach { addIfAllowed(it) }
             bundle.getStringArrayList(KEY_URI_STRINGS)?.forEach { raw ->
                 if (raw.isNotBlank()) {
-                    runCatching { Uri.parse(raw) }.getOrNull()?.let { result.add(it) }
+                    addIfAllowed(runCatching { Uri.parse(raw) }.getOrNull())
                 }
             }
             return result.distinct()
@@ -297,6 +307,19 @@ class SilentInstallBridgeService : Service() {
                         uris = uris,
                         onLog = { Log.d(TAG, "[$callerLabel] $it") }
                     )
+
+                    if (!callerDirectlyAllowed &&
+                        !AppPrefs.isIpcBridgeCallerAllowed(
+                            context = appContext,
+                            callerPackages = callerPackages,
+                            targetPackageName = prepared.packageName
+                        )
+                    ) {
+                        val msg = "Target package '${prepared.packageName ?: "unknown"}' is not allowed by Skip UI policy."
+                        AdbLogStore.logError(appContext, LOG_SOURCE, "INSTALL from $callerLabel", msg, exitCode = STATUS_NOT_ALLOWED)
+                        sendInstallResult(replyTo, requestId, false, STATUS_NOT_ALLOWED, prepared.packageName, msg)
+                        return@withLock
+                    }
 
                     val existingBefore = AdbPackageInstaller.getInstalledPackageSnapshot(
                         appContext,

@@ -1,7 +1,5 @@
 package anu.autotcpip
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -199,11 +197,7 @@ class AdbShellActivity : AppCompatActivity() {
             Toast.makeText(applicationContext, "Nothing to copy", Toast.LENGTH_SHORT).show()
             return
         }
-        val cm = getSystemService(ClipboardManager::class.java)
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText("ADB Shell Output", text))
-            Toast.makeText(applicationContext, "Output copied", Toast.LENGTH_SHORT).show()
-        }
+        copyTextToClipboard("ADB Shell Output", text, "Output copied")
     }
 
     private fun appendOutput(line: String) {

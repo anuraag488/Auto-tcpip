@@ -1,6 +1,8 @@
 package anu.autotcpip
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -137,6 +139,21 @@ fun Context.showAppToast(message: String, longDuration: Boolean = true) {
         message,
         if (longDuration) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
     ).show()
+}
+
+fun Context.copyTextToClipboard(
+    label: String,
+    text: String,
+    successToast: String = "Copied to clipboard"
+): Boolean {
+    val cm = applicationContext.getSystemService(ClipboardManager::class.java)
+    if (cm == null) {
+        showAppToast("Clipboard service unavailable", longDuration = false)
+        return false
+    }
+    cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    showAppToast(successToast, longDuration = false)
+    return true
 }
 
 fun Context.isIgnoringBatteryOptimizationsCompat(): Boolean {

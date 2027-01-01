@@ -1,7 +1,6 @@
 package anu.autotcpip
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -57,6 +56,7 @@ class AdbPairingService : Service() {
     }
 
     private fun startDiscovery() {
+        if (pairingInProgress.get()) return
         val searchingNotification = buildStatusNotification(
             title = "Searching for Wireless Debugging...",
             text = "Open Developer options - Wireless debugging - Pair device with pairing code."
@@ -122,14 +122,9 @@ class AdbPairingService : Service() {
         serviceScope.launch {
             try {
                 LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
-                    val manager = AdbConnectionManager.getInstance(applicationContext)
-                    val paired = try {
-                        manager.pair(host, port, code)
-                    } finally {
-                        runCatching { manager.disconnect() }
-                    }
+                    val paired = AdbConnectionManager.pairWithTimeout(applicationContext, host, port, code)
                     if (!paired) {
-                        postFinalNotification("Pairing failed", "Wrong pairing code or expired dialog.")
+                        postFinalNotification("Pairing failed", "Wrong pairing code, timeout, or expired dialog.")
                         return@withExclusiveAdbAccess
                     }
 
@@ -242,14 +237,13 @@ class AdbPairingService : Service() {
     }
 
     private fun createNotificationChannel() {
-        val channel = NotificationChannel(
-            CHANNEL_ID,
-            "ADB Wireless Pairing",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
+        AppNotifications.ensureChannel(
+            nm = notificationManager,
+            channelId = CHANNEL_ID,
+            name = "ADB Wireless Pairing",
+            importance = NotificationManager.IMPORTANCE_HIGH,
             description = "Discovers local Wireless Debugging pairing port and accepts pairing code."
-        }
-        notificationManager.createNotificationChannel(channel)
+        )
     }
 
     override fun onTimeout(startId: Int) {

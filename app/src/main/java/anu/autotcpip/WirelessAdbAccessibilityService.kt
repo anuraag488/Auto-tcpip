@@ -906,15 +906,9 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         activePairingJob = serviceScope.launch {
             try {
                 LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
-                    val manager = AdbConnectionManager.getInstance(applicationContext)
-                    val paired = try {
-                        var ok = runCatching { manager.pair(host, port, code) }.getOrDefault(false)
-                        if (!ok && host != "127.0.0.1") {
-                            ok = runCatching { manager.pair("127.0.0.1", port, code) }.getOrDefault(false)
-                        }
-                        ok
-                    } finally {
-                        runCatching { manager.disconnect() }
+                    var paired = AdbConnectionManager.pairWithTimeout(applicationContext, host, port, code)
+                    if (!paired && host != "127.0.0.1") {
+                        paired = AdbConnectionManager.pairWithTimeout(applicationContext, "127.0.0.1", port, code)
                     }
 
                     if (!paired) {

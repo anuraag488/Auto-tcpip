@@ -120,6 +120,7 @@
 
                                 <TextView
                                     android:id="@+id/tvDevOptionsBadge"
+                                    android:ellipsize="end"
                                     android:maxLines="1"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
@@ -129,7 +130,7 @@
                                     android:paddingVertical="2dp"
                                     android:text="CHECKING"
                                     android:textColor="@color/status_neutral_fg"
-                                    android:textSize="10sp"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
 
@@ -177,6 +178,7 @@
 
                                 <TextView
                                     android:id="@+id/tvUsbDebugBadge"
+                                    android:ellipsize="end"
                                     android:maxLines="1"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
@@ -186,7 +188,7 @@
                                     android:paddingVertical="2dp"
                                     android:text="CHECKING"
                                     android:textColor="@color/status_neutral_fg"
-                                    android:textSize="10sp"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
 
@@ -234,6 +236,7 @@
 
                                 <TextView
                                     android:id="@+id/tvWirelessDebugBadge"
+                                    android:ellipsize="end"
                                     android:maxLines="1"
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
@@ -243,7 +246,7 @@
                                     android:paddingVertical="2dp"
                                     android:text="CHECKING"
                                     android:textColor="@color/status_neutral_fg"
-                                    android:textSize="10sp"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
 
@@ -309,7 +312,8 @@
 
                         <TextView
                             android:id="@+id/tvAuthTimeoutBadge"
-                                    android:maxLines="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"
@@ -318,7 +322,7 @@
                             android:paddingVertical="3dp"
                             android:text="CHECKING"
                             android:textColor="@color/status_neutral_fg"
-                            android:textSize="10sp"
+                            android:textSize="11sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
@@ -483,7 +487,8 @@
 
                         <TextView
                             android:id="@+id/tvAccessibilityStatusBadge"
-                                    android:maxLines="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"
@@ -492,7 +497,7 @@
                             android:paddingVertical="3dp"
                             android:text="CHECKING"
                             android:textColor="@color/status_neutral_fg"
-                            android:textSize="10sp"
+                            android:textSize="11sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 

@@ -531,6 +531,33 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
         }
 
+        suspend fun pairWithTimeout(
+            context: Context,
+            host: String,
+            port: Int,
+            code: String,
+            timeoutMs: Long = 15_000L
+        ): Boolean {
+            val appContext = context.applicationContext
+            val manager = getInstance(appContext)
+            runCatching { manager.disconnect() }
+            val pairJob = ioWatchdogScope.async {
+                runCatching { manager.pair(host, port, code) }.getOrDefault(false)
+            }
+            return try {
+                val paired = withTimeoutOrNull(timeoutMs) { pairJob.await() } == true
+                if (!paired) {
+                    pairJob.cancel()
+                }
+                paired
+            } catch (e: CancellationException) {
+                pairJob.cancel()
+                throw e
+            } finally {
+                runCatching { manager.disconnect() }
+            }
+        }
+
         suspend fun connectToEndpoint(
             context: Context,
             manager: AbsAdbConnectionManager,
@@ -714,7 +741,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
         }
 
-        fun applySelfPermissionsOverConnectedAdb(
+        suspend fun applySelfPermissionsOverConnectedAdb(
             context: Context,
             manager: AbsAdbConnectionManager
         ) {
@@ -731,17 +758,15 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             }
 
             for (cmd in commands) {
-                runCatching {
-                    manager.openStream("exec:$cmd").use { stream ->
-                        val output = readStreamText(stream)
-                        AdbLogStore.logDebug(appContext, "Pairing", cmd, output.ifEmpty { "OK" }, exitCode = 0)
-                        if (output.isNotEmpty()) {
-                            Log.d(TAG, "Command [$cmd] output: $output")
-                        }
+                val output = execOverConnectedManagerWithTimeout(manager, cmd, timeoutMs = 5_000L)
+                if (output != null) {
+                    AdbLogStore.logDebug(appContext, "Pairing", cmd, output.ifEmpty { "OK" }, exitCode = 0)
+                    if (output.isNotEmpty()) {
+                        Log.d(TAG, "Command [$cmd] output: $output")
                     }
-                }.onFailure { err ->
-                    Log.w(TAG, "Command [$cmd] failed: ${err.message}")
-                    AdbLogStore.logError(appContext, "Pairing", cmd, err.message ?: err.javaClass.simpleName)
+                } else {
+                    Log.w(TAG, "Command [$cmd] timed out or failed")
+                    AdbLogStore.logError(appContext, "Pairing", cmd, "Command timed out or stream failed")
                 }
             }
 

@@ -1,7 +1,6 @@
 package anu.autotcpip
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
@@ -514,22 +513,20 @@ class PackageInstallService : Service() {
     }
 
     private fun createNotificationChannels() {
-        val progressChannel = NotificationChannel(
-            PROGRESS_CHANNEL_ID,
-            "ADB Package Installer Progress",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
+        AppNotifications.ensureChannel(
+            nm = notificationManager,
+            channelId = PROGRESS_CHANNEL_ID,
+            name = "ADB Package Installer Progress",
+            importance = NotificationManager.IMPORTANCE_LOW,
             description = "Shows progress while installing packages in the background."
-        }
-        val resultChannel = NotificationChannel(
-            RESULT_CHANNEL_ID,
-            "ADB Package Installer Results",
-            NotificationManager.IMPORTANCE_DEFAULT
-        ).apply {
+        )
+        AppNotifications.ensureChannel(
+            nm = notificationManager,
+            channelId = RESULT_CHANNEL_ID,
+            name = "ADB Package Installer Results",
+            importance = NotificationManager.IMPORTANCE_DEFAULT,
             description = "Notifies when background package installation succeeds or fails."
-        }
-        notificationManager.createNotificationChannel(progressChannel)
-        notificationManager.createNotificationChannel(resultChannel)
+        )
     }
 
     override fun onTimeout(startId: Int) {

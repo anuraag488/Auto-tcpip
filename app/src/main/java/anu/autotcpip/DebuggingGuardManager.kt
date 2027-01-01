@@ -2,7 +2,6 @@ package anu.autotcpip
 
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -75,7 +74,6 @@ object DebuggingGuardManager {
     private const val ACCESSIBILITY_NOTIFICATION_ID = 3901
     private const val REQ_OPEN_ACCESSIBILITY_SETTINGS = 3902
     private const val REQ_ENABLE_ACCESSIBILITY_NOW = 3903
-    private const val LEGACY_WATCHDOG_WORK_NAME = "accessibility_service_monitor_periodic"
 
     private const val AUTO_RESTORE_COOLDOWN_MS = 45_000L
     private const val AUTH_TIMEOUT_DEBOUNCE_MS = 500L
@@ -124,7 +122,6 @@ object DebuggingGuardManager {
     private val guardScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val observerLock = Any()
     private val jobLock = Any()
-    private val legacyWatchdogCancelled = AtomicBoolean(false)
     private val tcpipPromptAssistActive = AtomicBoolean(false)
     private val debugToggleMutex = Mutex()
     private val authTimeoutMutex = Mutex()
@@ -132,7 +129,15 @@ object DebuggingGuardManager {
     private val accessibilityConnectedFlow = MutableStateFlow(false)
 
     private var registeredObserver: ContentObserver? = null
+    private var registeredObserverMask: Int = 0
     private var registeredScreenReceiver: BroadcastReceiver? = null
+    private var registeredScreenReceiverMask: Int = 0
+
+    private const val OBS_AUTH_TIMEOUT = 1 shl 0
+    private const val OBS_ACCESSIBILITY = 1 shl 1
+    private const val OBS_IME = 1 shl 2
+    private const val RCV_SCREEN_OFF = 1 shl 0
+    private const val RCV_USER_PRESENT = 1 shl 1
 
     @Volatile
     private var accessibilityServiceRef: WeakReference<AccessibilityService>? = null
@@ -176,12 +181,25 @@ object DebuggingGuardManager {
         lastGuardedTriggerMs = 0L
     }
 
-    private fun anyGuardFeatureEnabled(appContext: Context): Boolean {
-        return isAutoDisableAuthTimeoutEnabled(appContext) ||
-            isDisableUsbDebugForSelectedAppsEnabled(appContext) ||
-            isAutoManageAccessibilityEnabled(appContext) ||
-            isReenableUsbDebugOnAppBackgroundEnabled(appContext) ||
-            isReenableUsbDebugOnScreenOffEnabled(appContext)
+    private fun computeDesiredObserverMask(appContext: Context): Int {
+        var mask = 0
+        if (isAutoDisableAuthTimeoutEnabled(appContext)) mask = mask or OBS_AUTH_TIMEOUT
+        if (isAutoManageAccessibilityEnabled(appContext)) mask = mask or OBS_ACCESSIBILITY
+        if (isDisableUsbDebugForSelectedAppsEnabled(appContext)) mask = mask or OBS_IME
+        return mask
+    }
+
+    private fun computeDesiredScreenReceiverMask(appContext: Context): Int {
+        var mask = 0
+        val guardOn = isDisableUsbDebugForSelectedAppsEnabled(appContext)
+        val screenOffOn = isReenableUsbDebugOnScreenOffEnabled(appContext)
+        if (guardOn || screenOffOn) {
+            mask = mask or RCV_SCREEN_OFF
+        }
+        if (guardOn || isAutoDisableAuthTimeoutEnabled(appContext) || isAutoManageAccessibilityEnabled(appContext)) {
+            mask = mask or RCV_USER_PRESENT
+        }
+        return mask
     }
 
     fun needsBootOrUpdateSync(context: Context): Boolean {
@@ -460,19 +478,23 @@ object DebuggingGuardManager {
 
     fun ensureStarted(context: Context) {
         val appContext = context.applicationContext
-        syncBackgroundWatchdogWorker(appContext)
-        val shouldListen = anyGuardFeatureEnabled(appContext)
+        val desiredObsMask = computeDesiredObserverMask(appContext)
+        val desiredRcvMask = computeDesiredScreenReceiverMask(appContext)
         synchronized(observerLock) {
-            if (shouldListen) {
-                if (registeredObserver == null) {
-                    guardScope.launch { refreshCachedDefaultIme(appContext) }
-                    registerSettingsObserversLocked(appContext)
+            if (desiredObsMask != registeredObserverMask) {
+                unregisterSettingsObserverLocked(appContext)
+                if (desiredObsMask != 0) {
+                    if ((desiredObsMask and OBS_IME) != 0) {
+                        guardScope.launch { refreshCachedDefaultIme(appContext) }
+                    }
+                    registerSettingsObserversLocked(appContext, desiredObsMask)
                 }
-                if (registeredScreenReceiver == null) {
-                    registerScreenStateReceiverLocked(appContext)
+            }
+            if (desiredRcvMask != registeredScreenReceiverMask) {
+                unregisterScreenReceiverLocked(appContext)
+                if (desiredRcvMask != 0) {
+                    registerScreenStateReceiverLocked(appContext, desiredRcvMask)
                 }
-            } else {
-                unregisterObserversLocked(appContext)
             }
         }
     }
@@ -785,7 +807,7 @@ object DebuggingGuardManager {
         )
     }
 
-    private fun registerSettingsObserversLocked(appContext: Context) {
+    private fun registerSettingsObserversLocked(appContext: Context, mask: Int) {
         val cr = appContext.contentResolver
         val observer = object : ContentObserver(null) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
@@ -803,15 +825,21 @@ object DebuggingGuardManager {
             }
         }
 
-        val uris = listOf(
-            Settings.Global.getUriFor(SETTING_ADB_AUTH_TIMEOUT),
-            Settings.Global.getUriFor(Settings.Global.ADB_ENABLED),
-            Settings.Global.getUriFor(SETTING_ADB_WIFI_ENABLED),
-            Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED),
-            Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
-            Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED),
-            Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD)
-        )
+        val uris = buildList {
+            if ((mask and OBS_AUTH_TIMEOUT) != 0) {
+                add(Settings.Global.getUriFor(SETTING_ADB_AUTH_TIMEOUT))
+                add(Settings.Global.getUriFor(Settings.Global.ADB_ENABLED))
+                add(Settings.Global.getUriFor(SETTING_ADB_WIFI_ENABLED))
+                add(Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED))
+            }
+            if ((mask and OBS_ACCESSIBILITY) != 0) {
+                add(Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES))
+                add(Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED))
+            }
+            if ((mask and OBS_IME) != 0) {
+                add(Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD))
+            }
+        }
         var anyRegistered = false
         for (u in uris) {
             runCatching {
@@ -823,10 +851,11 @@ object DebuggingGuardManager {
         }
         if (anyRegistered) {
             registeredObserver = observer
+            registeredObserverMask = mask
         }
     }
 
-    private fun registerScreenStateReceiverLocked(appContext: Context) {
+    private fun registerScreenStateReceiverLocked(appContext: Context, mask: Int) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent?) {
                 when (intent?.action) {
@@ -840,34 +869,43 @@ object DebuggingGuardManager {
                             pendingUnlockGuardJob?.cancel()
                         }
                         if (isReenableUsbDebugOnScreenOffEnabled(appContext) &&
+                            AdbConnectionManager.hasWriteSecureSettings(appContext) &&
+                            isDeveloperOptionsEnabled(appContext) &&
                             !isUsbDebuggingEnabled(appContext)
                         ) {
+                            val pendingResult = goAsync()
                             synchronized(jobLock) {
                                 pendingScreenOffReenableJob?.cancel()
                                 pendingScreenOffReenableJob = guardScope.launch {
-                                    val res = setUsbDebuggingEnabled(
-                                        context = appContext,
-                                        enable = true,
-                                        triggeredByGuard = false,
-                                        reason = "screen-off"
-                                    )
-                                    if (res.success) {
-                                        AdbLogStore.logInfo(
-                                            appContext,
-                                            LOG_SOURCE,
-                                            "USB debugging on (screen off)",
-                                            "Re-enabled USB debugging when the screen turned off.",
-                                            exitCode = 0
-                                        )
-                                        restoreTcpipIfConfigured(appContext)
-                                    } else {
-                                        AdbLogStore.logError(
-                                            appContext,
-                                            LOG_SOURCE,
-                                            "USB debugging on (screen off)",
-                                            res.message,
-                                            exitCode = 1
-                                        )
+                                    try {
+                                        withTimeoutOrNull(5_000L) {
+                                            val res = setUsbDebuggingEnabled(
+                                                context = appContext,
+                                                enable = true,
+                                                triggeredByGuard = false,
+                                                reason = "screen-off"
+                                            )
+                                            if (res.success) {
+                                                AdbLogStore.logInfo(
+                                                    appContext,
+                                                    LOG_SOURCE,
+                                                    "USB debugging on (screen off)",
+                                                    "Re-enabled USB debugging when the screen turned off.",
+                                                    exitCode = 0
+                                                )
+                                                restoreTcpipIfConfigured(appContext)
+                                            } else {
+                                                AdbLogStore.logError(
+                                                    appContext,
+                                                    LOG_SOURCE,
+                                                    "USB debugging on (screen off)",
+                                                    res.message,
+                                                    exitCode = 1
+                                                )
+                                            }
+                                        }
+                                    } finally {
+                                        runCatching { pendingResult.finish() }
                                     }
                                 }
                             }
@@ -906,8 +944,8 @@ object DebuggingGuardManager {
         }
 
         val filter = IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_USER_PRESENT)
+            if ((mask and RCV_SCREEN_OFF) != 0) addAction(Intent.ACTION_SCREEN_OFF)
+            if ((mask and RCV_USER_PRESENT) != 0) addAction(Intent.ACTION_USER_PRESENT)
         }
         runCatching {
             ContextCompat.registerReceiver(
@@ -917,20 +955,26 @@ object DebuggingGuardManager {
                 ContextCompat.RECEIVER_NOT_EXPORTED
             )
             registeredScreenReceiver = receiver
+            registeredScreenReceiverMask = mask
         }.onFailure {
             Log.w(TAG, "Failed registering screen receiver: ${it.message}")
         }
     }
 
-    private fun unregisterObserversLocked(appContext: Context) {
+    private fun unregisterSettingsObserverLocked(appContext: Context) {
         registeredObserver?.let { obs ->
             runCatching { appContext.contentResolver.unregisterContentObserver(obs) }
             registeredObserver = null
         }
+        registeredObserverMask = 0
+    }
+
+    private fun unregisterScreenReceiverLocked(appContext: Context) {
         registeredScreenReceiver?.let { rcv ->
             runCatching { appContext.unregisterReceiver(rcv) }
             registeredScreenReceiver = null
         }
+        registeredScreenReceiverMask = 0
     }
 
     private fun scheduleDebouncedAuthTimeoutCheck(
@@ -957,19 +1001,6 @@ object DebuggingGuardManager {
             pendingAccessibilitySyncJob = guardScope.launch {
                 delay(delayMs)
                 syncAccessibilityServiceState(appContext, reason)
-            }
-        }
-    }
-
-    /**
-     * Cancels any previously scheduled periodic polling worker from older app builds.
-     * Guard state is maintained purely via event-driven observers and system broadcasts.
-     */
-    fun syncBackgroundWatchdogWorker(context: Context) {
-        if (legacyWatchdogCancelled.compareAndSet(false, true)) {
-            runCatching {
-                WorkManager.getInstance(context.applicationContext)
-                    .cancelUniqueWork(LEGACY_WATCHDOG_WORK_NAME)
             }
         }
     }
@@ -1306,14 +1337,12 @@ object DebuggingGuardManager {
     ) {
         if (!AdbConnectionManager.hasNotificationPermission(appContext)) return
         val nm = appContext.getSystemService(NotificationManager::class.java) ?: return
-        nm.createNotificationChannel(
-            NotificationChannel(
-                ACCESSIBILITY_CHANNEL_ID,
-                "Accessibility Service Alerts",
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = "Alerts when the Accessibility Service is required but could not be started automatically."
-            }
+        AppNotifications.ensureChannel(
+            nm = nm,
+            channelId = ACCESSIBILITY_CHANNEL_ID,
+            name = "Accessibility Service Alerts",
+            importance = NotificationManager.IMPORTANCE_HIGH,
+            description = "Alerts when the Accessibility Service is required but could not be started automatically."
         )
 
         val settingsIntent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {

@@ -26,6 +26,8 @@
 
             <TextView
                 android:id="@+id/tvLogLevelBadge"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_status_pill_neutral"
@@ -33,7 +35,7 @@
                 android:paddingVertical="3dp"
                 android:text="INFO"
                 android:textColor="@color/status_neutral_fg"
-                android:textSize="10sp"
+                android:textSize="11sp"
                 android:textStyle="bold" />
 
             <TextView

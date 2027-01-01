@@ -304,12 +304,11 @@ class PairingSettingsActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val resultMessage = withContext(Dispatchers.IO) {
                 LocalAdbCommandRunner.withExclusiveAdbAccess(applicationContext) {
-                    val manager = AdbConnectionManager.getInstance(applicationContext)
                     try {
-                        val paired = manager.pair(host, port, code)
+                        val paired = AdbConnectionManager.pairWithTimeout(applicationContext, host, port, code)
                         if (!paired) {
-                            AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", "Pairing failed (wrong code or pairing dialog closed).")
-                            return@withExclusiveAdbAccess "Status: Pairing failed (wrong code or pairing dialog closed)."
+                            AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", "Pairing failed (wrong code, timeout, or pairing dialog closed).")
+                            return@withExclusiveAdbAccess "Status: Pairing failed (wrong code, timeout, or pairing dialog closed)."
                         }
                         AppPrefs.setPaired(applicationContext, true)
                         val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
@@ -317,8 +316,6 @@ class PairingSettingsActivity : AppCompatActivity() {
                     } catch (e: Exception) {
                         AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", e.message ?: e.javaClass.simpleName)
                         "Status: Pairing error - ${e.message ?: "Unknown error"}"
-                    } finally {
-                        runCatching { manager.disconnect() }
                     }
                 }
             }

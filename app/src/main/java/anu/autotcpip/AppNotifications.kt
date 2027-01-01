@@ -30,7 +30,7 @@ object AppNotifications {
     private val createdChannels = ConcurrentHashMap.newKeySet<String>()
     private val nextResultNotificationId = AtomicInteger(3100)
 
-    private fun ensureChannel(
+    fun ensureChannel(
         nm: NotificationManager,
         channelId: String,
         name: String,

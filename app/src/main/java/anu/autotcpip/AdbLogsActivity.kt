@@ -1,7 +1,5 @@
 package anu.autotcpip
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -265,11 +263,7 @@ class AdbLogsActivity : AppCompatActivity() {
     }
 
     private fun copyToClipboard(label: String, text: String) {
-        val cm = getSystemService(ClipboardManager::class.java)
-        if (cm != null) {
-            cm.setPrimaryClip(ClipData.newPlainText(label, text))
-            Toast.makeText(applicationContext, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-        }
+        copyTextToClipboard(label, text)
     }
 
     private fun confirmClearLogs() {
