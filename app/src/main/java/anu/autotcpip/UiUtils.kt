@@ -17,6 +17,9 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.ArrayAdapter
 import android.widget.LinearLayout
 import android.widget.ListView
@@ -123,7 +126,8 @@ fun createOutlinedTextInput(
         )
     }
     val editText = TextInputEditText(layout.context).apply {
-        isSingleLine = true
+        maxLines = 1
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -131,6 +135,19 @@ fun createOutlinedTextInput(
     }
     layout.addView(editText)
     return layout to editText
+}
+
+fun EditText.dismissKeyboardOnSearchAction() {
+    setOnEditorActionListener { v, actionId, _ ->
+        if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+            val imm = v.context.applicationContext.getSystemService(InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(v.windowToken, 0)
+            v.clearFocus()
+            true
+        } else {
+            false
+        }
+    }
 }
 
 fun Context.showAppToast(message: String, longDuration: Boolean = true) {
@@ -272,6 +289,8 @@ object AppPackagePickerDialog {
                 activity,
                 "Search apps or type a package name"
             )
+            etSearch.imeOptions = EditorInfo.IME_ACTION_SEARCH
+            etSearch.dismissKeyboardOnSearchAction()
             container.addView(searchInputLayout)
 
             val cbShowSystem = MaterialCheckBox(activity).apply {

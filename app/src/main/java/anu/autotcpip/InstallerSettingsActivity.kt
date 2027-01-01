@@ -42,6 +42,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
     private lateinit var cbInstallerBypassLowSdk: MaterialSwitch
     private lateinit var btnInstallPackageFile: Button
     private lateinit var tvInstallerSettingsStatus: TextView
+    private var updatingUi: Boolean = false
 
     private val requestNotificationPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -97,6 +98,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
         loadPreferences()
 
         cbEnablePackageInstaller.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             val ok = AppPrefs.setPackageInstallerEnabled(this, isChecked)
             tvInstallerSettingsStatus.text = if (ok) {
                 "Status: System package installer ${if (isChecked) "enabled" else "disabled"}."
@@ -105,6 +107,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
             }
         }
         cbInstallerSkipUi.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AppPrefs.setInstallerSkipUi(this, isChecked)
             updateSkipUiControlsVisibility()
             if (isChecked &&
@@ -118,6 +121,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
             }
         }
         cbInstallerSkipUiShowNotifications.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AppPrefs.setInstallerSkipUiShowNotifications(this, isChecked)
             if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
                 requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -130,6 +134,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
             }
         }
         rgSkipUiMode.setOnCheckedChangeListener { _, checkedId ->
+            if (updatingUi) return@setOnCheckedChangeListener
             val allPackages = checkedId == R.id.rbSkipUiAllPackages
             AppPrefs.setInstallerSkipUiAllPackages(this, allPackages)
             updateSkipUiControlsVisibility()
@@ -143,11 +148,13 @@ class InstallerSettingsActivity : AppCompatActivity() {
         btnSelectSkipUiPackages.setOnClickListener { openSkipUiPackagePickerDialog() }
 
         cbInstallerSessionFallback.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AppPrefs.setInstallerSessionFallbackEnabled(this, isChecked)
             tvInstallerSettingsStatus.text =
                 "Status: Android PackageInstaller fallback ${if (isChecked) "enabled" else "disabled"}."
         }
         cbInstallerIpcBridge.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AppPrefs.setInstallerIpcBridgeEnabled(this, isChecked)
             updateIpcBridgeHint()
             tvInstallerSettingsStatus.text = if (isChecked) {
@@ -157,20 +164,25 @@ class InstallerSettingsActivity : AppCompatActivity() {
             }
         }
         cbInstallerUsePlayStore.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AppPrefs.setInstallerUsePlayStore(this, isChecked)
             tvInstallerSettingsStatus.text =
                 "Status: Installer package ${if (isChecked) "set to Google Play Store (-i com.android.vending)" else "left as default"}."
         }
         cbInstallerAllowDowngrade.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AppPrefs.setInstallerAllowDowngrade(this, isChecked)
         }
         cbInstallerAllowTest.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AppPrefs.setInstallerAllowTest(this, isChecked)
         }
         cbInstallerGrantPerms.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AppPrefs.setInstallerGrantPerms(this, isChecked)
         }
         cbInstallerBypassLowSdk.setOnCheckedChangeListener { _, isChecked ->
+            if (updatingUi) return@setOnCheckedChangeListener
             AppPrefs.setInstallerBypassLowSdk(this, isChecked)
         }
         btnInstallPackageFile.setOnClickListener {
@@ -180,6 +192,7 @@ class InstallerSettingsActivity : AppCompatActivity() {
 
 
     private fun loadPreferences() {
+        updatingUi = true
         cbEnablePackageInstaller.isChecked = AppPrefs.isPackageInstallerEnabled(this)
         cbInstallerSkipUi.isChecked = AppPrefs.isInstallerSkipUi(this)
         cbInstallerSkipUiShowNotifications.isChecked = AppPrefs.isInstallerSkipUiShowNotifications(this)
@@ -197,6 +210,12 @@ class InstallerSettingsActivity : AppCompatActivity() {
         cbInstallerAllowTest.isChecked = AppPrefs.isInstallerAllowTest(this)
         cbInstallerGrantPerms.isChecked = AppPrefs.isInstallerGrantPerms(this)
         cbInstallerBypassLowSdk.isChecked = AppPrefs.isInstallerBypassLowSdk(this)
+        updatingUi = false
+    }
+
+    override fun onResume() {
+        super.onResume()
+        loadPreferences()
     }
 
     private fun updateIpcBridgeHint() {

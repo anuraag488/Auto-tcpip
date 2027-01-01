@@ -15,6 +15,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
 import io.github.muntashirakon.adb.android.AdbMdns
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -313,6 +314,8 @@ class PairingSettingsActivity : AppCompatActivity() {
                         AppPrefs.setPaired(applicationContext, true)
                         val setup = AdbConnectionManager.applyPostPairingSetup(applicationContext)
                         "Status: ${setup.detail}"
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         AdbLogStore.logError(applicationContext, "Pairing", "pair $host:$port", e.message ?: e.javaClass.simpleName)
                         "Status: Pairing error - ${e.message ?: "Unknown error"}"

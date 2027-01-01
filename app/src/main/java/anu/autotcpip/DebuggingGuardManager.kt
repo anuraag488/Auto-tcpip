@@ -143,6 +143,21 @@ object DebuggingGuardManager {
     private var accessibilityServiceRef: WeakReference<AccessibilityService>? = null
 
     @Volatile
+    private var cachedAutoDisableAuthTimeout: Boolean? = null
+
+    @Volatile
+    private var cachedDisableUsbDebugForApps: Boolean? = null
+
+    @Volatile
+    private var cachedAutoManageAccessibility: Boolean? = null
+
+    @Volatile
+    private var cachedReenableOnBackground: Boolean? = null
+
+    @Volatile
+    private var cachedReenableOnScreenOff: Boolean? = null
+
+    @Volatile
     private var cachedGuardPackages: Set<String>? = null
 
     @Volatile
@@ -185,7 +200,7 @@ object DebuggingGuardManager {
         var mask = 0
         if (isAutoDisableAuthTimeoutEnabled(appContext)) mask = mask or OBS_AUTH_TIMEOUT
         if (isAutoManageAccessibilityEnabled(appContext)) mask = mask or OBS_ACCESSIBILITY
-        if (isDisableUsbDebugForSelectedAppsEnabled(appContext)) mask = mask or OBS_IME
+        if (isDisableUsbDebugForSelectedAppsEnabled(appContext) && getUsbDebugGuardPackages(appContext).isNotEmpty()) mask = mask or OBS_IME
         return mask
     }
 
@@ -220,11 +235,16 @@ object DebuggingGuardManager {
 
     // --- Preferences ---
 
-    fun isAutoDisableAuthTimeoutEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_DISABLE_AUTH_TIMEOUT, false)
+    fun isAutoDisableAuthTimeoutEnabled(context: Context): Boolean {
+        cachedAutoDisableAuthTimeout?.let { return it }
+        return prefs(context).getBoolean(KEY_AUTO_DISABLE_AUTH_TIMEOUT, false).also {
+            cachedAutoDisableAuthTimeout = it
+        }
+    }
 
     fun setAutoDisableAuthTimeoutEnabled(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
+        cachedAutoDisableAuthTimeout = enabled
         prefs(appContext).edit().putBoolean(KEY_AUTO_DISABLE_AUTH_TIMEOUT, enabled).apply()
         ensureStarted(appContext)
         if (enabled) {
@@ -232,15 +252,21 @@ object DebuggingGuardManager {
         }
     }
 
-    fun isDisableUsbDebugForSelectedAppsEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_DISABLE_USB_DEBUG_SELECTED_APPS, false)
+    fun isDisableUsbDebugForSelectedAppsEnabled(context: Context): Boolean {
+        cachedDisableUsbDebugForApps?.let { return it }
+        return prefs(context).getBoolean(KEY_DISABLE_USB_DEBUG_SELECTED_APPS, false).also {
+            cachedDisableUsbDebugForApps = it
+        }
+    }
 
     fun setDisableUsbDebugForSelectedAppsEnabled(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
+        cachedDisableUsbDebugForApps = enabled
         val editor = prefs(appContext).edit()
             .putBoolean(KEY_DISABLE_USB_DEBUG_SELECTED_APPS, enabled)
 
         if (enabled) {
+            cachedAutoManageAccessibility = true
             editor.putBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, true)
             editor.apply()
             ensureStarted(appContext)
@@ -281,6 +307,7 @@ object DebuggingGuardManager {
         val cleaned = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         cachedGuardPackages = cleaned
         prefs(appContext).edit().putStringSet(KEY_USB_DEBUG_GUARD_PACKAGES, cleaned).apply()
+        ensureStarted(appContext)
         WirelessAdbAccessibilityService.refreshConfiguration()
         if (isAutoManageAccessibilityEnabled(appContext)) {
             guardScope.launch {
@@ -289,20 +316,30 @@ object DebuggingGuardManager {
         }
     }
 
-    fun isReenableUsbDebugOnAppBackgroundEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_REENABLE_USB_DEBUG_ON_BACKGROUND, false)
+    fun isReenableUsbDebugOnAppBackgroundEnabled(context: Context): Boolean {
+        cachedReenableOnBackground?.let { return it }
+        return prefs(context).getBoolean(KEY_REENABLE_USB_DEBUG_ON_BACKGROUND, false).also {
+            cachedReenableOnBackground = it
+        }
+    }
 
     fun setReenableUsbDebugOnAppBackgroundEnabled(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
+        cachedReenableOnBackground = enabled
         prefs(appContext).edit().putBoolean(KEY_REENABLE_USB_DEBUG_ON_BACKGROUND, enabled).apply()
         ensureStarted(appContext)
     }
 
-    fun isReenableUsbDebugOnScreenOffEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_REENABLE_USB_DEBUG_SCREEN_OFF, false)
+    fun isReenableUsbDebugOnScreenOffEnabled(context: Context): Boolean {
+        cachedReenableOnScreenOff?.let { return it }
+        return prefs(context).getBoolean(KEY_REENABLE_USB_DEBUG_SCREEN_OFF, false).also {
+            cachedReenableOnScreenOff = it
+        }
+    }
 
     fun setReenableUsbDebugOnScreenOffEnabled(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
+        cachedReenableOnScreenOff = enabled
         prefs(appContext).edit().putBoolean(KEY_REENABLE_USB_DEBUG_SCREEN_OFF, enabled).apply()
         if (!enabled) {
             synchronized(jobLock) {
@@ -354,11 +391,16 @@ object DebuggingGuardManager {
         }
     }
 
-    fun isAutoManageAccessibilityEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, false)
+    fun isAutoManageAccessibilityEnabled(context: Context): Boolean {
+        cachedAutoManageAccessibility?.let { return it }
+        return prefs(context).getBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, false).also {
+            cachedAutoManageAccessibility = it
+        }
+    }
 
     fun setAutoManageAccessibilityEnabled(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
+        cachedAutoManageAccessibility = enabled
         prefs(appContext).edit()
             .putBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, enabled)
             .apply()

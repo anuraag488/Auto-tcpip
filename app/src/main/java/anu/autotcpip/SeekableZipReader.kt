@@ -96,7 +96,7 @@ class ChannelZipSource(
     }
 
     private fun readFullyAt(position: Long, length: Int): ByteArray {
-        if (position < 0L || position + length > fileSize) {
+        if (position < 0L || length < 0 || position > fileSize - length) {
             throw IOException("Attempted read past end of archive (pos=$position, len=$length, size=$fileSize).")
         }
         val out = ByteArray(length)
@@ -157,7 +157,7 @@ class ChannelZipSource(
             }
         }
 
-        if (cdOffset < 0L || cdSize < 0L || cdOffset + cdSize > fileSize || cdSize > 64L * 1024L * 1024L) {
+        if (cdOffset < 0L || cdSize < 0L || cdSize > 64L * 1024L * 1024L || cdOffset > fileSize - cdSize) {
             throw IOException("Invalid ZIP central directory bounds (offset=$cdOffset, size=$cdSize).")
         }
 
@@ -482,4 +482,3 @@ object AxmlManifestParser {
         return String(bytes, p, byteLen, Charsets.UTF_16LE)
     }
 }
-

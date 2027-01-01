@@ -52,6 +52,7 @@ class AppManagerActivity : AppCompatActivity() {
     private lateinit var tvAppManagerCount: TextView
     private lateinit var btnRefreshApps: Button
     private lateinit var pbAppManagerLoading: LinearProgressIndicator
+    private lateinit var tvAppsEmpty: TextView
     private lateinit var lvApps: ListView
     private lateinit var tvAppManagerStatus: TextView
 
@@ -87,6 +88,7 @@ class AppManagerActivity : AppCompatActivity() {
         tvAppManagerCount = findViewById(R.id.tvAppManagerCount)
         btnRefreshApps = findViewById(R.id.btnRefreshApps)
         pbAppManagerLoading = findViewById(R.id.pbAppManagerLoading)
+        tvAppsEmpty = findViewById(R.id.tvAppsEmpty)
         lvApps = findViewById(R.id.lvApps)
         tvAppManagerStatus = findViewById(R.id.tvAppManagerStatus)
 
@@ -96,6 +98,7 @@ class AppManagerActivity : AppCompatActivity() {
         adapter = AppListAdapter()
         lvApps.adapter = adapter
 
+        etAppSearch.dismissKeyboardOnSearchAction()
         etAppSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -232,6 +235,16 @@ class AppManagerActivity : AppCompatActivity() {
         }
         tvAppManagerCount.text =
             "Showing ${filteredApps.size} of ${allApps.size} apps ($systemTotal system • $disabledTotal disabled)"
+        val isEmpty = filteredApps.isEmpty() && allApps.isNotEmpty()
+        tvAppsEmpty.visibility = if (isEmpty) View.VISIBLE else View.GONE
+        lvApps.visibility = if (isEmpty) View.GONE else View.VISIBLE
+        if (isEmpty) {
+            tvAppsEmpty.text = if (query.isNotEmpty()) {
+                "No apps matching "$query"."
+            } else {
+                "No apps match the selected filter."
+            }
+        }
         adapter.notifyDataSetChanged()
     }
 

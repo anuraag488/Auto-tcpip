@@ -9,6 +9,10 @@ import android.content.pm.PackageInstaller
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.IntentCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicInteger
 
 class SessionInstallResultReceiver : BroadcastReceiver() {
@@ -75,80 +79,88 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
             return
         }
 
-        // Final status arrived (SUCCESS or FAILURE)
-        val removedMeta = SessionPackageInstaller.removeSessionMeta(appContext, token)
-        removedMeta?.confirmNotificationId?.let { id ->
-            runCatching {
-                appContext.getSystemService(NotificationManager::class.java)?.cancel(id)
+        // Final status arrived (SUCCESS or FAILURE) — run PM/notification work off main thread
+        val pendingResult = goAsync()
+        receiverScope.launch {
+            try {
+                val removedMeta = SessionPackageInstaller.removeSessionMeta(appContext, token)
+                removedMeta?.confirmNotificationId?.let { id ->
+                    runCatching {
+                        appContext.getSystemService(NotificationManager::class.java)?.cancel(id)
+                    }
+                }
+
+                val finalPkg = extraPkg?.takeIf { it.isNotBlank() } ?: removedMeta?.packageName
+                val finalIsUpdate = removedMeta?.isUpdate == true
+                val prevSnapshot = removedMeta?.takeIf { it.isUpdate }?.let { m ->
+                    InstalledPackageSnapshot(
+                        versionName = m.previousVersionName,
+                        versionCode = m.previousVersionCode ?: 0L
+                    )
+                }
+
+                val isSuccess = status == PackageInstaller.STATUS_SUCCESS
+                val installedAfter = if (isSuccess) {
+                    AdbPackageInstaller.getInstalledPackageSnapshot(appContext, finalPkg)
+                } else {
+                    null
+                }
+                val newVerName = installedAfter?.versionName ?: removedMeta?.targetVersionName
+                val newVerCode = installedAfter?.versionCode ?: removedMeta?.targetVersionCode
+                val versionText = if (isSuccess) {
+                    AdbPackageInstaller.formatVersionTransition(prevSnapshot, newVerName, newVerCode)
+                } else {
+                    null
+                }
+
+                val message = if (isSuccess) {
+                    val actionWord = if (finalIsUpdate) "Updated" else "Installed"
+                    if (!versionText.isNullOrBlank()) {
+                        "$actionWord successfully ($versionText) via Android PackageInstaller."
+                    } else {
+                        "$actionWord successfully via Android PackageInstaller."
+                    }
+                } else {
+                    formatFailureMessage(status, rawMessage)
+                }
+
+                if (isSuccess) {
+                    AdbLogStore.logInfo(appContext, "Installer", "PackageInstaller ($finalPkg)", message, exitCode = 0)
+                } else {
+                    AdbLogStore.logError(appContext, "Installer", "PackageInstaller ($finalPkg)", message, exitCode = status)
+                }
+                val deliveredToActiveCaller = SessionPackageInstaller.deliverFinalResult(
+                    context = appContext,
+                    token = token,
+                    result = InstallResult(
+                        success = isSuccess,
+                        packageName = finalPkg,
+                        message = message,
+                        usedFallbackSession = true
+                    )
+                )
+
+                // If no Activity/Service is still awaiting this token (e.g., user confirmed via notification later),
+                // post the final result notification directly from the receiver.
+                if (!deliveredToActiveCaller && removedMeta != null && removedMeta.showResultNotification) {
+                    AppNotifications.postInstallOutcome(
+                        context = appContext,
+                        isSuccess = isSuccess,
+                        isUpdate = finalIsUpdate,
+                        packageName = finalPkg,
+                        fallbackLabel = removedMeta.displayLabel,
+                        previousSnapshot = prevSnapshot,
+                        targetVersionName = removedMeta.targetVersionName,
+                        targetVersionCode = removedMeta.targetVersionCode,
+                        usedFallbackSession = true,
+                        setPlayStoreInstaller = false,
+                        failureMessage = message,
+                        installedAfterSnapshot = installedAfter
+                    )
+                }
+            } finally {
+                runCatching { pendingResult.finish() }
             }
-        }
-
-        val finalPkg = extraPkg?.takeIf { it.isNotBlank() } ?: removedMeta?.packageName
-        val finalIsUpdate = removedMeta?.isUpdate == true
-        val prevSnapshot = removedMeta?.takeIf { it.isUpdate }?.let { meta ->
-            InstalledPackageSnapshot(
-                versionName = meta.previousVersionName,
-                versionCode = meta.previousVersionCode ?: 0L
-            )
-        }
-
-        val isSuccess = status == PackageInstaller.STATUS_SUCCESS
-        val installedAfter = if (isSuccess) {
-            AdbPackageInstaller.getInstalledPackageSnapshot(appContext, finalPkg)
-        } else {
-            null
-        }
-        val newVerName = installedAfter?.versionName ?: removedMeta?.targetVersionName
-        val newVerCode = installedAfter?.versionCode ?: removedMeta?.targetVersionCode
-        val versionText = if (isSuccess) {
-            AdbPackageInstaller.formatVersionTransition(prevSnapshot, newVerName, newVerCode)
-        } else {
-            null
-        }
-
-        val message = if (isSuccess) {
-            val actionWord = if (finalIsUpdate) "Updated" else "Installed"
-            if (!versionText.isNullOrBlank()) {
-                "$actionWord successfully ($versionText) via Android PackageInstaller."
-            } else {
-                "$actionWord successfully via Android PackageInstaller."
-            }
-        } else {
-            formatFailureMessage(status, rawMessage)
-        }
-
-        if (isSuccess) {
-            AdbLogStore.logInfo(appContext, "Installer", "PackageInstaller ($finalPkg)", message, exitCode = 0)
-        } else {
-            AdbLogStore.logError(appContext, "Installer", "PackageInstaller ($finalPkg)", message, exitCode = status)
-        }
-        val deliveredToActiveCaller = SessionPackageInstaller.deliverFinalResult(
-            context = appContext,
-            token = token,
-            result = InstallResult(
-                success = isSuccess,
-                packageName = finalPkg,
-                message = message,
-                usedFallbackSession = true
-            )
-        )
-
-        // If no Activity/Service is still awaiting this token (e.g., user confirmed via notification later),
-        // post the final result notification directly from the receiver.
-        if (!deliveredToActiveCaller && removedMeta != null && removedMeta.showResultNotification) {
-            AppNotifications.postInstallOutcome(
-                context = appContext,
-                isSuccess = isSuccess,
-                isUpdate = finalIsUpdate,
-                packageName = finalPkg,
-                fallbackLabel = removedMeta.displayLabel,
-                previousSnapshot = prevSnapshot,
-                targetVersionName = removedMeta.targetVersionName,
-                targetVersionCode = removedMeta.targetVersionCode,
-                usedFallbackSession = true,
-                setPlayStoreInstaller = false,
-                failureMessage = message
-            )
         }
     }
 
@@ -232,5 +244,6 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
         const val EXTRA_TOKEN = "extra_session_token"
 
         private val nextConfirmNotifId = AtomicInteger(3500)
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

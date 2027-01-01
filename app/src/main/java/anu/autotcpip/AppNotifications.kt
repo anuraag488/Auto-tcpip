@@ -327,7 +327,8 @@ object AppNotifications {
         usedFallbackSession: Boolean,
         setPlayStoreInstaller: Boolean,
         failureMessage: String,
-        defaultSuccessDetail: String? = null
+        defaultSuccessDetail: String? = null,
+        installedAfterSnapshot: InstalledPackageSnapshot? = null
     ) {
         val appContext = context.applicationContext
         val titleLabel = if (isSuccess) {
@@ -347,7 +348,7 @@ object AppNotifications {
         }
 
         val detail = if (isSuccess) {
-            val installedAfter = AdbPackageInstaller.getInstalledPackageSnapshot(appContext, packageName)
+            val installedAfter = installedAfterSnapshot ?: AdbPackageInstaller.getInstalledPackageSnapshot(appContext, packageName)
             val versionText = AdbPackageInstaller.formatVersionTransition(
                 previous = previousSnapshot,
                 newVersionName = installedAfter?.versionName ?: targetVersionName,

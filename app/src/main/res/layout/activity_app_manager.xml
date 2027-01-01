@@ -138,6 +138,18 @@
             android:visibility="gone"
             app:trackCornerRadius="4dp" />
 
+        <TextView
+            android:id="@+id/tvAppsEmpty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_terminal_box"
+            android:gravity="center"
+            android:padding="20dp"
+            android:text="No matching apps."
+            android:textAppearance="?attr/textAppearanceBodySmall"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:visibility="gone" />
+
         <ListView
             android:id="@+id/lvApps"
             android:layout_width="match_parent"

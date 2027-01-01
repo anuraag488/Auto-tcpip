@@ -986,6 +986,8 @@ object AdbPackageInstaller {
                 val opened = openPersistentShell(activeEndpoint)
                 shell = opened
                 opened.runCommand(createCmd, STEP_TIMEOUT_MS)
+            } catch (e: CancellationException) {
+                throw e
             } catch (firstErr: Exception) {
                 if (activeEndpoint is LocalAdbEndpoint.Tcp) {
                     onLog("Failed on ${activeEndpoint.describe()} (${firstErr.message}); retrying via Wireless ADB (mDNS)...")
@@ -1024,6 +1026,15 @@ object AdbPackageInstaller {
 
             for ((idx, item) in apksToInstall.withIndex()) {
                 coroutineContext.ensureActive()
+                if (item.sizeBytes <= 0L) {
+                    abandonSessionQuietly(activeShell, parsedSessionId)
+                    sessionId = null
+                    return@withContext InstallResult(
+                        success = false,
+                        packageName = bundle.packageName,
+                        message = "APK entry ${item.sourceLabel} is empty (0 bytes)."
+                    )
+                }
                 val label = "${item.sourceLabel} (${formatBytes(item.sizeBytes)})"
                 onLog("Streaming [${idx + 1}/${apksToInstall.size}] $label...")
                 var lastReportedPct = -1
@@ -1442,8 +1453,12 @@ object AdbPackageInstaller {
     }
 
     private suspend fun abandonSessionQuietly(shell: AdbShellSession, sessionId: String) {
-        runCatching {
+        try {
             shell.runCommand("cmd package install-abandon $sessionId", 5_000L)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cleanup
         }
     }
 
@@ -1453,7 +1468,7 @@ object AdbPackageInstaller {
         endpoint: LocalAdbEndpoint,
         sessionId: String
     ) {
-        runCatching {
+        try {
             if (AdbConnectionManager.connectToEndpoint(context, manager, endpoint, 4_000L, 4_000L)) {
                 AdbConnectionManager.execOverConnectedManagerWithTimeout(
                     manager = manager,
@@ -1461,6 +1476,10 @@ object AdbPackageInstaller {
                     timeoutMs = 3_000L
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cleanup
         }
     }
 

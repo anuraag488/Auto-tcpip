@@ -143,13 +143,15 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 File(context.filesDir, CERT_FILE_NAME).exists()
         }
 
-        fun readStreamText(stream: AdbStream): String {
+        fun readStreamText(stream: AdbStream, maxBytes: Int = 256 * 1024): String {
             val baos = ByteArrayOutputStream()
             val buf = ByteArray(4096)
             val input = stream.openInputStream()
-            while (true) {
+            var total = 0
+            while (total < maxBytes) {
+                val toRead = minOf(buf.size, maxBytes - total)
                 val read = try {
-                    input.read(buf)
+                    input.read(buf, 0, toRead)
                 } catch (e: IOException) {
                     val msg = e.message.orEmpty()
                     if (stream.isClosed || msg.contains("Stream closed", ignoreCase = true)) {
@@ -160,6 +162,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 if (read < 0) break
                 if (read > 0) {
                     baos.write(buf, 0, read)
+                    total += read
                 }
             }
             return baos.toString(Charsets.UTF_8.name()).trim()

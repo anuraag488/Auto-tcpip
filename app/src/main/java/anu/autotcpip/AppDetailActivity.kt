@@ -80,6 +80,7 @@ class AppDetailActivity : AppCompatActivity() {
     private lateinit var btnDetailResetAppOps: Button
     private lateinit var btnDetailRefresh: Button
     private lateinit var pbDetailLoading: LinearProgressIndicator
+    private lateinit var tvDetailEmpty: TextView
     private lateinit var lvDetailItems: ListView
     private lateinit var tvDetailStatus: TextView
 
@@ -142,6 +143,7 @@ class AppDetailActivity : AppCompatActivity() {
         btnDetailResetAppOps = findViewById(R.id.btnDetailResetAppOps)
         btnDetailRefresh = findViewById(R.id.btnDetailRefresh)
         pbDetailLoading = findViewById(R.id.pbDetailLoading)
+        tvDetailEmpty = findViewById(R.id.tvDetailEmpty)
         lvDetailItems = findViewById(R.id.lvDetailItems)
         tvDetailStatus = findViewById(R.id.tvDetailStatus)
 
@@ -178,6 +180,7 @@ class AppDetailActivity : AppCompatActivity() {
             override fun onTabReselected(tab: TabLayout.Tab) = Unit
         })
 
+        etDetailSearch.dismissKeyboardOnSearchAction()
         etDetailSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -442,6 +445,16 @@ class AppDetailActivity : AppCompatActivity() {
                 ) {
                     filteredPerms.add(item)
                 }
+            }
+        }
+        val isEmpty = if (showingAppOps) filteredAppOps.isEmpty() else filteredPerms.isEmpty()
+        tvDetailEmpty.visibility = if (isEmpty) View.VISIBLE else View.GONE
+        lvDetailItems.visibility = if (isEmpty) View.GONE else View.VISIBLE
+        if (isEmpty) {
+            tvDetailEmpty.text = when {
+                q.isNotEmpty() -> "No matches for "$q"."
+                showingAppOps -> "No AppOps available."
+                else -> "This app requests no permissions."
             }
         }
         listAdapter.notifyDataSetChanged()
@@ -895,9 +908,13 @@ class AppDetailActivity : AppCompatActivity() {
                     }
                 )
                 holder.btnAction.isEnabled = !busy
+                holder.card.isEnabled = !busy
                 holder.btnAction.text = if (busy) "..." else "Mode"
-                holder.btnAction.setOnClickListener { showAppOpModeDialog(item) }
-                holder.card.setOnClickListener { showAppOpModeDialog(item) }
+                val opClick = View.OnClickListener {
+                    if (item.opName !in busyKeys) showAppOpModeDialog(item)
+                }
+                holder.btnAction.setOnClickListener(opClick)
+                holder.card.setOnClickListener(opClick)
             } else {
                 val item = filteredPerms[position]
                 val busy = item.name in busyKeys
@@ -906,13 +923,14 @@ class AppDetailActivity : AppCompatActivity() {
                 holder.tvState.text = "${item.protectionLabel} • ${if (item.isGranted) "GRANTED" else "NOT GRANTED"}"
                 holder.tvState.setTextColor(if (item.isGranted) colorOk else colorOff)
                 holder.btnAction.isEnabled = !busy
+                holder.card.isEnabled = !busy
                 holder.btnAction.text = when {
                     busy -> "..."
                     item.isGranted -> "Revoke"
                     else -> "Grant"
                 }
                 val clickAction = View.OnClickListener {
-                    runTogglePermission(item.name, !item.isGranted)
+                    if (item.name !in busyKeys) runTogglePermission(item.name, !item.isGranted)
                 }
                 holder.btnAction.setOnClickListener(clickAction)
                 holder.card.setOnClickListener(clickAction)
