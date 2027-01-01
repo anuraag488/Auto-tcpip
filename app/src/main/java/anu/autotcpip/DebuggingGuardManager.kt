@@ -250,8 +250,7 @@ object DebuggingGuardManager {
     fun needsBootOrUpdateSync(context: Context): Boolean {
         val appContext = context.applicationContext
         return isAutoDisableAuthTimeoutEnabled(appContext) ||
-            isAutoManageAccessibilityEnabled(appContext) ||
-            isReenableUsbDebugOnScreenOffEnabled(appContext)
+            isAutoManageAccessibilityEnabled(appContext)
     }
 
     suspend fun awaitAccessibilityConnected(timeoutMs: Long): Boolean {
@@ -371,27 +370,21 @@ object DebuggingGuardManager {
     fun setReenableUsbDebugOnScreenOffEnabled(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
         cachedReenableOnScreenOff = enabled
-        val editor = prefs(appContext).edit()
-            .putBoolean(KEY_REENABLE_USB_DEBUG_SCREEN_OFF, enabled)
-        if (enabled) {
-            cachedAutoManageAccessibility = true
-            editor.putBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, true)
-            editor.apply()
-            ensureStarted(appContext)
-            WirelessAdbAccessibilityService.refreshConfiguration()
-            guardScope.launch {
-                syncAccessibilityServiceState(appContext, "screen-off-reenable-enabled", bypassCooldown = true)
-            }
-        } else {
+        prefs(appContext).edit().putBoolean(KEY_REENABLE_USB_DEBUG_SCREEN_OFF, enabled).apply()
+        if (!enabled) {
             pendingTcpipRestoreOnUnlock = false
             synchronized(jobLock) {
                 pendingScreenOffReenableJob?.cancel()
             }
-            editor.apply()
-            WirelessAdbAccessibilityService.refreshConfiguration()
-            ensureStarted(appContext)
+        }
+        ensureStarted(appContext)
+        if (isAutoManageAccessibilityEnabled(appContext)) {
             guardScope.launch {
-                syncAccessibilityServiceState(appContext, "screen-off-reenable-disabled", bypassCooldown = true)
+                syncAccessibilityServiceState(
+                    appContext,
+                    if (enabled) "screen-off-reenable-enabled" else "screen-off-reenable-disabled",
+                    bypassCooldown = true
+                )
             }
         }
     }
@@ -502,7 +495,6 @@ object DebuggingGuardManager {
         val guardActive = isDisableUsbDebugForSelectedAppsEnabled(appContext) &&
             getUsbDebugGuardPackages(appContext).isNotEmpty()
         return guardActive ||
-            isReenableUsbDebugOnScreenOffEnabled(appContext) ||
             AppPrefs.isAutoPairingActive(appContext) ||
             tcpipPromptAssistActive.get()
     }
@@ -955,9 +947,19 @@ object DebuggingGuardManager {
                             val hasWss = AdbConnectionManager.hasWriteSecureSettings(appContext)
                             val devOn = isDeveloperOptionsEnabled(appContext)
                             val usbOn = isUsbDebuggingEnabled(appContext)
-                            if (hasWss && devOn && !usbOn) {
-                                // Write ADB_ENABLED=1 synchronously inside onReceive (<2 ms Binder IPC)
-                                // so it cannot be cancelled by a quick unlock (ACTION_USER_PRESENT) or CPU sleep.
+                            if (hasWss && !usbOn) {
+                                // Re-enable Developer options first if it was turned off, then write ADB_ENABLED=1
+                                // synchronously inside onReceive (<2 ms Binder IPC) so quick unlock or CPU sleep
+                                // cannot cancel it.
+                                if (!devOn) {
+                                    runCatching {
+                                        Settings.Global.putInt(
+                                            appContext.contentResolver,
+                                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                                            1
+                                        )
+                                    }
+                                }
                                 val writeOk = runCatching {
                                     Settings.Global.putInt(appContext.contentResolver, Settings.Global.ADB_ENABLED, 1)
                                 }.getOrDefault(false)
@@ -1168,6 +1170,14 @@ object DebuggingGuardManager {
     ): ToggleActionResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         debugToggleMutex.withLock {
+            if (enable && !isDeveloperOptionsEnabled(appContext)) {
+                writeGlobalIntSetting(
+                    appContext,
+                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                    1,
+                    "Developer options"
+                )
+            }
             val res = writeGlobalIntSetting(
                 appContext,
                 Settings.Global.ADB_ENABLED,
@@ -1487,7 +1497,7 @@ object DebuggingGuardManager {
             "Accessibility Service is not running"
         }
         val body = if (status == AccessibilitySyncStatus.NEEDS_PERMISSION_OR_MANUAL) {
-            "Debugging Guard needs the Auto TCP/IP Accessibility Service to stay active in the background. Tap Enable Now or open Accessibility Settings."
+            "USB Debugging App Guard needs the Auto TCP/IP Accessibility Service. Tap Enable Now or open Accessibility Settings."
         } else {
             "The Accessibility Service is enabled in Android settings but not currently active. Tap Enable Now to restart it."
         }

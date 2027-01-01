@@ -218,15 +218,8 @@ class DebuggingGuardActivity : AppCompatActivity() {
         swReenableUsbDebugScreenOff.setOnCheckedChangeListener { _, isChecked ->
             if (updatingUi) return@setOnCheckedChangeListener
             DebuggingGuardManager.setReenableUsbDebugOnScreenOffEnabled(this, isChecked)
-            if (isChecked && !AdbConnectionManager.hasNotificationPermission(this)) {
-                requestNotificationPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
             tvGuardStatus.text = if (isChecked) {
-                if (AdbConnectionManager.hasWriteSecureSettings(this)) {
-                    "Status: Screen-off USB debugging re-enable active (even if turned off manually). Auto-enable Accessibility Service turned on to prevent Android background freeze."
-                } else {
-                    "Status: Screen-off USB debugging re-enable enabled. Grant WRITE_SECURE_SETTINGS and enable Accessibility Service so screen-off events fire reliably."
-                }
+                "Status: USB debugging (and Developer options if off) will automatically re-enable when the screen turns off."
             } else {
                 "Status: Screen-off USB debugging re-enable disabled."
             }
