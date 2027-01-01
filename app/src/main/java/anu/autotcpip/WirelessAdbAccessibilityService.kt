@@ -151,6 +151,8 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         val info = runCatching { serviceInfo }.getOrNull() ?: return
         val autoPairing = AppPrefs.isAutoPairingActive(this)
         val autoAllow = AppPrefs.isAutoAllowDialogEnabled(this)
+        val autoAllowHasRules = autoAllow &&
+            (AppPrefs.isAllowAnyWifi(this) || AppPrefs.getTrustedWifiEntries(this).isNotEmpty())
         val guardActive = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(this) &&
             DebuggingGuardManager.getUsbDebugGuardPackages(this).isNotEmpty()
 
@@ -170,22 +172,26 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 info.packageNames = null
                 info.flags = AccessibilityServiceInfo.DEFAULT or
                     AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-                    (if (autoAllow) AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS else 0)
+                    (if (autoAllowHasRules) AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS else 0)
                 info.notificationTimeout = 150L
             }
-            else -> {
+            autoAllowHasRules -> {
                 // Restrict strictly to SystemUI & Settings when App Guard is off
-                info.eventTypes = if (autoAllow) {
-                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
-                        AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-                } else {
-                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-                }
+                info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                    AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                 info.packageNames = arrayOf(PKG_SYSTEMUI, PKG_SETTINGS)
                 info.flags = AccessibilityServiceInfo.DEFAULT or
                     AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
                     AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
                 info.notificationTimeout = 120L
+            }
+            else -> {
+                // Zero-event idle keep-alive (e.g., Screen-off USB debugging re-enable only):
+                // keeps process unfrozen for instant ACTION_SCREEN_OFF delivery with zero Accessibility IPC.
+                info.eventTypes = 0
+                info.packageNames = arrayOf(packageName)
+                info.flags = AccessibilityServiceInfo.DEFAULT
+                info.notificationTimeout = 500L
             }
         }
         runCatching { serviceInfo = info }

@@ -115,6 +115,7 @@ object AppPrefs {
 
     fun setAllowAnyWifi(context: Context, allowAny: Boolean) {
         prefs(context).edit().putBoolean(KEY_ALLOW_ANY_WIFI, allowAny).apply()
+        WirelessAdbAccessibilityService.refreshConfiguration()
     }
 
     fun getTrustedWifiRaw(context: Context): String =
@@ -135,6 +136,7 @@ object AppPrefs {
             .filter { it.isNotEmpty() }
             .joinToString("\n")
         prefs(context).edit().putString(KEY_TRUSTED_WIFI_LIST, normalized).apply()
+        WirelessAdbAccessibilityService.refreshConfiguration()
     }
 
     fun isVerboseLoggingEnabled(context: Context): Boolean {
