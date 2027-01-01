@@ -18,6 +18,8 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.materialswitch.MaterialSwitch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -62,6 +64,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
         }
     }
     private var settingsObserver: ContentObserver? = null
+    private var accessibilityStateJob: Job? = null
 
     private val requestNotificationPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -220,7 +223,6 @@ class DebuggingGuardActivity : AppCompatActivity() {
             } else {
                 "Status: Screen-off USB debugging re-enable disabled."
             }
-            refreshAllStates()
         }
 
         swAutoManageAccessibility.setOnCheckedChangeListener { _, isChecked ->
@@ -337,6 +339,13 @@ class DebuggingGuardActivity : AppCompatActivity() {
         for (u in uris) {
             runCatching { contentResolver.registerContentObserver(u, false, observer) }
         }
+        accessibilityStateJob?.cancel()
+        accessibilityStateJob = lifecycleScope.launch {
+            DebuggingGuardManager.accessibilityConnected.drop(1).collect {
+                mainHandler.removeCallbacks(pendingRefreshRunnable)
+                mainHandler.postDelayed(pendingRefreshRunnable, 100L)
+            }
+        }
     }
 
     private fun stylePill(tv: TextView, text: String, ok: Boolean?) {
@@ -416,6 +425,8 @@ class DebuggingGuardActivity : AppCompatActivity() {
     }
 
     private fun unregisterLiveUiObserver() {
+        accessibilityStateJob?.cancel()
+        accessibilityStateJob = null
         settingsObserver?.let {
             runCatching { contentResolver.unregisterContentObserver(it) }
         }

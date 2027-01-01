@@ -13,6 +13,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class SessionInstallResultReceiver : BroadcastReceiver() {
@@ -81,8 +83,15 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
 
         // Final status arrived (SUCCESS or FAILURE) — run PM/notification work off main thread
         val pendingResult = goAsync()
-        receiverScope.launch {
+        val finished = AtomicBoolean(false)
+        fun finishOnce() {
+            if (finished.compareAndSet(false, true)) {
+                runCatching { pendingResult.finish() }
+            }
+        }
+        val job = receiverScope.launch {
             try {
+                withTimeoutOrNull(8_000L) {
                 val removedMeta = SessionPackageInstaller.removeSessionMeta(appContext, token)
                 removedMeta?.confirmNotificationId?.let { id ->
                     runCatching {
@@ -158,10 +167,12 @@ class SessionInstallResultReceiver : BroadcastReceiver() {
                         installedAfterSnapshot = installedAfter
                     )
                 }
+                }
             } finally {
-                runCatching { pendingResult.finish() }
+                finishOnce()
             }
         }
+        job.invokeOnCompletion { finishOnce() }
     }
 
     private fun formatFailureMessage(status: Int, rawMessage: String): String {

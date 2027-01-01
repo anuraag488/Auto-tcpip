@@ -19,6 +19,8 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.textfield.TextInputLayout
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 class AutomationWifiSettingsActivity : AppCompatActivity() {
@@ -39,6 +41,7 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
     private lateinit var btnToggleAccessibility: Button
     private lateinit var tvAccessibilityLastAction: TextView
     private lateinit var tvAutomationStatus: TextView
+    private var accessibilityStateJob: Job? = null
 
     private val requestNotificationPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -327,8 +330,26 @@ class AutomationWifiSettingsActivity : AppCompatActivity() {
     }
 
 
+    override fun onStart() {
+        super.onStart()
+        accessibilityStateJob?.cancel()
+        accessibilityStateJob = lifecycleScope.launch {
+            DebuggingGuardManager.accessibilityConnected.drop(1).collect {
+                if (!isFinishing && !isDestroyed) {
+                    refreshDynamicLabels()
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         refreshDynamicLabels()
+    }
+
+    override fun onStop() {
+        accessibilityStateJob?.cancel()
+        accessibilityStateJob = null
+        super.onStop()
     }
 }

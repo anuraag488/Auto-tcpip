@@ -174,22 +174,18 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 info.notificationTimeout = 150L
             }
             else -> {
-                if (autoAllow) {
-                    // Restrict strictly to SystemUI & Settings when App Guard is off
-                    info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                // Restrict strictly to SystemUI & Settings when App Guard is off
+                info.eventTypes = if (autoAllow) {
+                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                         AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-                    info.packageNames = arrayOf(PKG_SYSTEMUI, PKG_SETTINGS)
-                    info.flags = AccessibilityServiceInfo.DEFAULT or
-                        AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-                        AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-                    info.notificationTimeout = 120L
                 } else {
-                    // Keep process unfrozen for screen-off USB debugging re-enable with zero event overhead
-                    info.eventTypes = 0
-                    info.packageNames = arrayOf(packageName)
-                    info.flags = 0
-                    info.notificationTimeout = 500L
+                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
                 }
+                info.packageNames = arrayOf(PKG_SYSTEMUI, PKG_SETTINGS)
+                info.flags = AccessibilityServiceInfo.DEFAULT or
+                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                info.notificationTimeout = 120L
             }
         }
         runCatching { serviceInfo = info }
@@ -454,12 +450,20 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
             }
 
             // If content-change events are muted for battery saving during App Guard,
-            // do one lightweight delayed re-check in case the SystemUI dialog populates asynchronously.
+            // do one lightweight delayed re-check only for SystemUI or dialog-like Settings windows
+            // (avoid double Binder tree dumps when browsing regular Settings screens).
             if (!autoPairingActive && autoAllowEnabled &&
                 event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             ) {
-                mainHandler.removeCallbacks(pendingPromptRetryRunnable)
-                mainHandler.postDelayed(pendingPromptRetryRunnable, 350L)
+                val clsLower = event.className?.toString()?.lowercase(Locale.ROOT).orEmpty()
+                val mayBePromptDialog = pkg == PKG_SYSTEMUI ||
+                    clsLower.isEmpty() ||
+                    clsLower.contains("dialog") ||
+                    clsLower.contains("alert")
+                if (mayBePromptDialog) {
+                    mainHandler.removeCallbacks(pendingPromptRetryRunnable)
+                    mainHandler.postDelayed(pendingPromptRetryRunnable, 350L)
+                }
             }
 
             // 2. If user started Auto-Pair via Accessibility, reuse collected Settings nodes
@@ -1440,7 +1444,11 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
         fun refreshConfiguration() {
             instanceRef?.get()?.let { svc ->
-                svc.mainHandler.post { svc.refreshServiceConfiguration() }
+                svc.mainHandler.post {
+                    if (isConnected) {
+                        svc.refreshServiceConfiguration()
+                    }
+                }
             }
         }
     }

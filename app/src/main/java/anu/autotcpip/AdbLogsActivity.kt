@@ -25,6 +25,8 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -57,6 +59,7 @@ class AdbLogsActivity : AppCompatActivity() {
     private var pendingExportEntries: List<AdbLogEntry> = emptyList()
     private var updatingUi: Boolean = false
     private var loadLogsJob: Job? = null
+    private var logUpdatesJob: Job? = null
 
     private val exportLogsLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -350,6 +353,19 @@ class AdbLogsActivity : AppCompatActivity() {
         val tvPreview: TextView
     )
 
+    override fun onStart() {
+        super.onStart()
+        logUpdatesJob?.cancel()
+        logUpdatesJob = lifecycleScope.launch {
+            AdbLogStore.logVersion.drop(1).collect {
+                delay(150L)
+                if (!isFinishing && !isDestroyed) {
+                    loadLogs()
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         val verbose = AppPrefs.isVerboseLoggingEnabled(this)
@@ -360,7 +376,14 @@ class AdbLogsActivity : AppCompatActivity() {
         loadLogs()
     }
 
+    override fun onStop() {
+        logUpdatesJob?.cancel()
+        logUpdatesJob = null
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        logUpdatesJob?.cancel()
         loadLogsJob?.cancel()
         super.onDestroy()
     }

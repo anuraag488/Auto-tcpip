@@ -119,15 +119,12 @@ class EnableTcpipWorker(
                 val disabledWireless = AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(
                     applicationContext
                 )
-                val disabledA11y = disableAccessibilityHelperIfUnneeded(enabledAccessibilityInThisRun)
-                disabledA11yAfterSuccess = disabledA11y
                 AppNotifications.notifyTcpipDoneIfUiClosed(applicationContext, alreadyOpen = true)
 
                 val msg = buildString {
                     append("Port 5555 is already open. Skipped adbd restart.")
                     if (adbEnabledNow) append(" adb_enabled=1.")
                     if (disabledWireless) append(" Wireless debugging turned off.")
-                    if (disabledA11y) append(" Accessibility helper disabled.")
                 }
 
                 return Result.success(workDataOf(KEY_RESULT_MESSAGE to msg))
@@ -230,7 +227,7 @@ class EnableTcpipWorker(
                 }.onFailure { err ->
                     Log.w(TAG, "Failed writing global ADB settings: ${err.message}")
                 }
-                delay(1_000L)
+                delay(250L)
             } else {
                 Log.w(TAG, "Missing WRITE_SECURE_SETTINGS; proceeding only if Wireless Debugging is already on.")
             }
@@ -370,6 +367,7 @@ class EnableTcpipWorker(
         const val WORK_TAG = "auto_tcpip_5555_work"
         const val UNIQUE_BOOT_WORK = "enable_adb_tcpip_on_boot"
         const val UNIQUE_MANUAL_WORK = "manual_test_tcpip_5555"
+        const val UNIQUE_GUARD_RESTORE_WORK = "usb_guard_restore_tcpip"
         const val KEY_RESULT_MESSAGE = "result_message"
         const val KEY_IS_BACKGROUND_AUTO = "is_background_auto"
     }

@@ -57,8 +57,12 @@ object AppPrefs {
         if (prefs(context).getBoolean(KEY_IS_PAIRED, false)) {
             return true
         }
-        return AdbConnectionManager.hasSavedKeys(context) &&
+        val inferred = AdbConnectionManager.hasSavedKeys(context) &&
             AdbConnectionManager.hasWriteSecureSettings(context)
+        if (inferred) {
+            setPaired(context, true)
+        }
+        return inferred
     }
 
     fun setPaired(context: Context, paired: Boolean) {
@@ -354,7 +358,10 @@ object AppPrefs {
     }
 
     fun stopAutoPairingSession(context: Context) {
+        val hadActiveDeadline = (cachedAutoPairingDeadlineMs
+            ?: prefs(context).getLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L)) > 0L
         cachedAutoPairingDeadlineMs = 0L
+        if (!hadActiveDeadline) return
         prefs(context).edit().putLong(KEY_AUTO_PAIRING_DEADLINE_MS, 0L).apply()
         WirelessAdbAccessibilityService.refreshConfiguration()
         DebuggingGuardManager.syncAccessibilityServiceStateAsync(context, "auto-pairing-stopped")

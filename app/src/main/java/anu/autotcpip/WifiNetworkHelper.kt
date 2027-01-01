@@ -109,20 +109,19 @@ object WifiNetworkHelper {
         if (port == AdbConnectionManager.DEFAULT_TCPIP_PORT && LocalAdbCommandRunner.isConnectedToTcpip5555()) {
             return@withContext true
         }
-        val hosts = buildList {
-            add("127.0.0.1")
-            add("::1")
-            context?.let { getLocalWifiIpv4(it) }?.let { add(it) }
-        }.distinct()
+        fun probe(host: String): Boolean = runCatching {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, port), timeoutMs)
+                true
+            }
+        }.getOrDefault(false)
 
-        for (host in hosts) {
-            val reachable = runCatching {
-                Socket().use { socket ->
-                    socket.connect(InetSocketAddress(host, port), timeoutMs)
-                    true
-                }
-            }.getOrDefault(false)
-            if (reachable) return@withContext true
+        if (probe("127.0.0.1") || probe("::1")) {
+            return@withContext true
+        }
+        val wifiIp = context?.let { getLocalWifiIpv4(it) }
+        if (!wifiIp.isNullOrEmpty() && wifiIp != "127.0.0.1" && probe(wifiIp)) {
+            return@withContext true
         }
         false
     }
@@ -228,7 +227,6 @@ object WifiNetworkHelper {
         withContext(Dispatchers.IO) {
             val appContext = context.applicationContext
             val cm = appContext.getSystemService(ConnectivityManager::class.java)
-                ?: return@withContext CurrentWifiSsidResult.Unavailable("Connectivity service unavailable.")
             val activeCaps = cm.getNetworkCapabilities(cm.activeNetwork)
             if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
                 return@withContext CurrentWifiSsidResult.NotOnWifi

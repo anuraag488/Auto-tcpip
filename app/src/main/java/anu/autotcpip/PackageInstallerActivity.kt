@@ -24,7 +24,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 class PackageInstallerActivity : AppCompatActivity() {
 
@@ -339,37 +338,22 @@ class PackageInstallerActivity : AppCompatActivity() {
     private fun extractUrisFromIntent(intent: Intent?): List<Uri> {
         if (intent == null) return emptyList()
         val result = ArrayList<Uri>()
-        val isExternalCaller = !callingPkgName.equals(packageName, ignoreCase = true)
-        val privateDataDir = runCatching { File(applicationInfo.dataDir).canonicalPath }.getOrNull()
 
-        fun addIfSafe(uri: Uri?) {
-            if (uri == null) return
-            if (uri.scheme.equals("file", ignoreCase = true) && isExternalCaller) {
-                val rawPath = uri.path ?: return
-                val canonical = runCatching { File(rawPath).canonicalPath }.getOrNull() ?: return
-                if (privateDataDir != null &&
-                    (canonical == privateDataDir || canonical.startsWith("$privateDataDir${File.separator}"))
-                ) {
-                    return
-                }
-            }
-            result.add(uri)
-        }
-
-        addIfSafe(intent.data)
+        intent.data?.let { result.add(it) }
 
         if (intent.action == Intent.ACTION_SEND) {
-            addIfSafe(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                ?.let { result.add(it) }
         } else if (intent.action == Intent.ACTION_SEND_MULTIPLE || intent.hasExtra(EXTRA_PACKAGE_URIS)) {
             val extraKey = if (intent.hasExtra(EXTRA_PACKAGE_URIS)) EXTRA_PACKAGE_URIS else Intent.EXTRA_STREAM
             IntentCompat.getParcelableArrayListExtra(intent, extraKey, Uri::class.java)
-                ?.forEach { addIfSafe(it) }
+                ?.let { result.addAll(it) }
         }
 
         val clip = intent.clipData
         if (clip != null) {
             for (i in 0 until clip.itemCount) {
-                addIfSafe(clip.getItemAt(i)?.uri)
+                clip.getItemAt(i)?.uri?.let { result.add(it) }
             }
         }
 

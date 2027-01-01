@@ -21,6 +21,7 @@ import androidx.work.workDataOf
 import com.google.android.material.card.MaterialCardView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -48,6 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvNavDebuggingGuardSummary: TextView
 
     private var statusJob: Job? = null
+    private var accessibilityStateJob: Job? = null
     private var activeWorkLiveData: LiveData<WorkInfo?>? = null
     private var activeWorkObserver: Observer<WorkInfo?>? = null
     private var observedWorkId: UUID? = null
@@ -147,12 +149,31 @@ class MainActivity : AppCompatActivity() {
         observedWorkId?.let { outState.putString(STATE_OBSERVED_WORK_ID, it.toString()) }
     }
 
+    override fun onStart() {
+        super.onStart()
+        accessibilityStateJob?.cancel()
+        accessibilityStateJob = lifecycleScope.launch {
+            DebuggingGuardManager.accessibilityConnected.drop(1).collect {
+                if (!isFinishing && !isDestroyed) {
+                    refreshStatus()
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         refreshStatus()
     }
 
+    override fun onStop() {
+        accessibilityStateJob?.cancel()
+        accessibilityStateJob = null
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        accessibilityStateJob?.cancel()
         clearWorkObserver()
         statusJob?.cancel()
         super.onDestroy()

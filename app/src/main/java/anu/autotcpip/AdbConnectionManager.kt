@@ -679,7 +679,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
             manager: AbsAdbConnectionManager,
             connectTimeoutMs: Long = 10_000L,
             mdnsTimeoutMs: Long = 9_000L,
-            wifiEnableDelayMs: Long = 800L,
+            wifiEnableDelayMs: Long = 250L,
             tcpipWaitTimeoutMs: Long = 6_000L,
             notifyGuardExternalReenable: Boolean = true,
             onStep: ((String) -> Unit)? = null
@@ -814,7 +814,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
                 var connected = false
 
                 for (attempt in 1..3) {
-                    delay(if (attempt == 1) 800L else 1_500L)
+                    delay(if (attempt == 1) 300L else 1_200L)
                     connected = connectToEndpoint(
                         context = appContext,
                         manager = manager,

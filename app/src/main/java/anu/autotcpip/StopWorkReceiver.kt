@@ -26,6 +26,7 @@ class StopWorkReceiver : BroadcastReceiver() {
         wm.cancelAllWorkByTag(EnableTcpipWorker.WORK_TAG)
         wm.cancelUniqueWork(EnableTcpipWorker.UNIQUE_BOOT_WORK)
         wm.cancelUniqueWork(EnableTcpipWorker.UNIQUE_MANUAL_WORK)
+        wm.cancelUniqueWork(EnableTcpipWorker.UNIQUE_GUARD_RESTORE_WORK)
 
         // 3. Dismiss ongoing notifications immediately
         AppNotifications.cancelAutoPairingNotification(appContext)

@@ -117,7 +117,7 @@ object AdbPackageInstaller {
     private const val COMMIT_TIMEOUT_MS = 120_000L
     const val PLAY_STORE_PACKAGE = "com.android.vending"
 
-    private val SAFE_PKG_REGEX = Regex("""^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$""")
+    private val SAFE_PKG_REGEX = Regex("""^[A-Za-z0-9._]+$""")
     private val SAFE_OBB_NAME_REGEX = Regex("""^[A-Za-z0-9._-]+\.obb$""", RegexOption.IGNORE_CASE)
     private val BASE_MASTER_INDEXED_REGEX = Regex("""base-master_\d+\.apk""")
     private val OBB_PATH_REGEX = Regex("""Android/obb/([^/]+)/([^/]+\.obb)$""", RegexOption.IGNORE_CASE)
@@ -624,10 +624,7 @@ object AdbPackageInstaller {
                     it.name.endsWith("/info.json", ignoreCase = true)
             }?.let { infoEntry ->
                 runCatching {
-                    val txt = String(
-                        openArchive.openEntry(infoEntry).use { readBoundedBytes(it, 2 * 1024 * 1024) },
-                        Charsets.UTF_8
-                    )
+                    val txt = openArchive.openEntry(infoEntry).bufferedReader().use { it.readText() }
                     val obj = JSONObject(txt)
                     if (jsonAppName == null) jsonAppName = obj.optString("app_name").takeIf { it.isNotBlank() }
                     if (jsonPackageName == null) jsonPackageName = obj.optString("pname").takeIf { it.isNotBlank() }
@@ -969,7 +966,7 @@ object AdbPackageInstaller {
                 manager = manager,
                 connectTimeoutMs = CONNECT_TIMEOUT_MS,
                 mdnsTimeoutMs = 10_000L,
-                wifiEnableDelayMs = 900L,
+                wifiEnableDelayMs = 250L,
                 tcpipWaitTimeoutMs = 8_000L,
                 notifyGuardExternalReenable = !shouldRestoreUsbDebug,
                 onStep = onLog
@@ -1077,25 +1074,12 @@ object AdbPackageInstaller {
             if (bundle.obbFiles.isNotEmpty() && bundle.zipArchive != null) {
                 for ((idx, obb) in bundle.obbFiles.withIndex()) {
                     coroutineContext.ensureActive()
-                    val expectedPkg = bundle.packageName?.takeIf { it.isNotBlank() }
-                    if (expectedPkg != null && !obb.packageName.equals(expectedPkg, ignoreCase = true)) {
-                        val skipMsg = "Skipped OBB ${obb.fileName}: target '${obb.packageName}' does not match APK package '$expectedPkg'."
-                        onLog(skipMsg)
-                        AdbLogStore.logWarn(appContext, "Installer", "skip OBB ${obb.fileName}", skipMsg, endpoint = activeEndpoint.describe())
-                        continue
-                    }
-                    if (!SAFE_PKG_REGEX.matches(obb.packageName) || !SAFE_OBB_NAME_REGEX.matches(obb.fileName)) {
-                        val skipMsg = "Skipped OBB with unsafe path component: ${obb.packageName}/${obb.fileName}"
-                        onLog(skipMsg)
-                        AdbLogStore.logWarn(appContext, "Installer", "skip unsafe OBB", skipMsg, endpoint = activeEndpoint.describe())
-                        continue
-                    }
                     onLog("Copying OBB [${idx + 1}/${bundle.obbFiles.size}] ${obb.fileName} (${formatBytes(obb.sizeBytes)})...")
                     val dirPath = "/sdcard/Android/obb/${obb.packageName}"
                     val destPath = "$dirPath/${obb.fileName}"
-                    activeShell.runCommand("mkdir -p '$dirPath'", STEP_TIMEOUT_MS)
+                    activeShell.runCommand("mkdir -p \"$dirPath\"", STEP_TIMEOUT_MS)
                     var lastObbPct = -1
-                    val obbCmd = "head -c ${obb.sizeBytes} > '$destPath' && echo OK"
+                    val obbCmd = "head -c ${obb.sizeBytes} > \"$destPath\" && echo OK"
                     val obbResponse = activeShell.runStreamCommand(
                         command = obbCmd,
                         expectedSize = obb.sizeBytes,

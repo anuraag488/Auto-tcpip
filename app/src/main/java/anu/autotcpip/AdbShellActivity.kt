@@ -40,6 +40,7 @@ class AdbShellActivity : AppCompatActivity() {
 
     private val outputBuilder = StringBuilder()
     private var runningJob: Job? = null
+    private var badgeJob: Job? = null
     private var pendingCommandAfterPerm: String? = null
 
     private val requestLocalNetworkPerm = registerForActivityResult(
@@ -222,7 +223,8 @@ class AdbShellActivity : AppCompatActivity() {
     }
 
     private fun refreshAdbBadge() {
-        lifecycleScope.launch {
+        badgeJob?.cancel()
+        badgeJob = lifecycleScope.launch {
             val open = WifiNetworkHelper.isTcpipPortOpen(
                 context = this@AdbShellActivity,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT
@@ -241,6 +243,7 @@ class AdbShellActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        badgeJob?.cancel()
         runningJob?.cancel()
         super.onDestroy()
     }

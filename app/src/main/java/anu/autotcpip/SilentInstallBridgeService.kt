@@ -65,7 +65,6 @@ class SilentInstallBridgeService : Service() {
 
             when (what) {
                 MSG_PING -> {
-                    dataCopy.classLoader = String::class.java.classLoader
                     val requestId = dataCopy.getString(KEY_REQUEST_ID).orEmpty()
                     val targetPkg = dataCopy.getString(KEY_TARGET_PACKAGE)?.takeIf { it.isNotBlank() }
                     bridgeScope.launch {
@@ -130,7 +129,6 @@ class SilentInstallBridgeService : Service() {
     companion object {
         private const val TAG = "SilentInstallBridgeSvc"
         private const val LOG_SOURCE = "IPCBridge"
-        private const val MAX_IPC_URIS = 64
 
         private val bridgeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val installMutex = Mutex()
@@ -192,7 +190,7 @@ class SilentInstallBridgeService : Service() {
         private fun extractUris(bundle: Bundle, requireContentScheme: Boolean): List<Uri> {
             val result = ArrayList<Uri>()
             fun addIfAllowed(uri: Uri?) {
-                if (uri == null || result.size >= MAX_IPC_URIS) return
+                if (uri == null) return
                 if (requireContentScheme && !uri.scheme.equals("content", ignoreCase = true)) {
                     Log.w(TAG, "Rejected non-content URI scheme from external IPC caller: ${uri.scheme}")
                     return
@@ -206,7 +204,7 @@ class SilentInstallBridgeService : Service() {
                     addIfAllowed(runCatching { Uri.parse(raw) }.getOrNull())
                 }
             }
-            return result.distinct().take(MAX_IPC_URIS)
+            return result.distinct()
         }
 
         private suspend fun handlePingRequest(
@@ -223,22 +221,13 @@ class SilentInstallBridgeService : Service() {
                 callerPackages = callerPackages,
                 targetPackageName = targetPkg
             )
-            val canDiscloseStatus = enabled && callerAllowed
-            val restricted = if (canDiscloseStatus) {
-                AppPrefs.isInstallerSkipUi(appContext) &&
-                    !AppPrefs.isInstallerSkipUiAllPackages(appContext)
-            } else {
-                false
-            }
-            val portOpen = if (canDiscloseStatus) {
-                WifiNetworkHelper.isTcpipPortOpen(
-                    context = appContext,
-                    port = AdbConnectionManager.DEFAULT_TCPIP_PORT
-                )
-            } else {
-                false
-            }
-            val paired = if (canDiscloseStatus) AppPrefs.isPaired(appContext) else false
+            val restricted = AppPrefs.isInstallerSkipUi(appContext) &&
+                !AppPrefs.isInstallerSkipUiAllPackages(appContext)
+            val portOpen = WifiNetworkHelper.isTcpipPortOpen(
+                context = appContext,
+                port = AdbConnectionManager.DEFAULT_TCPIP_PORT
+            )
+            val paired = AppPrefs.isPaired(appContext)
 
             val replyBundle = Bundle().apply {
                 putString(KEY_REQUEST_ID, requestId)
@@ -290,25 +279,26 @@ class SilentInstallBridgeService : Service() {
                 targetPackageName = null
             )
 
+            if (!callerDirectlyAllowed) {
+                val peekedPkg = runCatching {
+                    AdbPackageInstaller.peekPackageName(appContext, uris)
+                }.getOrNull()
+                val allowedByTarget = AppPrefs.isIpcBridgeCallerAllowed(
+                    context = appContext,
+                    callerPackages = callerPackages,
+                    targetPackageName = peekedPkg
+                )
+                if (!allowedByTarget) {
+                    val msg = "Caller '$callerLabel' is not allowed by Skip UI selected-packages policy."
+                    AdbLogStore.logError(appContext, LOG_SOURCE, "INSTALL from $callerLabel", msg, exitCode = STATUS_NOT_ALLOWED)
+                    sendInstallResult(replyTo, requestId, false, STATUS_NOT_ALLOWED, peekedPkg, msg)
+                    return
+                }
+            }
+
             installMutex.withLock {
                 var prepared: PreparedPackageBundle? = null
                 try {
-                    if (!callerDirectlyAllowed) {
-                        val peekedPkg = runCatching {
-                            AdbPackageInstaller.peekPackageName(appContext, uris)
-                        }.getOrNull()
-                        val allowedByTarget = AppPrefs.isIpcBridgeCallerAllowed(
-                            context = appContext,
-                            callerPackages = callerPackages,
-                            targetPackageName = peekedPkg
-                        )
-                        if (!allowedByTarget) {
-                            val msg = "Caller '$callerLabel' is not allowed by Skip UI selected-packages policy."
-                            AdbLogStore.logError(appContext, LOG_SOURCE, "INSTALL from $callerLabel", msg, exitCode = STATUS_NOT_ALLOWED)
-                            sendInstallResult(replyTo, requestId, false, STATUS_NOT_ALLOWED, peekedPkg, msg)
-                            return@withLock
-                        }
-                    }
                     AdbPackageInstaller.cleanupStaleTempDirs(appContext)
                     if (reportProgress) sendInstallProgress(replyTo, requestId, 1, "Inspecting ${uris.size} file(s)...")
 

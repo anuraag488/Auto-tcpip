@@ -64,6 +64,22 @@ object LocalAdbCommandRunner {
         return shell.isAlive() && ep == "127.0.0.1:${AdbConnectionManager.DEFAULT_TCPIP_PORT}"
     }
 
+    fun invalidateCachedSessionAsync(context: Context) {
+        if (cachedShell == null) return
+        val appContext = context.applicationContext
+        sessionScope.launch {
+            if (adbMutex.tryLock()) {
+                try {
+                    if (cachedShell != null) {
+                        tearDownSessionLocked(AdbConnectionManager.getInstance(appContext))
+                    }
+                } finally {
+                    adbMutex.unlock()
+                }
+            }
+        }
+    }
+
     private suspend fun <T> withAdbLock(block: suspend () -> T): T {
         if (coroutineContext[AdbLockHeld.Key] != null) {
             return block()
@@ -384,7 +400,7 @@ object LocalAdbCommandRunner {
             manager = manager,
             connectTimeoutMs = CONNECT_TIMEOUT_MS,
             mdnsTimeoutMs = 9_000L,
-            wifiEnableDelayMs = 900L,
+            wifiEnableDelayMs = 250L,
             tcpipWaitTimeoutMs = 6_000L,
             onStep = { step -> AdbLogStore.logDebug(appContext, source, "connectLocalAdb", step) }
         ) ?: return null

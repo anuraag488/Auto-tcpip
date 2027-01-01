@@ -172,8 +172,7 @@ class AdbShellSession(
 
     suspend fun runCommand(
         command: String,
-        timeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS,
-        maxOutputChars: Int = DEFAULT_MAX_OUTPUT_CHARS
+        timeoutMs: Long = DEFAULT_STEP_TIMEOUT_MS
     ): String {
         val id = cmdSeq.getAndIncrement()
         val doneToken = "__ADB_D_${id}__"
@@ -184,8 +183,6 @@ class AdbShellSession(
         }
 
         val collected = ArrayList<String>()
-        var totalChars = 0
-        var truncated = false
         val result = withTimeoutOrNull(timeoutMs) {
             while (true) {
                 val line = linesChannel.receiveCatching().getOrNull()
@@ -193,17 +190,7 @@ class AdbShellSession(
                 val trimmed = line.trim()
                 if (trimmed == doneToken) break
                 if (trimmed.contains("__ADB_D_") || trimmed.contains("__ADB_R_")) continue
-                if (trimmed.isNotEmpty()) {
-                    if (totalChars < maxOutputChars) {
-                        collected.add(trimmed)
-                        totalChars += trimmed.length + 1
-                    } else {
-                        truncated = true
-                    }
-                }
-            }
-            if (truncated) {
-                collected.add("... [output truncated at ${maxOutputChars / 1024} KB]")
+                if (trimmed.isNotEmpty()) collected.add(trimmed)
             }
             collected.joinToString("\n").trim()
         }
@@ -264,46 +251,44 @@ class AdbShellSession(
         }
 
         try {
-            withContext(Dispatchers.IO) {
-                val buf = ByteArray(WRITE_CHUNK_SIZE)
-                var remaining = expectedSize
-                openInputStream().use { input ->
-                    while (remaining > 0L) {
-                        coroutineContext.ensureActive()
+            val buf = ByteArray(WRITE_CHUNK_SIZE)
+            var remaining = expectedSize
+            openInputStream().use { input ->
+                while (remaining > 0L) {
+                    coroutineContext.ensureActive()
 
-                        while (true) {
-                            val polled = linesChannel.tryReceive().getOrNull() ?: break
-                            val t = polled.trim()
-                            if (t == doneToken) {
-                                doneSeenEarly = true
-                                break
-                            } else if (t.isNotEmpty() && !t.contains("__ADB_D_") && !t.contains("__ADB_R_")) {
-                                collected.add(t)
-                            }
+                    while (true) {
+                        val polled = linesChannel.tryReceive().getOrNull() ?: break
+                        val t = polled.trim()
+                        if (t == doneToken) {
+                            doneSeenEarly = true
+                            break
+                        } else if (t.isNotEmpty() && !t.contains("__ADB_D_") && !t.contains("__ADB_R_")) {
+                            collected.add(t)
                         }
-                        if (doneSeenEarly) {
-                            throw IOException(
-                                "Installer stopped early ($remaining bytes left): " +
-                                    collected.joinToString("\n").ifEmpty { "no output" }
-                            )
-                        }
-
-                        val toRead = minOf(buf.size.toLong(), remaining).toInt()
-                        val read = input.read(buf, 0, toRead)
-                        if (read < 0) break
-                        if (read == 0) continue
-
-                        out.write(buf, 0, read)
-                        lastProgressAt.set(SystemClock.elapsedRealtime())
-                        remaining -= read
-                        onBytesWritten(read)
                     }
+                    if (doneSeenEarly) {
+                        throw IOException(
+                            "Installer stopped early ($remaining bytes left): " +
+                                collected.joinToString("\n").ifEmpty { "no output" }
+                        )
+                    }
+
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val read = input.read(buf, 0, toRead)
+                    if (read < 0) break
+                    if (read == 0) continue
+
+                    out.write(buf, 0, read)
+                    lastProgressAt.set(SystemClock.elapsedRealtime())
+                    remaining -= read
+                    onBytesWritten(read)
                 }
-                out.flush()
-                lastProgressAt.set(SystemClock.elapsedRealtime())
-                if (remaining > 0L) {
-                    throw IOException("Unexpected EOF while streaming ($remaining bytes short).")
-                }
+            }
+            out.flush()
+            lastProgressAt.set(SystemClock.elapsedRealtime())
+            if (remaining > 0L) {
+                throw IOException("Unexpected EOF while streaming ($remaining bytes short).")
             }
         } finally {
             watchdog.cancel()

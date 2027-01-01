@@ -29,6 +29,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -127,6 +129,7 @@ object DebuggingGuardManager {
     private val authTimeoutMutex = Mutex()
     private val accessibilitySyncMutex = Mutex()
     private val accessibilityConnectedFlow = MutableStateFlow(false)
+    val accessibilityConnected: StateFlow<Boolean> = accessibilityConnectedFlow.asStateFlow()
 
     private var registeredObserver: ContentObserver? = null
     private var registeredObserverMask: Int = 0
@@ -181,6 +184,9 @@ object DebuggingGuardManager {
     @Volatile
     private var lastGuardedBeforeScreenOff: String? = null
 
+    @Volatile
+    private var pendingTcpipRestoreOnUnlock: Boolean = false
+
     private var pendingAccessibilitySyncJob: Job? = null
     private var pendingAuthTimeoutJob: Job? = null
     private var pendingBackgroundReenableJob: Job? = null
@@ -211,10 +217,34 @@ object DebuggingGuardManager {
         if (guardOn || screenOffOn) {
             mask = mask or RCV_SCREEN_OFF
         }
-        if (guardOn || isAutoDisableAuthTimeoutEnabled(appContext) || isAutoManageAccessibilityEnabled(appContext)) {
+        if (guardOn || screenOffOn || isAutoDisableAuthTimeoutEnabled(appContext) || isAutoManageAccessibilityEnabled(appContext)) {
             mask = mask or RCV_USER_PRESENT
         }
         return mask
+    }
+
+    private fun launchBroadcastWork(
+        pendingResult: BroadcastReceiver.PendingResult?,
+        timeoutMs: Long,
+        block: suspend () -> Unit
+    ): Job {
+        val finished = AtomicBoolean(false)
+        fun finishOnce() {
+            if (pendingResult != null && finished.compareAndSet(false, true)) {
+                runCatching { pendingResult.finish() }
+            }
+        }
+        val job = guardScope.launch {
+            try {
+                withTimeoutOrNull(timeoutMs) {
+                    block()
+                }
+            } finally {
+                finishOnce()
+            }
+        }
+        job.invokeOnCompletion { finishOnce() }
+        return job
     }
 
     fun needsBootOrUpdateSync(context: Context): Boolean {
@@ -340,28 +370,14 @@ object DebuggingGuardManager {
     fun setReenableUsbDebugOnScreenOffEnabled(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
         cachedReenableOnScreenOff = enabled
-        val editor = prefs(appContext).edit()
-            .putBoolean(KEY_REENABLE_USB_DEBUG_SCREEN_OFF, enabled)
-        if (enabled) {
-            cachedAutoManageAccessibility = true
-            editor.putBoolean(KEY_AUTO_MANAGE_ACCESSIBILITY, true)
-            editor.apply()
-            ensureStarted(appContext)
-            WirelessAdbAccessibilityService.refreshConfiguration()
-            guardScope.launch {
-                syncAccessibilityServiceState(appContext, "screen-off-reenable-enabled", bypassCooldown = true)
-            }
-        } else {
-            editor.apply()
+        prefs(appContext).edit().putBoolean(KEY_REENABLE_USB_DEBUG_SCREEN_OFF, enabled).apply()
+        if (!enabled) {
+            pendingTcpipRestoreOnUnlock = false
             synchronized(jobLock) {
                 pendingScreenOffReenableJob?.cancel()
             }
-            WirelessAdbAccessibilityService.refreshConfiguration()
-            ensureStarted(appContext)
-            guardScope.launch {
-                syncAccessibilityServiceState(appContext, "screen-off-reenable-disabled", bypassCooldown = true)
-            }
         }
+        ensureStarted(appContext)
     }
 
     fun isUsbDebugDisabledByGuard(context: Context): Boolean {
@@ -456,18 +472,12 @@ object DebuggingGuardManager {
         reason: String
     ) {
         val appContext = context.applicationContext
-        guardScope.launch {
-            try {
-                withTimeoutOrNull(BROADCAST_SYNC_TIMEOUT_MS) {
-                    syncAccessibilityServiceState(
-                        context = appContext,
-                        reason = reason,
-                        bypassCooldown = true
-                    )
-                }
-            } finally {
-                pendingResult.finish()
-            }
+        launchBroadcastWork(pendingResult, BROADCAST_SYNC_TIMEOUT_MS) {
+            syncAccessibilityServiceState(
+                context = appContext,
+                reason = reason,
+                bypassCooldown = true
+            )
         }
     }
 
@@ -475,9 +485,7 @@ object DebuggingGuardManager {
         val appContext = context.applicationContext
         val guardActive = isDisableUsbDebugForSelectedAppsEnabled(appContext) &&
             getUsbDebugGuardPackages(appContext).isNotEmpty()
-        val screenOffActive = isReenableUsbDebugOnScreenOffEnabled(appContext)
         return guardActive ||
-            screenOffActive ||
             AppPrefs.isAutoPairingActive(appContext) ||
             tcpipPromptAssistActive.get()
     }
@@ -568,19 +576,15 @@ object DebuggingGuardManager {
             pendingResult?.finish()
             return
         }
-        guardScope.launch {
-            try {
-                withTimeoutOrNull(BROADCAST_SYNC_TIMEOUT_MS) {
-                    if (isAutoDisableAuthTimeoutEnabled(appContext)) {
-                        enforceDisableAuthTimeoutIfNeeded(appContext, "boot")
-                    }
-                    if (isAutoManageAccessibilityEnabled(appContext)) {
-                        delay(3_000L)
-                        syncAccessibilityServiceState(appContext, "boot", bypassCooldown = true)
-                    }
+        launchBroadcastWork(pendingResult, BROADCAST_SYNC_TIMEOUT_MS) {
+            if (isAutoDisableAuthTimeoutEnabled(appContext)) {
+                enforceDisableAuthTimeoutIfNeeded(appContext, "boot")
+            }
+            if (isAutoManageAccessibilityEnabled(appContext)) {
+                if (!WirelessAdbAccessibilityService.isConnected && isAccessibilityServiceNeeded(appContext)) {
+                    delay(3_000L)
                 }
-            } finally {
-                pendingResult?.finish()
+                syncAccessibilityServiceState(appContext, "boot", bypassCooldown = true)
             }
         }
     }
@@ -595,18 +599,12 @@ object DebuggingGuardManager {
             pendingResult?.finish()
             return
         }
-        guardScope.launch {
-            try {
-                withTimeoutOrNull(BROADCAST_SYNC_TIMEOUT_MS) {
-                    if (isAutoDisableAuthTimeoutEnabled(appContext)) {
-                        enforceDisableAuthTimeoutIfNeeded(appContext, "package-replaced")
-                    }
-                    if (isAutoManageAccessibilityEnabled(appContext)) {
-                        syncAccessibilityServiceState(appContext, "package-replaced", bypassCooldown = true)
-                    }
-                }
-            } finally {
-                pendingResult?.finish()
+        launchBroadcastWork(pendingResult, BROADCAST_SYNC_TIMEOUT_MS) {
+            if (isAutoDisableAuthTimeoutEnabled(appContext)) {
+                enforceDisableAuthTimeoutIfNeeded(appContext, "package-replaced")
+            }
+            if (isAutoManageAccessibilityEnabled(appContext)) {
+                syncAccessibilityServiceState(appContext, "package-replaced", bypassCooldown = true)
             }
         }
     }
@@ -836,22 +834,31 @@ object DebuggingGuardManager {
         }
     }
 
-    private suspend fun restoreTcpipIfConfigured(appContext: Context) {
+    private suspend fun restoreTcpipIfConfigured(
+        appContext: Context,
+        fromScreenOff: Boolean = false
+    ) {
+        val waitMs = if (fromScreenOff) 1_200L else 2_500L
         if (WifiNetworkHelper.waitForTcpipPortOpen(
                 context = appContext,
                 port = AdbConnectionManager.DEFAULT_TCPIP_PORT,
-                timeoutMs = 2_500L,
-                pollIntervalMs = 250L
+                timeoutMs = waitMs,
+                pollIntervalMs = 200L
             )
         ) {
+            pendingTcpipRestoreOnUnlock = false
             AdbConnectionManager.disableWirelessDebuggingAfterTcpipIfEnabled(appContext)
             return
         }
         val pm = appContext.getSystemService(PowerManager::class.java)
         val km = appContext.getSystemService(KeyguardManager::class.java)
         if ((pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)) {
+            if (AppPrefs.isPaired(appContext)) {
+                pendingTcpipRestoreOnUnlock = true
+            }
             return
         }
+        pendingTcpipRestoreOnUnlock = false
         if (!AppPrefs.isPaired(appContext)) return
         if (!WifiNetworkHelper.isWifiConnected(appContext)) return
         if (!AdbConnectionManager.hasLocalNetworkPermission(appContext)) return
@@ -860,7 +867,7 @@ object DebuggingGuardManager {
             .setInputData(workDataOf(EnableTcpipWorker.KEY_IS_BACKGROUND_AUTO to true))
             .build()
         WorkManager.getInstance(appContext).enqueueUniqueWork(
-            "usb_guard_restore_tcpip",
+            EnableTcpipWorker.UNIQUE_GUARD_RESTORE_WORK,
             ExistingWorkPolicy.KEEP,
             req
         )
@@ -928,92 +935,37 @@ object DebuggingGuardManager {
                             pendingUnlockGuardJob?.cancel()
                         }
                         if (isReenableUsbDebugOnScreenOffEnabled(appContext) &&
+                            AdbConnectionManager.hasWriteSecureSettings(appContext) &&
+                            isDeveloperOptionsEnabled(appContext) &&
                             !isUsbDebuggingEnabled(appContext)
                         ) {
-                            if (!AdbConnectionManager.hasWriteSecureSettings(appContext)) {
-                                AdbLogStore.logWarn(
-                                    appContext,
-                                    LOG_SOURCE,
-                                    "USB debugging on (screen off)",
-                                    "Skipped: WRITE_SECURE_SETTINGS is not granted."
-                                )
-                            } else if (!isDeveloperOptionsEnabled(appContext)) {
-                                AdbLogStore.logWarn(
-                                    appContext,
-                                    LOG_SOURCE,
-                                    "USB debugging on (screen off)",
-                                    "Skipped: Developer options is OFF."
-                                )
-                            } else {
-                                // Write ADB_ENABLED=1 synchronously so CPU sleep or quick wake/unlock cannot cancel it
-                                val immediateOk = runCatching {
-                                    Settings.Global.putInt(
-                                        appContext.contentResolver,
-                                        Settings.Global.ADB_ENABLED,
-                                        1
+                            val pendingResult = goAsync()
+                            synchronized(jobLock) {
+                                pendingScreenOffReenableJob?.cancel()
+                                pendingScreenOffReenableJob = launchBroadcastWork(pendingResult, 5_000L) {
+                                    val res = setUsbDebuggingEnabled(
+                                        context = appContext,
+                                        enable = true,
+                                        triggeredByGuard = false,
+                                        reason = "screen-off"
                                     )
-                                }.getOrDefault(false) && isUsbDebuggingEnabled(appContext)
-
-                                if (immediateOk) {
-                                    resetGuardTriggerCooldown()
-                                    setUsbDebugDisabledByGuard(appContext, false)
-                                    AdbLogStore.logInfo(
-                                        appContext,
-                                        LOG_SOURCE,
-                                        "USB debugging on (screen off)",
-                                        "Re-enabled USB debugging when the screen turned off.",
-                                        exitCode = 0
-                                    )
-                                }
-
-                                val pendingResult = goAsync()
-                                synchronized(jobLock) {
-                                    pendingScreenOffReenableJob?.cancel()
-                                    pendingScreenOffReenableJob = guardScope.launch {
-                                        try {
-                                            withTimeoutOrNull(5_000L) {
-                                                val enabledOk = if (immediateOk) {
-                                                    if (isAutoDisableAuthTimeoutEnabled(appContext)) {
-                                                        enforceDisableAuthTimeoutIfNeeded(
-                                                            appContext,
-                                                            "usb-debugging-enabled:screen-off"
-                                                        )
-                                                    }
-                                                    true
-                                                } else {
-                                                    val res = setUsbDebuggingEnabled(
-                                                        context = appContext,
-                                                        enable = true,
-                                                        triggeredByGuard = false,
-                                                        reason = "screen-off"
-                                                    )
-                                                    if (res.success) {
-                                                        AdbLogStore.logInfo(
-                                                            appContext,
-                                                            LOG_SOURCE,
-                                                            "USB debugging on (screen off)",
-                                                            "Re-enabled USB debugging when the screen turned off.",
-                                                            exitCode = 0
-                                                        )
-                                                        true
-                                                    } else {
-                                                        AdbLogStore.logError(
-                                                            appContext,
-                                                            LOG_SOURCE,
-                                                            "USB debugging on (screen off)",
-                                                            res.message,
-                                                            exitCode = 1
-                                                        )
-                                                        false
-                                                    }
-                                                }
-                                                if (enabledOk) {
-                                                    restoreTcpipIfConfigured(appContext)
-                                                }
-                                            }
-                                        } finally {
-                                            runCatching { pendingResult.finish() }
-                                        }
+                                    if (res.success) {
+                                        AdbLogStore.logInfo(
+                                            appContext,
+                                            LOG_SOURCE,
+                                            "USB debugging on (screen off)",
+                                            "Re-enabled USB debugging when the screen turned off.",
+                                            exitCode = 0
+                                        )
+                                        restoreTcpipIfConfigured(appContext, fromScreenOff = true)
+                                    } else {
+                                        AdbLogStore.logError(
+                                            appContext,
+                                            LOG_SOURCE,
+                                            "USB debugging on (screen off)",
+                                            res.message,
+                                            exitCode = 1
+                                        )
                                     }
                                 }
                             }
@@ -1022,42 +974,46 @@ object DebuggingGuardManager {
                     Intent.ACTION_USER_PRESENT -> {
                         val needUnlockWork = isAutoDisableAuthTimeoutEnabled(appContext) ||
                             isAutoManageAccessibilityEnabled(appContext) ||
-                            isDisableUsbDebugForSelectedAppsEnabled(appContext)
+                            isDisableUsbDebugForSelectedAppsEnabled(appContext) ||
+                            pendingTcpipRestoreOnUnlock
                         if (!needUnlockWork) {
                             synchronized(jobLock) {
+                                pendingScreenOffReenableJob?.cancel()
                                 pendingUnlockGuardJob?.cancel()
                             }
                             return
                         }
                         val pendingResult = goAsync()
                         synchronized(jobLock) {
+                            pendingScreenOffReenableJob?.cancel()
                             pendingUnlockGuardJob?.cancel()
-                            pendingUnlockGuardJob = guardScope.launch {
-                                try {
-                                    withTimeoutOrNull(5_000L) {
-                                        if (isAutoDisableAuthTimeoutEnabled(appContext)) {
-                                            enforceDisableAuthTimeoutIfNeeded(appContext, "screen-unlocked")
-                                        }
-                                        if (isAutoManageAccessibilityEnabled(appContext)) {
-                                            syncAccessibilityServiceState(appContext, "screen-unlocked")
-                                        }
-                                        if (isDisableUsbDebugForSelectedAppsEnabled(appContext)) {
-                                            delay(350L)
-                                            val guarded = getUsbDebugGuardPackages(appContext)
-                                            val activePkg = currentForegroundPackageFromService()
-                                                ?: lastGuardedBeforeScreenOff
-                                            lastGuardedBeforeScreenOff = null
-                                            if (!activePkg.isNullOrEmpty() && activePkg in guarded) {
-                                                triggerGuardDisableForPackage(
-                                                    appContext,
-                                                    activePkg,
-                                                    reason = "screen-unlocked:$activePkg"
-                                                )
-                                            }
-                                        }
+                            pendingUnlockGuardJob = launchBroadcastWork(pendingResult, 5_000L) {
+                                if (isAutoDisableAuthTimeoutEnabled(appContext)) {
+                                    enforceDisableAuthTimeoutIfNeeded(appContext, "screen-unlocked")
+                                }
+                                if (isAutoManageAccessibilityEnabled(appContext)) {
+                                    syncAccessibilityServiceState(appContext, "screen-unlocked")
+                                }
+                                var guardedActiveOnUnlock = false
+                                if (isDisableUsbDebugForSelectedAppsEnabled(appContext)) {
+                                    delay(350L)
+                                    val guarded = getUsbDebugGuardPackages(appContext)
+                                    val activePkg = currentForegroundPackageFromService()
+                                        ?: lastGuardedBeforeScreenOff
+                                    lastGuardedBeforeScreenOff = null
+                                    if (!activePkg.isNullOrEmpty() && activePkg in guarded) {
+                                        guardedActiveOnUnlock = true
+                                        pendingTcpipRestoreOnUnlock = false
+                                        triggerGuardDisableForPackage(
+                                            appContext,
+                                            activePkg,
+                                            reason = "screen-unlocked:$activePkg"
+                                        )
                                     }
-                                } finally {
-                                    runCatching { pendingResult.finish() }
+                                }
+                                if (pendingTcpipRestoreOnUnlock && !guardedActiveOnUnlock && isUsbDebuggingEnabled(appContext)) {
+                                    pendingTcpipRestoreOnUnlock = false
+                                    restoreTcpipIfConfigured(appContext, fromScreenOff = false)
                                 }
                             }
                         }
@@ -1075,7 +1031,7 @@ object DebuggingGuardManager {
                 appContext,
                 receiver,
                 filter,
-                ContextCompat.RECEIVER_EXPORTED
+                ContextCompat.RECEIVER_NOT_EXPORTED
             )
             registeredScreenReceiver = receiver
             registeredScreenReceiverMask = mask
@@ -1139,6 +1095,7 @@ object DebuggingGuardManager {
             if (!enable) {
                 if (isUsbDebuggingEnabled(appContext)) {
                     writeGlobalIntSetting(appContext, Settings.Global.ADB_ENABLED, 0, "USB debugging")
+                    LocalAdbCommandRunner.invalidateCachedSessionAsync(appContext)
                 }
                 if (isWirelessDebuggingEnabled(appContext)) {
                     writeGlobalIntSetting(appContext, SETTING_ADB_WIFI_ENABLED, 0, "Wireless debugging")
@@ -1181,6 +1138,7 @@ object DebuggingGuardManager {
                     }
                 } else {
                     setUsbDebugDisabledByGuard(appContext, triggeredByGuard)
+                    LocalAdbCommandRunner.invalidateCachedSessionAsync(appContext)
                 }
             }
             res
