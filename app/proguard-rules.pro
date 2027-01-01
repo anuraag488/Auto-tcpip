@@ -16,11 +16,6 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
-# AndroidViewModel subclasses instantiated via ViewModelProvider reflection
--keep class * extends androidx.lifecycle.AndroidViewModel {
-    public <init>(android.app.Application);
-}
-
 # Keep app entry points and custom Application/Worker/Service classes intact
 -keep class anu.autotcpip.AutoTcpipApp { *; }
 -keep class anu.autotcpip.EnableTcpipWorker { *; }
