@@ -452,7 +452,7 @@ class AppDetailActivity : AppCompatActivity() {
         lvDetailItems.visibility = if (isEmpty) View.GONE else View.VISIBLE
         if (isEmpty) {
             tvDetailEmpty.text = when {
-                q.isNotEmpty() -> "No matches for "$q"."
+                q.isNotEmpty() -> "No matches for \"$q\"."
                 showingAppOps -> "No AppOps available."
                 else -> "This app requests no permissions."
             }

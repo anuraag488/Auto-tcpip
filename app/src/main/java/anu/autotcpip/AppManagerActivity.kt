@@ -240,7 +240,7 @@ class AppManagerActivity : AppCompatActivity() {
         lvApps.visibility = if (isEmpty) View.GONE else View.VISIBLE
         if (isEmpty) {
             tvAppsEmpty.text = if (query.isNotEmpty()) {
-                "No apps matching "$query"."
+                "No apps matching \"$query\"."
             } else {
                 "No apps match the selected filter."
             }
