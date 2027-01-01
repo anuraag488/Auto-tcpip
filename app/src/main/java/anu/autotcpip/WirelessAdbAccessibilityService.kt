@@ -174,18 +174,22 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 info.notificationTimeout = 150L
             }
             else -> {
-                // Restrict strictly to SystemUI & Settings when App Guard is off
-                info.eventTypes = if (autoAllow) {
-                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+                if (autoAllow) {
+                    // Restrict strictly to SystemUI & Settings when App Guard is off
+                    info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
                         AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                    info.packageNames = arrayOf(PKG_SYSTEMUI, PKG_SETTINGS)
+                    info.flags = AccessibilityServiceInfo.DEFAULT or
+                        AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
+                        AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                    info.notificationTimeout = 120L
                 } else {
-                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    // Keep process unfrozen for screen-off USB debugging re-enable with zero event overhead
+                    info.eventTypes = 0
+                    info.packageNames = arrayOf(packageName)
+                    info.flags = 0
+                    info.notificationTimeout = 500L
                 }
-                info.packageNames = arrayOf(PKG_SYSTEMUI, PKG_SETTINGS)
-                info.flags = AccessibilityServiceInfo.DEFAULT or
-                    AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or
-                    AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-                info.notificationTimeout = 120L
             }
         }
         runCatching { serviceInfo = info }

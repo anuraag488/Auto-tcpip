@@ -220,6 +220,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
             } else {
                 "Status: Screen-off USB debugging re-enable disabled."
             }
+            refreshAllStates()
         }
 
         swAutoManageAccessibility.setOnCheckedChangeListener { _, isChecked ->
