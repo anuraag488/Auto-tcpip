@@ -96,10 +96,10 @@
                     android:layout_height="wrap_content"
                     android:hint="Shell command (e.g. pm list packages -d)"
                     app:endIconMode="clear_text"
-                    app:boxCornerRadiusBottomEnd="12dp"
-                    app:boxCornerRadiusBottomStart="12dp"
-                    app:boxCornerRadiusTopEnd="12dp"
-                    app:boxCornerRadiusTopStart="12dp">
+                    app:boxCornerRadiusBottomEnd="14dp"
+                    app:boxCornerRadiusBottomStart="14dp"
+                    app:boxCornerRadiusTopEnd="14dp"
+                    app:boxCornerRadiusTopStart="14dp">
 
                     <com.google.android.material.textfield.TextInputEditText
                         android:id="@+id/etShellCommand"
@@ -307,6 +307,7 @@
                 android:id="@+id/svShellOutput"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
+                android:clipToPadding="false"
                 android:fillViewport="true"
                 android:padding="12dp">
 

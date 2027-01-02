@@ -61,6 +61,9 @@ class AppManagerActivity : AppCompatActivity() {
     private lateinit var adapter: AppListAdapter
     private val busyPackages = HashSet<String>()
     private var loadAppsJob: Job? = null
+    private val pendingFilterRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) applyFilters()
+    }
     private var lastOpenedPackage: String? = null
     private var pendingToggleAfterPerm: Pair<ManagedAppItem, Boolean>? = null
 
@@ -102,7 +105,10 @@ class AppManagerActivity : AppCompatActivity() {
         etAppSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) = applyFilters()
+            override fun afterTextChanged(s: Editable?) {
+                etAppSearch.removeCallbacks(pendingFilterRunnable)
+                etAppSearch.postDelayed(pendingFilterRunnable, 90L)
+            }
         })
 
         cgAppFilter.setOnCheckedStateChangeListener { _, _ ->
@@ -401,6 +407,7 @@ class AppManagerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        etAppSearch.removeCallbacks(pendingFilterRunnable)
         loadAppsJob?.cancel()
         super.onDestroy()
     }

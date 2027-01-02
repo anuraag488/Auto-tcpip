@@ -9,9 +9,9 @@
     <color name="seed_secondary_container">#C7EDE7</color>
     <color name="seed_on_secondary_container">#00201C</color>
     <color name="status_ok_bg">#1F2E7D32</color>
-    <color name="status_ok_fg">#2E7D32</color>
+    <color name="status_ok_fg">#1B5E20</color>
     <color name="status_off_bg">#1FC62828</color>
-    <color name="status_off_fg">#C62828</color>
+    <color name="status_off_fg">#B71C1C</color>
     <color name="status_neutral_bg">#1F607D8B</color>
-    <color name="status_neutral_fg">#546E7A</color>
+    <color name="status_neutral_fg">#455A64</color>
 </resources>

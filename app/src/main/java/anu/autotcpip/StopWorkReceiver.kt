@@ -27,6 +27,7 @@ class StopWorkReceiver : BroadcastReceiver() {
         wm.cancelUniqueWork(EnableTcpipWorker.UNIQUE_BOOT_WORK)
         wm.cancelUniqueWork(EnableTcpipWorker.UNIQUE_MANUAL_WORK)
         wm.cancelUniqueWork(EnableTcpipWorker.UNIQUE_GUARD_RESTORE_WORK)
+        DebuggingGuardManager.cancelPendingTcpipRestoreOnUnlock(appContext)
 
         // 3. Dismiss ongoing notifications immediately
         AppNotifications.cancelAutoPairingNotification(appContext)

@@ -99,6 +99,9 @@ class AppDetailActivity : AppCompatActivity() {
     private val busyKeys = HashSet<String>()
     private var loadPkgJob: Job? = null
     private var loadAppOpsJob: Job? = null
+    private val pendingFilterRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) applyFilter()
+    }
 
     private lateinit var listAdapter: DetailListAdapter
     private var pendingActionAfterPerm: (() -> Unit)? = null
@@ -184,7 +187,10 @@ class AppDetailActivity : AppCompatActivity() {
         etDetailSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) = applyFilter()
+            override fun afterTextChanged(s: Editable?) {
+                etDetailSearch.removeCallbacks(pendingFilterRunnable)
+                etDetailSearch.postDelayed(pendingFilterRunnable, 90L)
+            }
         })
 
         btnDetailCustomAction.setOnClickListener {
@@ -948,6 +954,9 @@ class AppDetailActivity : AppCompatActivity() {
     )
 
     override fun onDestroy() {
+        if (::etDetailSearch.isInitialized) {
+            etDetailSearch.removeCallbacks(pendingFilterRunnable)
+        }
         loadPkgJob?.cancel()
         loadAppOpsJob?.cancel()
         super.onDestroy()

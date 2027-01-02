@@ -145,10 +145,10 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:hint="Port"
-                            app:boxCornerRadiusBottomEnd="12dp"
-                            app:boxCornerRadiusBottomStart="12dp"
-                            app:boxCornerRadiusTopEnd="12dp"
-                            app:boxCornerRadiusTopStart="12dp">
+                            app:boxCornerRadiusBottomEnd="14dp"
+                            app:boxCornerRadiusBottomStart="14dp"
+                            app:boxCornerRadiusTopEnd="14dp"
+                            app:boxCornerRadiusTopStart="14dp">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/etPairingPort"
@@ -168,10 +168,10 @@
                             android:layout_marginStart="8dp"
                             android:layout_weight="1"
                             android:hint="6-digit code"
-                            app:boxCornerRadiusBottomEnd="12dp"
-                            app:boxCornerRadiusBottomStart="12dp"
-                            app:boxCornerRadiusTopEnd="12dp"
-                            app:boxCornerRadiusTopStart="12dp">
+                            app:boxCornerRadiusBottomEnd="14dp"
+                            app:boxCornerRadiusBottomStart="14dp"
+                            app:boxCornerRadiusTopEnd="14dp"
+                            app:boxCornerRadiusTopStart="14dp">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/etPairingCode"

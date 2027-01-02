@@ -170,8 +170,14 @@ class EnableTcpipWorker(
                 )
             }
             if (!WifiNetworkHelper.waitForWifi(applicationContext, timeoutMs = 60_000L)) {
-                Log.w(TAG, "Wi-Fi not connected within timeout; retrying.")
-                AdbLogStore.logWarn(applicationContext, "TcpipWorker", "waitForWifi", "Wi-Fi not connected within 60s; retrying.")
+                if (runAttemptCount >= MAX_RETRY_ATTEMPTS) {
+                    val msg = "Wi-Fi did not connect after ${runAttemptCount + 1} attempts; stopped waiting."
+                    Log.w(TAG, msg)
+                    AdbLogStore.logError(applicationContext, "TcpipWorker", "waitForWifi", msg, exitCode = 124)
+                    return Result.failure(workDataOf(KEY_RESULT_MESSAGE to msg))
+                }
+                Log.w(TAG, "Wi-Fi not connected within timeout; retrying (attempt ${runAttemptCount + 1}/$MAX_RETRY_ATTEMPTS).")
+                AdbLogStore.logWarn(applicationContext, "TcpipWorker", "waitForWifi", "Wi-Fi not connected within 60s; retrying (${runAttemptCount + 1}/$MAX_RETRY_ATTEMPTS).")
                 keepProgressNotificationOnExit = true
                 updateProgress(
                     stepText = "Still waiting for Wi-Fi connection (retrying)...",
@@ -193,16 +199,14 @@ class EnableTcpipWorker(
                 }
             }
 
-            val needsPromptAssist = AppPrefs.isAutoAllowDialogEnabled(applicationContext) &&
-                (AppPrefs.isAllowAnyWifi(applicationContext) ||
-                    AppPrefs.getTrustedWifiEntries(applicationContext).isNotEmpty())
+            val needsPromptAssist = AppPrefs.hasAutoAllowWifiRules(applicationContext)
             if (needsPromptAssist) {
                 DebuggingGuardManager.setTcpipPromptAssistActive(applicationContext, true)
                 promptAssistActivated = true
             }
 
             if (hasPerm) {
-                if (AppPrefs.isAutoAllowDialogEnabled(applicationContext)) {
+                if (needsPromptAssist && !WirelessAdbAccessibilityService.isConnected) {
                     updateProgress("Enabling Accessibility helper for trusted Wi-Fi prompt...")
                     val alreadyEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(applicationContext)
                     if (!alreadyEnabled) {
@@ -246,19 +250,26 @@ class EnableTcpipWorker(
 
             if (!connected) {
                 if (isScreenOffOrLocked()) {
-                    Log.w(TAG, "Wireless ADB connect failed while screen is off/locked; retrying.")
-                    AdbLogStore.logWarn(applicationContext, "TcpipWorker", "autoConnect (Wireless ADB)", "Screen is off/locked; waiting for unlock to allow Wireless Debugging prompt.")
+                    val waitMsg = "Screen is off/locked; will retry automatically on unlock."
+                    Log.w(TAG, waitMsg)
+                    AdbLogStore.logWarn(applicationContext, "TcpipWorker", "autoConnect (Wireless ADB)", waitMsg)
+                    DebuggingGuardManager.scheduleTcpipRestoreOnUnlock(applicationContext)
                     keepProgressNotificationOnExit = true
                     updateProgress(
                         stepText = "Waiting for screen unlock to allow Wireless Debugging prompt...",
                         title = "Auto TCP/IP 5555 waiting",
                         alwaysShow = true
                     )
-                } else {
-                    Log.e(TAG, "Failed to discover or connect to local ADB daemon.")
-                    AdbLogStore.logError(applicationContext, "TcpipWorker", "autoConnect (Wireless ADB)", "Failed to discover or connect to local Wireless ADB daemon.", exitCode = -1)
+                    return Result.success(workDataOf(KEY_RESULT_MESSAGE to waitMsg))
                 }
-                return Result.retry()
+                val failMsg = "Failed to discover or connect to local Wireless ADB daemon."
+                Log.e(TAG, failMsg)
+                AdbLogStore.logError(applicationContext, "TcpipWorker", "autoConnect (Wireless ADB)", failMsg, exitCode = -1)
+                return if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                    Result.retry()
+                } else {
+                    Result.failure(workDataOf(KEY_RESULT_MESSAGE to "$failMsg (gave up after ${runAttemptCount + 1} attempts)."))
+                }
             }
 
             if (!hasPerm || !AdbConnectionManager.isAdbTimeoutDisabled(applicationContext)) {
@@ -330,7 +341,11 @@ class EnableTcpipWorker(
         } catch (e: Exception) {
             Log.e(TAG, "Error switching ADB to tcpip 5555", e)
             AdbLogStore.logShellCrash(applicationContext, "TcpipWorker", "tcpip:5555", e.message ?: e.javaClass.simpleName, throwable = e)
-            Result.retry()
+            if (runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                Result.retry()
+            } else {
+                Result.failure(workDataOf(KEY_RESULT_MESSAGE to "Error: ${e.message ?: e.javaClass.simpleName}"))
+            }
         } finally {
             runCatching { manager.disconnect() }
             if (promptAssistActivated) {
@@ -364,6 +379,7 @@ class EnableTcpipWorker(
 
     companion object {
         private const val TAG = "EnableTcpipWorker"
+        private const val MAX_RETRY_ATTEMPTS = 5
         const val WORK_TAG = "auto_tcpip_5555_work"
         const val UNIQUE_BOOT_WORK = "enable_adb_tcpip_on_boot"
         const val UNIQUE_MANUAL_WORK = "manual_test_tcpip_5555"

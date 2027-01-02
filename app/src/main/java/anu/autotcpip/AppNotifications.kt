@@ -28,7 +28,9 @@ object AppNotifications {
     private const val SELF_UPDATE_NOTIFICATION_ID = 3099
 
     private val createdChannels = ConcurrentHashMap.newKeySet<String>()
-    private val nextResultNotificationId = AtomicInteger(3100)
+    private const val RESULT_NOTIFICATION_ID_BASE = 10_000
+    private const val RESULT_NOTIFICATION_ID_SPAN = 10_000
+    private val nextResultNotificationId = AtomicInteger(0)
 
     fun ensureChannel(
         nm: NotificationManager,
@@ -276,7 +278,8 @@ object AppNotifications {
             description = "Notifies when background package installation succeeds or fails."
         )
 
-        val notifId = nextResultNotificationId.getAndIncrement()
+        val notifId = RESULT_NOTIFICATION_ID_BASE +
+            ((nextResultNotificationId.getAndIncrement() and Int.MAX_VALUE) % RESULT_NOTIFICATION_ID_SPAN)
         val launchIntent = launchPackageName?.takeIf { it.isNotBlank() }?.let { pkg ->
             appContext.packageManager.getLaunchIntentForPackage(pkg)?.apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

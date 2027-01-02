@@ -61,12 +61,28 @@ class SilentInstallBridgeService : Service() {
             val sendingUid = msg.sendingUid
             val replyTo = msg.replyTo
             val what = msg.what
-            val dataCopy = msg.data?.let { Bundle(it) } ?: Bundle()
+            val dataCopy = runCatching {
+                (msg.data?.let { Bundle(it) } ?: Bundle()).apply {
+                    classLoader = Uri::class.java.classLoader
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Rejected malformed IPC bundle from uid:$sendingUid: ${err.message}")
+            }.getOrElse {
+                if (what == MSG_INSTALL) {
+                    sendInstallResult(replyTo, "", false, STATUS_ERROR, null, "Malformed IPC payload.")
+                }
+                return
+            }
 
             when (what) {
                 MSG_PING -> {
-                    val requestId = dataCopy.getString(KEY_REQUEST_ID).orEmpty()
-                    val targetPkg = dataCopy.getString(KEY_TARGET_PACKAGE)?.takeIf { it.isNotBlank() }
+                    val parsed = runCatching {
+                        dataCopy.getString(KEY_REQUEST_ID).orEmpty() to
+                            dataCopy.getString(KEY_TARGET_PACKAGE)?.takeIf { it.isNotBlank() }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Malformed PING bundle from uid:$sendingUid: ${err.message}")
+                    }.getOrNull() ?: return
+                    val (requestId, targetPkg) = parsed
                     bridgeScope.launch {
                         val callerPackages = resolvePackagesForUid(appContext, sendingUid)
                         val callerLabel = callerPackages.firstOrNull() ?: "uid:$sendingUid"
@@ -82,15 +98,28 @@ class SilentInstallBridgeService : Service() {
                 }
 
                 MSG_INSTALL -> {
-                    dataCopy.classLoader = Uri::class.java.classLoader
-                    val requestId = dataCopy.getString(KEY_REQUEST_ID).orEmpty()
                     val isExternalCaller = sendingUid != Process.myUid()
-                    val uris = extractUris(dataCopy, requireContentScheme = isExternalCaller)
-                    val hasShowNotif = dataCopy.containsKey(KEY_SHOW_NOTIFICATIONS)
-                    val showNotifArg = dataCopy.getBoolean(KEY_SHOW_NOTIFICATIONS, true)
-                    val hasFallback = dataCopy.containsKey(KEY_ALLOW_SESSION_FALLBACK)
-                    val fallbackArg = dataCopy.getBoolean(KEY_ALLOW_SESSION_FALLBACK, true)
-                    val reportProgress = dataCopy.getBoolean(KEY_REPORT_PROGRESS, false)
+                    val parsedInstall = runCatching {
+                        val reqId = dataCopy.getString(KEY_REQUEST_ID).orEmpty()
+                        val uris = extractUris(dataCopy, requireContentScheme = isExternalCaller)
+                        val hasShowNotif = dataCopy.containsKey(KEY_SHOW_NOTIFICATIONS)
+                        val showNotifArg = dataCopy.getBoolean(KEY_SHOW_NOTIFICATIONS, true)
+                        val hasFallback = dataCopy.containsKey(KEY_ALLOW_SESSION_FALLBACK)
+                        val fallbackArg = dataCopy.getBoolean(KEY_ALLOW_SESSION_FALLBACK, true)
+                        val reportProgress = dataCopy.getBoolean(KEY_REPORT_PROGRESS, false)
+                        ParsedInstallArgs(reqId, uris, hasShowNotif, showNotifArg, hasFallback, fallbackArg, reportProgress)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Malformed INSTALL bundle from uid:$sendingUid: ${err.message}")
+                        sendInstallResult(replyTo, "", false, STATUS_ERROR, null, "Malformed IPC install payload.")
+                    }.getOrNull() ?: return
+
+                    val requestId = parsedInstall.requestId
+                    val uris = parsedInstall.uris
+                    val hasShowNotif = parsedInstall.hasShowNotif
+                    val showNotifArg = parsedInstall.showNotifArg
+                    val hasFallback = parsedInstall.hasFallback
+                    val fallbackArg = parsedInstall.fallbackArg
+                    val reportProgress = parsedInstall.reportProgress
 
                     bridgeScope.launch {
                         val callerPackages = resolvePackagesForUid(appContext, sendingUid)
@@ -125,6 +154,16 @@ class SilentInstallBridgeService : Service() {
             }
         }
     }
+
+    private data class ParsedInstallArgs(
+        val requestId: String,
+        val uris: List<Uri>,
+        val hasShowNotif: Boolean,
+        val showNotifArg: Boolean,
+        val hasFallback: Boolean,
+        val fallbackArg: Boolean,
+        val reportProgress: Boolean
+    )
 
     companion object {
         private const val TAG = "SilentInstallBridgeSvc"

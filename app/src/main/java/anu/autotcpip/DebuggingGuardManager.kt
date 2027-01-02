@@ -212,15 +212,32 @@ object DebuggingGuardManager {
 
     private fun computeDesiredScreenReceiverMask(appContext: Context): Int {
         var mask = 0
-        val guardOn = isDisableUsbDebugForSelectedAppsEnabled(appContext)
+        val guardActive = isDisableUsbDebugForSelectedAppsEnabled(appContext) &&
+            getUsbDebugGuardPackages(appContext).isNotEmpty()
         val screenOffOn = isReenableUsbDebugOnScreenOffEnabled(appContext)
-        if (guardOn || screenOffOn) {
+        if (guardActive || screenOffOn) {
             mask = mask or RCV_SCREEN_OFF
         }
-        if (guardOn || screenOffOn || isAutoDisableAuthTimeoutEnabled(appContext) || isAutoManageAccessibilityEnabled(appContext)) {
+        if (guardActive || screenOffOn || pendingTcpipRestoreOnUnlock ||
+            isAutoDisableAuthTimeoutEnabled(appContext) || isAutoManageAccessibilityEnabled(appContext)
+        ) {
             mask = mask or RCV_USER_PRESENT
         }
         return mask
+    }
+
+    fun scheduleTcpipRestoreOnUnlock(context: Context) {
+        val appContext = context.applicationContext
+        pendingTcpipRestoreOnUnlock = true
+        ensureStarted(appContext)
+    }
+
+    fun cancelPendingTcpipRestoreOnUnlock(context: Context) {
+        val appContext = context.applicationContext
+        if (pendingTcpipRestoreOnUnlock) {
+            pendingTcpipRestoreOnUnlock = false
+            ensureStarted(appContext)
+        }
     }
 
     private fun launchBroadcastWork(
@@ -863,7 +880,7 @@ object DebuggingGuardManager {
         val km = appContext.getSystemService(KeyguardManager::class.java)
         if ((pm != null && !pm.isInteractive) || (km != null && km.isKeyguardLocked)) {
             if (AppPrefs.isPaired(appContext)) {
-                pendingTcpipRestoreOnUnlock = true
+                scheduleTcpipRestoreOnUnlock(appContext)
             }
             return
         }
@@ -1048,9 +1065,12 @@ object DebuggingGuardManager {
                                         )
                                     }
                                 }
-                                if (pendingTcpipRestoreOnUnlock && !guardedActiveOnUnlock && isUsbDebuggingEnabled(appContext)) {
+                                if (pendingTcpipRestoreOnUnlock && !guardedActiveOnUnlock) {
                                     pendingTcpipRestoreOnUnlock = false
+                                    ensureStarted(appContext)
                                     restoreTcpipIfConfigured(appContext, fromScreenOff = false)
+                                } else if (!pendingTcpipRestoreOnUnlock) {
+                                    ensureStarted(appContext)
                                 }
                             }
                         }

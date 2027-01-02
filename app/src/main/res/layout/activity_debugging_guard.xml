@@ -447,7 +447,7 @@
                     <TextView
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="Automatically re-enables USB debugging whenever the screen turns off (even if disabled manually), and restores TCP/IP 5555 if already set for this boot."
+                        android:text="Automatically re-enables USB debugging whenever the screen turns off (even if disabled manually or Developer options is off), and restores TCP/IP 5555."
                         android:textAppearance="?attr/textAppearanceBodySmall"
                         android:textColor="?attr/colorOnSurfaceVariant" />
                 </LinearLayout>

@@ -69,7 +69,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
 
     private val pendingPromptRetryRunnable = Runnable {
         if (!isConnected) return@Runnable
-        if (!AppPrefs.isAutoAllowDialogEnabled(this) &&
+        if (!AppPrefs.hasAutoAllowWifiRules(this) &&
             !AppPrefs.isAutoPairingActive(this)
         ) {
             return@Runnable
@@ -150,9 +150,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
     private fun refreshServiceConfiguration() {
         val info = runCatching { serviceInfo }.getOrNull() ?: return
         val autoPairing = AppPrefs.isAutoPairingActive(this)
-        val autoAllow = AppPrefs.isAutoAllowDialogEnabled(this)
-        val autoAllowHasRules = autoAllow &&
-            (AppPrefs.isAllowAnyWifi(this) || AppPrefs.getTrustedWifiEntries(this).isNotEmpty())
+        val autoAllowHasRules = AppPrefs.hasAutoAllowWifiRules(this)
         val guardActive = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(this) &&
             DebuggingGuardManager.getUsbDebugGuardPackages(this).isNotEmpty()
 
@@ -186,8 +184,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
                 info.notificationTimeout = 120L
             }
             else -> {
-                // Zero-event idle keep-alive (e.g., Screen-off USB debugging re-enable only):
-                // keeps process unfrozen for instant ACTION_SCREEN_OFF delivery with zero Accessibility IPC.
+                // No active Accessibility feature needs window events; mute IPC until needed.
                 info.eventTypes = 0
                 info.packageNames = arrayOf(packageName)
                 info.flags = AccessibilityServiceInfo.DEFAULT
@@ -424,7 +421,7 @@ class WirelessAdbAccessibilityService : AccessibilityService() {
         if (pkg != PKG_SYSTEMUI && pkg != PKG_SETTINGS) return
 
         val autoPairingActive = AppPrefs.isAutoPairingActive(this)
-        val autoAllowEnabled = AppPrefs.isAutoAllowDialogEnabled(this)
+        val autoAllowEnabled = AppPrefs.hasAutoAllowWifiRules(this)
         if (!autoPairingActive && !autoAllowEnabled) return
 
         if (!autoPairingActive) {

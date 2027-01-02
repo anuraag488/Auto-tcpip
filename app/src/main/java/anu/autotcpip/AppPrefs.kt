@@ -50,6 +50,12 @@ object AppPrefs {
     @Volatile
     private var cachedAutoPairingDeadlineMs: Long? = null
 
+    @Volatile
+    private var cachedAllowAnyWifi: Boolean? = null
+
+    @Volatile
+    private var cachedTrustedWifiEntries: List<String>? = null
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -110,10 +116,15 @@ object AppPrefs {
         WirelessAdbAccessibilityService.refreshConfiguration()
     }
 
-    fun isAllowAnyWifi(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_ALLOW_ANY_WIFI, false)
+    fun isAllowAnyWifi(context: Context): Boolean {
+        cachedAllowAnyWifi?.let { return it }
+        return prefs(context).getBoolean(KEY_ALLOW_ANY_WIFI, false).also {
+            cachedAllowAnyWifi = it
+        }
+    }
 
     fun setAllowAnyWifi(context: Context, allowAny: Boolean) {
+        cachedAllowAnyWifi = allowAny
         prefs(context).edit().putBoolean(KEY_ALLOW_ANY_WIFI, allowAny).apply()
         WirelessAdbAccessibilityService.refreshConfiguration()
     }
@@ -121,13 +132,20 @@ object AppPrefs {
     fun getTrustedWifiRaw(context: Context): String =
         prefs(context).getString(KEY_TRUSTED_WIFI_LIST, "") ?: ""
 
-    fun getTrustedWifiEntries(context: Context): List<String> =
-        getTrustedWifiRaw(context)
+    fun getTrustedWifiEntries(context: Context): List<String> {
+        cachedTrustedWifiEntries?.let { return it }
+        return getTrustedWifiRaw(context)
             .lineSequence()
             .map { it.trim().trim('"') }
             .filter { it.isNotEmpty() }
             .distinct()
             .toList()
+            .also { cachedTrustedWifiEntries = it }
+    }
+
+    fun hasAutoAllowWifiRules(context: Context): Boolean =
+        isAutoAllowDialogEnabled(context) &&
+            (isAllowAnyWifi(context) || getTrustedWifiEntries(context).isNotEmpty())
 
     fun setTrustedWifiRaw(context: Context, rawText: String) {
         val normalized = rawText
@@ -135,6 +153,12 @@ object AppPrefs {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .joinToString("\n")
+        cachedTrustedWifiEntries = normalized
+            .lineSequence()
+            .map { it.trim().trim('"') }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
         prefs(context).edit().putString(KEY_TRUSTED_WIFI_LIST, normalized).apply()
         WirelessAdbAccessibilityService.refreshConfiguration()
     }

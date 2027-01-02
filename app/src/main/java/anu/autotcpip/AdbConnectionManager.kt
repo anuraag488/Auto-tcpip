@@ -93,6 +93,7 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
             writeBytesAtomically(keyFile, privateKey.encoded)
             writeBytesAtomically(certFile, certificate.encoded)
+            cachedHasSavedKeys = true
         }
     }
 
@@ -132,6 +133,9 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         @Volatile
         private var instance: AbsAdbConnectionManager? = null
 
+        @Volatile
+        private var cachedHasSavedKeys: Boolean = false
+
         fun getInstance(context: Context): AbsAdbConnectionManager {
             return instance ?: synchronized(this) {
                 instance ?: AdbConnectionManager(context.applicationContext).also { instance = it }
@@ -139,8 +143,11 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
         }
 
         fun hasSavedKeys(context: Context): Boolean {
-            return File(context.filesDir, KEY_FILE_NAME).exists() &&
+            if (cachedHasSavedKeys) return true
+            val exists = File(context.filesDir, KEY_FILE_NAME).exists() &&
                 File(context.filesDir, CERT_FILE_NAME).exists()
+            if (exists) cachedHasSavedKeys = true
+            return exists
         }
 
         fun readStreamText(stream: AdbStream, maxBytes: Int = 256 * 1024): String {
@@ -520,11 +527,16 @@ class AdbConnectionManager private constructor(context: Context) : AbsAdbConnect
 
             return try {
                 val deadline = SystemClock.elapsedRealtime() + timeoutMs
+                val initialWait = minOf(500L, timeoutMs)
+                val quickResult = withTimeoutOrNull(initialWait) { sendDone.await() }
+                if (quickResult != null) return quickResult
+
                 while (SystemClock.elapsedRealtime() < deadline) {
-                    val remaining = deadline - SystemClock.elapsedRealtime()
-                    val finished = withTimeoutOrNull(minOf(250L, remaining)) { sendDone.await() }
-                    if (finished != null) return finished
                     if (WifiNetworkHelper.isTcpipPortOpen(appContext, port, timeoutMs = 200)) break
+                    val remaining = deadline - SystemClock.elapsedRealtime()
+                    if (remaining <= 0L) break
+                    val finished = withTimeoutOrNull(minOf(350L, remaining)) { sendDone.await() }
+                    if (finished != null) return finished
                 }
 
                 if (!sendDone.isCompleted) {

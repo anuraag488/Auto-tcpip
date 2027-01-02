@@ -111,8 +111,8 @@ class PackageInstallerActivity : AppCompatActivity() {
         val skipUiEnabled = AppPrefs.isInstallerSkipUi(this)
         val skipAllPackages = AppPrefs.isInstallerSkipUiAllPackages(this)
 
-        // Fast path 1: Skip UI for ALL packages
-        if (uris.isNotEmpty() && skipUiEnabled && skipAllPackages) {
+        // Fast path 1: Skip UI for ALL packages (only on fresh launch, never on recreation)
+        if (savedInstanceState == null && uris.isNotEmpty() && skipUiEnabled && skipAllPackages) {
             if (AdbConnectionManager.hasLocalNetworkPermission(this) ||
                 AppPrefs.isInstallerSessionFallbackEnabled(this)
             ) {
@@ -125,7 +125,7 @@ class PackageInstallerActivity : AppCompatActivity() {
         }
 
         // Fast path 2: Skip UI for SELECTED packages (matches EITHER calling app OR target APK package)
-        if (uris.isNotEmpty() &&
+        if (savedInstanceState == null && uris.isNotEmpty() &&
             skipUiEnabled &&
             !skipAllPackages &&
             AppPrefs.getInstallerSkipUiPackages(this).isNotEmpty()
@@ -242,10 +242,19 @@ class PackageInstallerActivity : AppCompatActivity() {
         btnCopyInstallLog.setOnClickListener { copyLogsToClipboard() }
 
         uiInitialized = true
-        callingAppLabel = AdbPackageInstaller.resolveInstalledAppLabel(this, callingPkgName)
-
-        formatCallingPackageDisplay()?.let {
-            appendLog("Calling package: $it")
+        val callerPkg = callingPkgName
+        if (!callerPkg.isNullOrBlank()) {
+            lifecycleScope.launch {
+                val resolved = withContext(Dispatchers.IO) {
+                    AdbPackageInstaller.resolveInstalledAppLabel(applicationContext, callerPkg)
+                }
+                if (isFinishing || isDestroyed) return@launch
+                callingAppLabel = resolved
+                formatCallingPackageDisplay()?.let {
+                    appendLog("Calling package: $it")
+                }
+                preparedBundle?.let { renderBundleSummary(it) }
+            }
         }
     }
 
@@ -607,25 +616,6 @@ class PackageInstallerActivity : AppCompatActivity() {
             return
         }
 
-        if (result.success) {
-            val pkg = result.packageName ?: preparedBundle?.packageName
-            val installedAfter = AdbPackageInstaller.getInstalledPackageSnapshot(this, pkg)
-            val transition = AdbPackageInstaller.formatVersionTransition(
-                previous = activeRunExistingSnapshot,
-                newVersionName = installedAfter?.versionName ?: preparedBundle?.versionName,
-                newVersionCode = installedAfter?.versionCode ?: preparedBundle?.versionCode
-            )
-            val stepMsg = if (wasUpdate) {
-                if (!transition.isNullOrBlank()) "Updated ($transition)" else "Updated successfully"
-            } else {
-                if (!transition.isNullOrBlank()) "Installed ($transition)" else "Installed successfully"
-            }
-            showDeterminateProgress(100, stepMsg)
-            preInstallSnapshot = installedAfter
-        } else {
-            hideProgress()
-        }
-
         btnStartInstall.text = if (result.success) "Reinstall via Local ADB" else "Retry via Local ADB"
         btnInstallNoAdb.text = if (result.success || preInstallSnapshot != null) {
             "Update without ADB (Android PackageInstaller)"
@@ -636,16 +626,38 @@ class PackageInstallerActivity : AppCompatActivity() {
         btnInstallNoAdb.isEnabled = true
 
         if (result.success) {
-            installedPackageName = result.packageName
-            AdbPackageInstaller.resolveInstalledAppLabel(this, installedPackageName)?.let {
-                tvPackageTitle.text = it
-            }
+            val pkg = result.packageName ?: preparedBundle?.packageName
+            installedPackageName = pkg
+            showDeterminateProgress(100, if (wasUpdate) "Updated successfully" else "Installed successfully")
             showAppToast(if (wasUpdate) "Package updated successfully" else "Package installed successfully", longDuration = false)
-            val canLaunch = installedPackageName?.let {
-                packageManager.getLaunchIntentForPackage(it) != null
-            } ?: false
-            btnOpenInstalledApp.visibility = if (canLaunch) View.VISIBLE else View.GONE
+            val prevSnap = activeRunExistingSnapshot
+            val targetVerName = preparedBundle?.versionName
+            val targetVerCode = preparedBundle?.versionCode
+            lifecycleScope.launch {
+                val (installedAfter, resolvedLabel, canLaunch) = withContext(Dispatchers.IO) {
+                    val appCtx = applicationContext
+                    val snap = AdbPackageInstaller.getInstalledPackageSnapshot(appCtx, pkg)
+                    val label = AdbPackageInstaller.resolveInstalledAppLabel(appCtx, pkg)
+                    val launchable = !pkg.isNullOrBlank() &&
+                        appCtx.packageManager.getLaunchIntentForPackage(pkg) != null
+                    Triple(snap, label, launchable)
+                }
+                if (isFinishing || isDestroyed) return@launch
+                preInstallSnapshot = installedAfter
+                val transition = AdbPackageInstaller.formatVersionTransition(
+                    previous = prevSnap,
+                    newVersionName = installedAfter?.versionName ?: targetVerName,
+                    newVersionCode = installedAfter?.versionCode ?: targetVerCode
+                )
+                if (!transition.isNullOrBlank()) {
+                    val stepMsg = if (wasUpdate) "Updated ($transition)" else "Installed ($transition)"
+                    showDeterminateProgress(100, stepMsg)
+                }
+                resolvedLabel?.let { tvPackageTitle.text = it }
+                btnOpenInstalledApp.visibility = if (canLaunch) View.VISIBLE else View.GONE
+            }
         } else {
+            hideProgress()
             appendLog("FAILED: ${result.message}")
             showAppToast(if (wasUpdate) "Update failed" else "Install failed", longDuration = true)
         }

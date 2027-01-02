@@ -74,6 +74,7 @@
 
         <activity
             android:name=".PackageInstallerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:enabled="false"
             android:exported="true"
             android:label="@string/package_installer_label">
@@ -177,6 +178,7 @@
 
         <activity
             android:name=".AdbShellActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="false"
             android:parentActivityName=".MainActivity" />
 

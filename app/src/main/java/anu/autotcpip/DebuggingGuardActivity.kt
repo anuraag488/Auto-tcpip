@@ -18,9 +18,11 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.materialswitch.MaterialSwitch
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class DebuggingGuardActivity : AppCompatActivity() {
@@ -65,6 +67,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
     }
     private var settingsObserver: ContentObserver? = null
     private var accessibilityStateJob: Job? = null
+    private var refreshJob: Job? = null
 
     private val requestNotificationPerm = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -358,58 +361,87 @@ class DebuggingGuardActivity : AppCompatActivity() {
         tv.applyStatusPill(text, state)
     }
 
+    private data class GuardUiSnapshot(
+        val hasWss: Boolean,
+        val devOn: Boolean,
+        val usbOn: Boolean,
+        val wirelessOn: Boolean,
+        val timeoutDisabled: Boolean,
+        val timeoutText: String,
+        val needed: Boolean,
+        val a11yEnabled: Boolean,
+        val a11yBound: Boolean,
+        val autoTimeout: Boolean,
+        val guardOn: Boolean,
+        val reenableBg: Boolean,
+        val reenableScreenOff: Boolean,
+        val autoA11y: Boolean
+    )
+
     private fun refreshAllStates() {
-        val hasWss = AdbConnectionManager.hasWriteSecureSettings(this)
-        tvWriteSecureHint.text = if (hasWss) {
-            "WRITE_SECURE_SETTINGS granted — instant offline toggles active."
-        } else {
-            "WRITE_SECURE_SETTINGS not granted — pair once to enable offline toggles and automatic Accessibility control."
+        refreshJob?.cancel()
+        refreshJob = lifecycleScope.launch {
+            val appCtx = applicationContext
+            val snap = withContext(Dispatchers.IO) {
+                GuardUiSnapshot(
+                    hasWss = AdbConnectionManager.hasWriteSecureSettings(appCtx),
+                    devOn = DebuggingGuardManager.isDeveloperOptionsEnabled(appCtx),
+                    usbOn = DebuggingGuardManager.isUsbDebuggingEnabled(appCtx),
+                    wirelessOn = DebuggingGuardManager.isWirelessDebuggingEnabled(appCtx),
+                    timeoutDisabled = DebuggingGuardManager.isAdbAuthTimeoutDisabled(appCtx),
+                    timeoutText = DebuggingGuardManager.formatAdbAuthTimeout(appCtx).uppercase(Locale.ROOT),
+                    needed = DebuggingGuardManager.isAccessibilityServiceNeeded(appCtx),
+                    a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(appCtx),
+                    a11yBound = WirelessAdbAccessibilityService.isConnected,
+                    autoTimeout = DebuggingGuardManager.isAutoDisableAuthTimeoutEnabled(appCtx),
+                    guardOn = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(appCtx),
+                    reenableBg = DebuggingGuardManager.isReenableUsbDebugOnAppBackgroundEnabled(appCtx),
+                    reenableScreenOff = DebuggingGuardManager.isReenableUsbDebugOnScreenOffEnabled(appCtx),
+                    autoA11y = DebuggingGuardManager.isAutoManageAccessibilityEnabled(appCtx)
+                )
+            }
+            if (isFinishing || isDestroyed) return@launch
+
+            tvWriteSecureHint.text = if (snap.hasWss) {
+                "WRITE_SECURE_SETTINGS granted — instant offline toggles active."
+            } else {
+                "WRITE_SECURE_SETTINGS not granted — pair once to enable offline toggles and automatic Accessibility control."
+            }
+
+            stylePill(tvDevOptionsBadge, if (snap.devOn) "ENABLED" else "DISABLED", snap.devOn)
+            btnToggleDevOptions.text = if (snap.devOn) "Disable" else "Enable"
+
+            stylePill(tvUsbDebugBadge, if (snap.usbOn) "ENABLED" else "DISABLED", snap.usbOn)
+            btnToggleUsbDebug.text = if (snap.usbOn) "Disable" else "Enable"
+
+            stylePill(tvWirelessDebugBadge, if (snap.wirelessOn) "ENABLED" else "DISABLED", snap.wirelessOn)
+            btnToggleWirelessDebug.text = if (snap.wirelessOn) "Disable" else "Enable"
+
+            stylePill(tvAuthTimeoutBadge, snap.timeoutText, snap.timeoutDisabled)
+
+            when {
+                snap.a11yEnabled && snap.a11yBound -> stylePill(tvAccessibilityStatusBadge, "RUNNING", true)
+                snap.a11yEnabled -> stylePill(tvAccessibilityStatusBadge, "NOT RUNNING", null)
+                !snap.needed -> stylePill(tvAccessibilityStatusBadge, "IDLE (OFF)", null)
+                else -> stylePill(tvAccessibilityStatusBadge, "DISABLED", false)
+            }
+
+            tvAccessibilityManageHint.text = if (snap.needed) {
+                "Currently needed by an active feature. Keeps the Accessibility Service running and restores it if stopped."
+            } else {
+                "No guarded feature is active right now. Turns the Accessibility Service on automatically when needed and turns it off when idle."
+            }
+
+            updatingUi = true
+            swAutoDisableAuthTimeout.isChecked = snap.autoTimeout
+            swDisableUsbDebugForApps.isChecked = snap.guardOn
+            swReenableUsbDebugOnBackground.isChecked = snap.reenableBg
+            swReenableUsbDebugScreenOff.isChecked = snap.reenableScreenOff
+            swAutoManageAccessibility.isChecked = snap.autoA11y
+            updatingUi = false
+
+            updateGuardControlsVisibility()
         }
-
-        val devOn = DebuggingGuardManager.isDeveloperOptionsEnabled(this)
-        stylePill(tvDevOptionsBadge, if (devOn) "ENABLED" else "DISABLED", devOn)
-        btnToggleDevOptions.text = if (devOn) "Disable" else "Enable"
-
-        val usbOn = DebuggingGuardManager.isUsbDebuggingEnabled(this)
-        stylePill(tvUsbDebugBadge, if (usbOn) "ENABLED" else "DISABLED", usbOn)
-        btnToggleUsbDebug.text = if (usbOn) "Disable" else "Enable"
-
-        val wirelessOn = DebuggingGuardManager.isWirelessDebuggingEnabled(this)
-        stylePill(tvWirelessDebugBadge, if (wirelessOn) "ENABLED" else "DISABLED", wirelessOn)
-        btnToggleWirelessDebug.text = if (wirelessOn) "Disable" else "Enable"
-
-        val timeoutDisabled = DebuggingGuardManager.isAdbAuthTimeoutDisabled(this)
-        stylePill(
-            tvAuthTimeoutBadge,
-            DebuggingGuardManager.formatAdbAuthTimeout(this).uppercase(Locale.ROOT),
-            timeoutDisabled
-        )
-
-        val needed = DebuggingGuardManager.isAccessibilityServiceNeeded(this)
-        val a11yEnabled = AdbConnectionManager.isAccessibilityServiceEnabled(this)
-        val a11yBound = WirelessAdbAccessibilityService.isConnected
-        when {
-            a11yEnabled && a11yBound -> stylePill(tvAccessibilityStatusBadge, "RUNNING", true)
-            a11yEnabled -> stylePill(tvAccessibilityStatusBadge, "NOT RUNNING", null)
-            !needed -> stylePill(tvAccessibilityStatusBadge, "IDLE (OFF)", null)
-            else -> stylePill(tvAccessibilityStatusBadge, "DISABLED", false)
-        }
-
-        tvAccessibilityManageHint.text = if (needed) {
-            "Currently needed by an active feature. Keeps the Accessibility Service running and restores it if stopped."
-        } else {
-            "No guarded feature is active right now. Turns the Accessibility Service on automatically when needed and turns it off when idle."
-        }
-
-        updatingUi = true
-        swAutoDisableAuthTimeout.isChecked = DebuggingGuardManager.isAutoDisableAuthTimeoutEnabled(this)
-        swDisableUsbDebugForApps.isChecked = DebuggingGuardManager.isDisableUsbDebugForSelectedAppsEnabled(this)
-        swReenableUsbDebugOnBackground.isChecked = DebuggingGuardManager.isReenableUsbDebugOnAppBackgroundEnabled(this)
-        swReenableUsbDebugScreenOff.isChecked = DebuggingGuardManager.isReenableUsbDebugOnScreenOffEnabled(this)
-        swAutoManageAccessibility.isChecked = DebuggingGuardManager.isAutoManageAccessibilityEnabled(this)
-        updatingUi = false
-
-        updateGuardControlsVisibility()
     }
 
     private fun updateGuardControlsVisibility() {
@@ -451,6 +483,7 @@ class DebuggingGuardActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        refreshJob?.cancel()
         unregisterLiveUiObserver()
         super.onDestroy()
     }

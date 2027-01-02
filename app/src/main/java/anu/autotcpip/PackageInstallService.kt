@@ -51,6 +51,8 @@ class PackageInstallService : Service() {
     @Volatile
     private var isForegroundActive: Boolean = false
     @Volatile
+    private var lastForegroundNotification: Notification? = null
+    @Volatile
     private var currentJobShowNotifications: Boolean = true
 
     override fun onCreate() {
@@ -79,6 +81,7 @@ class PackageInstallService : Service() {
                 if (isForegroundActive) {
                     ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     isForegroundActive = false
+                    lastForegroundNotification = null
                 }
                 stopSelf()
             }
@@ -91,12 +94,21 @@ class PackageInstallService : Service() {
                 val uris = extractUris(intent)
 
                 if (useForeground) {
-                    startForegroundWithNotification(
-                        title = if (uris.isEmpty()) "Package installer" else "Preparing package...",
-                        text = if (uris.isEmpty()) "No files received." else "Preparing ${uris.size} file(s)...",
-                        progress = 0,
-                        indeterminate = true
-                    )
+                    val activeNotif = if (isForegroundActive && synchronized(queueLock) { workerJob?.isActive == true }) {
+                        lastForegroundNotification
+                    } else {
+                        null
+                    }
+                    if (activeNotif != null) {
+                        promoteForegroundNotification(activeNotif)
+                    } else {
+                        startForegroundWithNotification(
+                            title = if (uris.isEmpty()) "Package installer" else "Preparing package...",
+                            text = if (uris.isEmpty()) "No files received." else "Preparing ${uris.size} file(s)...",
+                            progress = 0,
+                            indeterminate = true
+                        )
+                    }
                 }
 
                 if (uris.isEmpty()) {
@@ -105,6 +117,7 @@ class PackageInstallService : Service() {
                         if (isForegroundActive) {
                             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                             isForegroundActive = false
+                            lastForegroundNotification = null
                         }
                         stopSelf(startId)
                     }
@@ -180,6 +193,7 @@ class PackageInstallService : Service() {
                                     ServiceCompat.STOP_FOREGROUND_REMOVE
                                 )
                                 isForegroundActive = false
+                                lastForegroundNotification = null
                             }
                             stopSelf(targetStopId)
                         }
@@ -426,13 +440,8 @@ class PackageInstallService : Service() {
         }
     }
 
-    private fun startForegroundWithNotification(
-        title: String,
-        text: String,
-        progress: Int,
-        indeterminate: Boolean
-    ) {
-        val notification = buildProgressNotification(title, text, progress, indeterminate)
+    private fun promoteForegroundNotification(notification: Notification) {
+        lastForegroundNotification = notification
         ServiceCompat.startForeground(
             this,
             PROGRESS_NOTIFICATION_ID,
@@ -447,6 +456,15 @@ class PackageInstallService : Service() {
         lastProgressNotifyMs = SystemClock.elapsedRealtime()
     }
 
+    private fun startForegroundWithNotification(
+        title: String,
+        text: String,
+        progress: Int,
+        indeterminate: Boolean
+    ) {
+        promoteForegroundNotification(buildProgressNotification(title, text, progress, indeterminate))
+    }
+
     private fun updateProgressNotification(
         title: String,
         text: String,
@@ -459,10 +477,9 @@ class PackageInstallService : Service() {
         lastProgressNotifyMs = now
 
         if (!AdbConnectionManager.hasNotificationPermission(applicationContext)) return
-        notificationManager.notify(
-            PROGRESS_NOTIFICATION_ID,
-            buildProgressNotification(title, text, progress, indeterminate)
-        )
+        val notif = buildProgressNotification(title, text, progress, indeterminate)
+        lastForegroundNotification = notif
+        notificationManager.notify(PROGRESS_NOTIFICATION_ID, notif)
     }
 
     private fun buildProgressNotification(

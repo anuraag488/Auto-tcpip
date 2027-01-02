@@ -60,6 +60,9 @@ class AdbLogsActivity : AppCompatActivity() {
     private var updatingUi: Boolean = false
     private var loadLogsJob: Job? = null
     private var logUpdatesJob: Job? = null
+    private val pendingFilterRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) applyFilter()
+    }
 
     private val exportLogsLauncher = registerForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain")
@@ -136,7 +139,10 @@ class AdbLogsActivity : AppCompatActivity() {
         etLogSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) = applyFilter()
+            override fun afterTextChanged(s: Editable?) {
+                etLogSearch.removeCallbacks(pendingFilterRunnable)
+                etLogSearch.postDelayed(pendingFilterRunnable, 90L)
+            }
         })
 
         cgLogFilter.setOnCheckedStateChangeListener { _, _ -> applyFilter() }
@@ -383,6 +389,7 @@ class AdbLogsActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        etLogSearch.removeCallbacks(pendingFilterRunnable)
         logUpdatesJob?.cancel()
         loadLogsJob?.cancel()
         super.onDestroy()

@@ -1,9 +1,18 @@
 package anu.autotcpip
 
 import android.content.Intent
+import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -21,6 +30,7 @@ import androidx.work.workDataOf
 import com.google.android.material.card.MaterialCardView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,6 +60,16 @@ class MainActivity : AppCompatActivity() {
 
     private var statusJob: Job? = null
     private var accessibilityStateJob: Job? = null
+    private var logUpdatesJob: Job? = null
+    private var hasRenderedOnce: Boolean = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val debouncedRefreshRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) {
+            refreshStatus(showCheckingPill = false)
+        }
+    }
+    private var settingsObserver: ContentObserver? = null
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var activeWorkLiveData: LiveData<WorkInfo?>? = null
     private var activeWorkObserver: Observer<WorkInfo?>? = null
     private var observedWorkId: UUID? = null
@@ -151,32 +171,104 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        registerDashboardObservers()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshStatus(showCheckingPill = !hasRenderedOnce)
+    }
+
+    override fun onStop() {
+        unregisterDashboardObservers()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        unregisterDashboardObservers()
+        clearWorkObserver()
+        statusJob?.cancel()
+        super.onDestroy()
+    }
+
+    private fun scheduleLiveRefresh(delayMs: Long = 150L) {
+        mainHandler.removeCallbacks(debouncedRefreshRunnable)
+        mainHandler.postDelayed(debouncedRefreshRunnable, delayMs)
+    }
+
+    private fun registerDashboardObservers() {
         accessibilityStateJob?.cancel()
         accessibilityStateJob = lifecycleScope.launch {
             DebuggingGuardManager.accessibilityConnected.drop(1).collect {
-                if (!isFinishing && !isDestroyed) {
-                    refreshStatus()
+                scheduleLiveRefresh(100L)
+            }
+        }
+
+        logUpdatesJob?.cancel()
+        logUpdatesJob = lifecycleScope.launch {
+            AdbLogStore.logVersion.drop(1).collect {
+                delay(200L)
+                scheduleLiveRefresh(100L)
+            }
+        }
+
+        if (settingsObserver == null) {
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean, uri: Uri?) {
+                    scheduleLiveRefresh(150L)
+                }
+            }
+            settingsObserver = observer
+            val uris = listOf(
+                Settings.Global.getUriFor(Settings.Global.DEVELOPMENT_SETTINGS_ENABLED),
+                Settings.Global.getUriFor(Settings.Global.ADB_ENABLED),
+                Settings.Global.getUriFor("adb_wifi_enabled"),
+                Settings.Global.getUriFor("adb_allowed_connection_time"),
+                Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES),
+                Settings.Secure.getUriFor(Settings.Secure.ACCESSIBILITY_ENABLED)
+            )
+            for (u in uris) {
+                runCatching { contentResolver.registerContentObserver(u, false, observer) }
+            }
+        }
+
+        if (wifiCallback == null) {
+            val cm = applicationContext.getSystemService(ConnectivityManager::class.java)
+            if (cm != null) {
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = scheduleLiveRefresh(200L)
+                    override fun onLost(network: Network) = scheduleLiveRefresh(200L)
+                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) =
+                        scheduleLiveRefresh(200L)
+                }
+                val req = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build()
+                runCatching {
+                    cm.registerNetworkCallback(req, cb)
+                    wifiCallback = cb
                 }
             }
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        refreshStatus()
-    }
-
-    override fun onStop() {
+    private fun unregisterDashboardObservers() {
         accessibilityStateJob?.cancel()
         accessibilityStateJob = null
-        super.onStop()
-    }
-
-    override fun onDestroy() {
-        accessibilityStateJob?.cancel()
-        clearWorkObserver()
-        statusJob?.cancel()
-        super.onDestroy()
+        logUpdatesJob?.cancel()
+        logUpdatesJob = null
+        settingsObserver?.let { obs ->
+            runCatching { contentResolver.unregisterContentObserver(obs) }
+        }
+        settingsObserver = null
+        wifiCallback?.let { cb ->
+            runCatching {
+                applicationContext.getSystemService(ConnectivityManager::class.java)
+                    ?.unregisterNetworkCallback(cb)
+            }
+        }
+        wifiCallback = null
+        mainHandler.removeCallbacksAndMessages(null)
     }
 
     private fun clearWorkObserver() {
@@ -294,8 +386,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshStatus() {
-        updateTcpipBadge(null)
+    private fun refreshStatus(showCheckingPill: Boolean = true) {
+        if (showCheckingPill) {
+            updateTcpipBadge(null)
+        }
         statusJob?.cancel()
         statusJob = lifecycleScope.launch {
             val appCtx = applicationContext
@@ -337,6 +431,7 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             if (isFinishing || isDestroyed) return@launch
+            hasRenderedOnce = true
             renderSnapshot(snapshot)
         }
     }

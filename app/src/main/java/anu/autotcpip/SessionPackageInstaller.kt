@@ -95,7 +95,7 @@ object SessionPackageInstaller {
                 previousVersionCode = if (o.isNull("pvc")) null else o.optLong("pvc"),
                 targetVersionName = if (o.isNull("tvn")) null else o.optString("tvn").takeIf { it.isNotBlank() },
                 targetVersionCode = if (o.isNull("tvc")) null else o.optLong("tvc"),
-                confirmNotificationId = o.optInt("cid", confirmIdSeq.getAndIncrement()),
+                confirmNotificationId = if (o.has("cid")) o.optInt("cid") else confirmIdSeq.getAndIncrement(),
                 showResultNotification = o.optBoolean("notify", true),
                 createdAtMs = o.optLong("ts", System.currentTimeMillis())
             )

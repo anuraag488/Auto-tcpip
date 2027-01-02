@@ -378,24 +378,29 @@ object AdbLogStore {
         }
     }
 
+    private fun mergeDiskEntriesLocked(fromDisk: List<AdbLogEntry>): ArrayDeque<AdbLogEntry> {
+        val existing = cachedEntries
+        val merged = ArrayDeque<AdbLogEntry>()
+        if (existing != null) {
+            for (e in existing) {
+                if (merged.size < MAX_ENTRIES) merged.addLast(e)
+            }
+        }
+        for (e in fromDisk) {
+            if (merged.size < MAX_ENTRIES) merged.addLast(e)
+        }
+        cachedEntries = merged
+        diskLoaded = true
+        return merged
+    }
+
     private fun ensurePreloadStartedLocked(appContext: Context) {
         if (diskLoaded || preloadJob?.isActive == true) return
         preloadJob = ioScope.launch {
             val fromDisk = readEntriesFromDisk(appContext)
             synchronized(stateLock) {
                 if (!diskLoaded) {
-                    val existing = cachedEntries
-                    val merged = ArrayDeque<AdbLogEntry>()
-                    if (existing != null) {
-                        for (e in existing) {
-                            if (merged.size < MAX_ENTRIES) merged.addLast(e)
-                        }
-                    }
-                    for (e in fromDisk) {
-                        if (merged.size < MAX_ENTRIES) merged.addLast(e)
-                    }
-                    cachedEntries = merged
-                    diskLoaded = true
+                    mergeDiskEntriesLocked(fromDisk)
                 }
                 preloadJob = null
                 if (flushDirty) {
@@ -440,20 +445,7 @@ object AdbLogStore {
         if (diskLoaded) {
             return cachedEntries ?: ArrayDeque<AdbLogEntry>().also { cachedEntries = it }
         }
-        val fromDisk = readEntriesFromDisk(context)
-        val existing = cachedEntries
-        val merged = ArrayDeque<AdbLogEntry>()
-        if (existing != null) {
-            for (e in existing) {
-                if (merged.size < MAX_ENTRIES) merged.addLast(e)
-            }
-        }
-        for (e in fromDisk) {
-            if (merged.size < MAX_ENTRIES) merged.addLast(e)
-        }
-        cachedEntries = merged
-        diskLoaded = true
-        return merged
+        return mergeDiskEntriesLocked(readEntriesFromDisk(context))
     }
 
     private fun readEntriesFromDisk(context: Context): List<AdbLogEntry> {

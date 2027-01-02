@@ -65,7 +65,10 @@ fun View.applyEdgeToEdgeInsets() {
  * Shows a MaterialAlertDialog and binds it to [owner]'s lifecycle so the dialog is
  * automatically dismissed on ON_DESTROY, preventing WindowLeaked crashes on rotation/finish.
  */
-fun MaterialAlertDialogBuilder.showLifecycleAware(owner: LifecycleOwner?): AlertDialog {
+fun MaterialAlertDialogBuilder.showLifecycleAware(
+    owner: LifecycleOwner?,
+    onDismiss: (() -> Unit)? = null
+): AlertDialog {
     val dialog = show()
     if (owner != null) {
         val observer = object : DefaultLifecycleObserver {
@@ -78,7 +81,10 @@ fun MaterialAlertDialogBuilder.showLifecycleAware(owner: LifecycleOwner?): Alert
         owner.lifecycle.addObserver(observer)
         dialog.setOnDismissListener {
             owner.lifecycle.removeObserver(observer)
+            onDismiss?.invoke()
         }
+    } else if (onDismiss != null) {
+        dialog.setOnDismissListener { onDismiss() }
     }
     return dialog
 }
@@ -111,7 +117,7 @@ fun createOutlinedTextInput(
     context: Context,
     hint: String
 ): Pair<TextInputLayout, TextInputEditText> {
-    val cornerPx = 12f * context.resources.displayMetrics.density
+    val cornerPx = 14f * context.resources.displayMetrics.density
     val layout = TextInputLayout(
         context,
         null,
@@ -473,11 +479,18 @@ object AppPackagePickerDialog {
                 refreshList()
             }
 
-            cbShowSystem.setOnCheckedChangeListener { _, _ -> refreshList() }
+            val pendingFilterRunnable = Runnable { refreshList() }
+            cbShowSystem.setOnCheckedChangeListener { _, _ ->
+                etSearch.removeCallbacks(pendingFilterRunnable)
+                refreshList()
+            }
             etSearch.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-                override fun afterTextChanged(s: Editable?) = refreshList()
+                override fun afterTextChanged(s: Editable?) {
+                    etSearch.removeCallbacks(pendingFilterRunnable)
+                    etSearch.postDelayed(pendingFilterRunnable, 80L)
+                }
             })
 
             refreshList()
@@ -489,7 +502,9 @@ object AppPackagePickerDialog {
                     onSave(selectedSet.toSet())
                 }
                 .setNegativeButton("Cancel", null)
-                .showLifecycleAware(activity as? LifecycleOwner)
+                .showLifecycleAware(activity as? LifecycleOwner) {
+                    etSearch.removeCallbacks(pendingFilterRunnable)
+                }
         }
     }
 
